@@ -2,7 +2,7 @@
 #define SetupId "{8626505B-AD8A-45AA-B1EB-8AB75B60524A}"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + SetupId + "_is1"
 #ifndef AppVersion
-#define AppVersion "0.7.1"
+#define AppVersion "0.7.2"
 #endif
 #ifndef AppPayloadDir
 #define AppPayloadDir "app-" + AppVersion + "-shared"

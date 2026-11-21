@@ -313,7 +313,7 @@ internal sealed partial class ResidentTray : IDisposable
         stop.Cancel();
         plugins.BeginShutdown();
         SetStatus("正在退出");
-        shutdown = CompleteShutdownAsync(updates.Stop(), installer);
+        shutdown = CompleteShutdownAsync(updates.Stop(installing: installer != null), installer);
     }
 
     private async Task CompleteShutdownAsync(Task updateStopped, DownloadedUpdate? installer)
@@ -340,10 +340,20 @@ internal sealed partial class ResidentTray : IDisposable
                     exitCode = 1;
             }
             catch (Exception error) { exitCode = 1; DiagnosticLog.Failure("resident.panel.stop.failed", error); }
-            if (installer != null && exitCode == 0)
+            if (installer != null)
             {
-                try { updates.StartInstallerAfterExit(installer); }
+                bool handedOff = false;
+                try
+                {
+                    if (exitCode == 0) { updates.StartInstallerAfterExit(installer); handedOff = true; }
+                }
                 catch (Exception error) { exitCode = 1; DiagnosticLog.Failure("resident.update.handoff_failed", error); }
+                finally
+                {
+                    if (!handedOff)
+                        try { await updates.Stop().ConfigureAwait(false); }
+                        catch (Exception error) { exitCode = 1; DiagnosticLog.Failure("resident.update.cleanup_failed", error); }
+                }
             }
             shutdownReady = true;
             PostMessage(window, FinishShutdown, 0, 0);

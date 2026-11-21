@@ -54,6 +54,8 @@ pub struct Updates {
     cancel: Option<Arc<AtomicBool>>,
     worker: Option<JoinHandle<()>>,
     installed: bool,
+    cache_dirty: bool,
+    finished: bool,
 }
 impl Updates {
     pub fn new(shared: Arc<Shared>, installed: bool) -> Self {
@@ -62,6 +64,8 @@ impl Updates {
             cancel: None,
             worker: None,
             installed,
+            cache_dirty: false,
+            finished: false,
         }
     }
     pub fn has_worker(&self) -> bool {
@@ -69,11 +73,26 @@ impl Updates {
     }
     pub fn reap(&mut self) {
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let cancelled = self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
             if let Some(w) = self.worker.take() {
                 let _ = w.join();
             }
             self.cancel = None;
+            if cancelled {
+                if let Err(error) = self.clean_cache() {
+                    let mut state = self.shared.snapshot();
+                    state["Message"] = json!(error);
+                    self.shared.publish(state);
+                }
+            }
         }
+    }
+    fn clean_cache(&mut self) -> Result<(), String> {
+        if self.installed && self.cache_dirty {
+            tools::call("update-cleanup", Value::Null, Some(Duration::from_secs(15)), None, |_| {})?;
+            self.cache_dirty = false;
+        }
+        Ok(())
     }
     pub fn cancel(&mut self) {
         if let Some(c) = &self.cancel {
@@ -84,12 +103,24 @@ impl Updates {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        if self.worker.is_none() {
+            if let Err(error) = self.clean_cache() {
+                let mut state = self.shared.snapshot();
+                state["Message"] = json!(error);
+                self.shared.publish(state);
+            }
+        }
     }
     pub fn execute(&mut self, request: Value) -> Receipt {
         self.reap();
         let action = request["Action"].as_u64().unwrap_or(0);
         if action == 3 {
             self.cancel();
+            if self.worker.is_none() {
+                if let Err(error) = self.clean_cache() {
+                    return Receipt::error(Outcome::Unknown, error);
+                }
+            }
             let mut state = self.shared.snapshot();
             state["Phase"] = json!(6);
             self.shared.publish(state);
@@ -98,9 +129,11 @@ impl Updates {
         if !self.installed {
             return Receipt::error(Outcome::Rejected, "当前没有有效安装登记");
         }
-        if matches!(action, 4..=6) {
+        if matches!(action, 4..=6 | 8..=10) {
             let operation = if action == 4 {
                 "update-directory"
+            } else if action >= 8 {
+                "update-preferences"
             } else {
                 "startup"
             };
@@ -130,6 +163,7 @@ impl Updates {
             return Receipt::new(Outcome::Busy);
         }
         let payload = if action == 2 {
+            self.cache_dirty = true;
             let release = self
                 .shared
                 .release
@@ -207,6 +241,8 @@ impl Updates {
         }
     }
     pub fn finish(&mut self, install: bool) -> Result<(), String> {
+        if self.finished { return Ok(()); }
+        self.finished = true;
         if !install {
             self.cancel();
         }
@@ -221,14 +257,22 @@ impl Updates {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if download.is_object() {
-                tools::call(
+                let handed_off = tools::call(
                     "update-install",
                     download,
                     Some(Duration::from_secs(30)),
                     None,
                     |_| {},
-                )?;
+                );
+                if let Err(error) = handed_off {
+                    self.clean_cache()?;
+                    return Err(error);
+                }
+            } else {
+                self.clean_cache()?;
             }
+        } else {
+            self.clean_cache()?;
         }
         Ok(())
     }

@@ -19,8 +19,10 @@ public sealed partial class MainWindow
             $"发现 {found.AvailableVersion} · {found.Size / 1048576.0:F1} MiB，下载并校验后退出安装。",
         { Phase: PanelUpdatePhase.Available } found =>
             $"发现 {found.AvailableVersion} · {found.Size / 1048576.0:F1} MiB。源码候选可打开发布页查看。",
+        { Phase: PanelUpdatePhase.Downloading, Message: { Length: > 0 } message } => message,
         { Phase: PanelUpdatePhase.Downloading } transfer => $"正在下载 {transfer.AvailableVersion} · {transfer.Percent}%",
         { Phase: PanelUpdatePhase.Verified } => "校验通过，正在释放后台资源。",
+        { Phase: PanelUpdatePhase.Cancelled, Message: { Length: > 0 } message } => "更新已取消，临时文件清理未完成：" + message,
         { Phase: PanelUpdatePhase.Cancelled } => "更新已取消。",
         { Phase: PanelUpdatePhase.Failed } failed => "更新未完成：" + failed.Message,
         _ => "检查社区版发布。"

@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         try
         {
             operationQueue.StopAccepting();
+            await StopLegacyUpdateAsync();
             await Task.Yield(); // Leave the AppWindow.Closing callback before closing again.
             if(!desktopRuntimeClosed)await hardwareRuntime.StopDesktopServicesAsync();
             desktopRuntimeClosed=true;

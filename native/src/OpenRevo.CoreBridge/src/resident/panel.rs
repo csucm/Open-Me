@@ -18,13 +18,9 @@ use std::{
         io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use windows::{
     core::PCWSTR,
@@ -35,7 +31,7 @@ use windows::{
             RemoteDesktop::ProcessIdToSessionId,
             Threading::{
                 CreateEventW, CreateWaitableTimerW, GetCurrentProcessId, SetEvent,
-                SetWaitableTimer, TerminateProcess, WaitForSingleObject, INFINITE,
+                SetWaitableTimer, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
             },
         },
         UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, WM_CLOSE},
@@ -53,9 +49,9 @@ fn wait_exit(process: &OwnedHandle, ms: u32) -> bool {
 fn signal(event: &OwnedHandle) {
     let _ = unsafe { SetEvent(handle(event)) };
 }
-fn event() -> Result<OwnedHandle, String> {
+fn event(manual_reset: bool) -> Result<OwnedHandle, String> {
     unsafe {
-        CreateEventW(None, true, false, PCWSTR::null())
+        CreateEventW(None, manual_reset, false, PCWSTR::null())
             .map(|h| OwnedHandle::from_raw_handle(h.0))
             .map_err(|e| e.to_string())
     }
@@ -87,11 +83,11 @@ struct Child {
     process: Arc<OwnedHandle>,
     stop: Arc<OwnedHandle>,
     wake: Arc<PanelWake>,
-    updates: SyncSender<()>,
+    updates: Arc<OwnedHandle>,
     reader: JoinHandle<()>,
     watcher: JoinHandle<()>,
     resources: Arc<PanelResources>,
-    cleaned: Arc<AtomicBool>,
+    cleaned: Arc<OwnedHandle>,
 }
 pub struct Controller {
     base: PathBuf,
@@ -116,13 +112,13 @@ impl Controller {
         }
         // Exit notifications can be queued behind a new tray click. Never raise
         // a dead child, and never join a reader waiting on an admitted command.
-        if let Some(id) = self.child.as_ref().filter(|c| wait_exit(&c.process, 0) && c.cleaned.load(Ordering::Acquire)).map(|c| c.id) {
+        if let Some(id) = self.child.as_ref().filter(|c| wait_exit(&c.process, 0) && wait_exit(&c.cleaned, 0)).map(|c| c.id) {
             self.closed(window, id);
         }
         if let Some(child) = &self.child {
             self.client.panel_event("resident.panel.raise", json!({"pid":child.id,"target":target}));
             child.wake.raise(target).map_err(|_| "面板唤醒序号无效")?;
-            let _ = child.updates.try_send(());
+            signal(&child.updates);
             return Ok(());
         }
         let started = Instant::now();
@@ -140,10 +136,12 @@ impl Controller {
             .map_err(|e| format!("验证当前桌面的普通权限：{e}"))?;
         let pipe = resident_pipe::create_local_server(&pipe_name, Some(desktop.token()))
             .map_err(|e| format!("建立面板连接：{e}"))?;
-        let stop = Arc::new(event()?);
-        let cancel = event()?;
+        let stop = Arc::new(event(true)?);
+        let cancel = event(true)?;
         let wake = Arc::new(PanelWake::new(target).map_err(|_| "唤醒目标无效")?);
-        let (updates, receiver) = mpsc::sync_channel(1);
+        // An auto-reset event coalesces notifications without periodic wakeups.
+        let updates = Arc::new(event(false)?);
+        let cleaned = Arc::new(event(true)?);
         let exe: Vec<u16> = executable
             .as_os_str()
             .encode_wide()
@@ -159,7 +157,6 @@ impl Controller {
         let process = Arc::new(process);
         let mut guard = LaunchGuard(Some(process.clone()));
         let _ = unsafe { AllowSetForegroundWindow(id) };
-        let cleaned = Arc::new(AtomicBool::new(false));
         let marker = Cleanup {
             cleaned: cleaned.clone(),
             stop: stop.clone(),
@@ -179,6 +176,7 @@ impl Controller {
         let draft = self.draft.clone();
         let client = self.client.clone();
         let reader_resources = resources.clone();
+        let reader_updates = updates.clone();
         let reader = thread::Builder::new()
             .name("OpenRevo.Panel.Reader".into())
             .spawn(move || {
@@ -191,7 +189,7 @@ impl Controller {
                     client,
                     reader_resources,
                     draft,
-                    receiver,
+                    reader_updates,
                     id,
                     session,
                     window,
@@ -210,9 +208,7 @@ impl Controller {
                 signal(&watch_stop);
                 // The reader queues teardown without waiting for its execution.
                 // A previously admitted device command still settles in full.
-                while !watch_cleaned.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(10));
-                }
+                if !wait_exit(&watch_cleaned, INFINITE) { return; }
                 notify(window, CLOSED, id);
             })
             .map_err(|e| e.to_string())?;
@@ -232,14 +228,14 @@ impl Controller {
     }
     pub fn signal_snapshot(&self) {
         if let Some(child) = &self.child {
-            let _ = child.updates.try_send(());
+            signal(&child.updates);
         }
     }
     pub fn closed(&mut self, window: isize, id: u32) {
         if self
             .child
             .as_ref()
-            .is_none_or(|c| c.id != id || !wait_exit(&c.process, 0) || !c.cleaned.load(Ordering::Acquire))
+            .is_none_or(|c| c.id != id || !wait_exit(&c.process, 0) || !wait_exit(&c.cleaned, 0))
         {
             return;
         }
@@ -286,13 +282,13 @@ impl Drop for LaunchGuard {
     }
 }
 struct Cleanup {
-    cleaned: Arc<AtomicBool>,
+    cleaned: Arc<OwnedHandle>,
     stop: Arc<OwnedHandle>,
 }
 impl Drop for Cleanup {
     fn drop(&mut self) {
         signal(&self.stop);
-        self.cleaned.store(true, Ordering::Release);
+        signal(&self.cleaned);
     }
 }
 struct PanelResources {
@@ -339,21 +335,17 @@ impl Transport {
         let mut last_snapshot = self.write.lock().map_err(|_| "面板发送锁异常")?;
         self.write_frame(frame, &mut last_snapshot)
     }
-    fn send_snapshot(&self, client: &Client) -> Result<(), String> {
+    fn send_state(&self, client: &Client, receipt: Option<Value>) -> Result<(), String> {
         let mut last_snapshot = self.write.lock().map_err(|_| "面板发送锁异常")?;
-        if last_snapshot.is_some_and(|sent| sent >= client.snapshot_revision()) {
-            return Ok(());
+        let current = last_snapshot.is_some_and(|sent| sent >= client.snapshot_revision());
+        if current && receipt.is_none() { return Ok(()); }
+        let mut frame = receipt.unwrap_or_else(|| json!({"Version":15,"Kind":2}));
+        // Only omit state already sent successfully on this connection. The
+        // paired reader retains it independently of UI Dispatcher progress.
+        if !current {
+            frame["Snapshot"] = wire::snapshot(client);
         }
-        let snapshot = wire::snapshot(client);
-        if last_snapshot
-            .is_some_and(|sent| snapshot["Revision"].as_u64().is_some_and(|v| sent >= v))
-        {
-            return Ok(());
-        }
-        self.write_frame(
-            &json!({"Version":15,"Kind":2,"Snapshot":snapshot}),
-            &mut last_snapshot,
-        )
+        self.write_frame(&frame, &mut last_snapshot)
     }
     fn write_frame(&self, frame: &Value, last_snapshot: &mut Option<u64>) -> Result<(), String> {
         let bytes = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
@@ -376,7 +368,7 @@ fn run(
     client: Client,
     resources: Arc<PanelResources>,
     draft: Arc<Mutex<Option<Value>>>,
-    updates: Receiver<()>,
+    updates: Arc<OwnedHandle>,
     id: u32,
     session: u32,
     window: isize,
@@ -409,6 +401,7 @@ fn run(
         let outbound = transport.clone();
         let wake_out = wake.clone();
         let client_out = client.clone();
+        signal(&updates);
         publisher = Some(
             thread::Builder::new()
                 .name("OpenRevo.Panel.Writer".into())
@@ -468,7 +461,7 @@ fn run(
             } else {
                 wire::dispatch(&client, &request, payload.as_deref())
             };
-            transport.send(&reply)?;
+            transport.send_state(&client, Some(reply))?;
         }
     })();
     let detached = matches!(result, Ok(true));
@@ -493,8 +486,17 @@ fn run(
         let _ = wait_exit(&process, GRACE);
     }
 }
-fn publish(transport: Arc<Transport>, wake: Arc<PanelWake>, client: Client, updates: Receiver<()>) {
-    while !wait_exit(&transport.stop, 0) {
+fn publish(transport: Arc<Transport>, wake: Arc<PanelWake>, client: Client, updates: Arc<OwnedHandle>) {
+    loop {
+        let ready = unsafe {
+            WaitForMultipleObjects(&[handle(&transport.stop), handle(&updates)], false, INFINITE)
+        };
+        if ready.0 != WAIT_OBJECT_0.0 + 1 {
+            // Stop has priority when both events are signalled. A wait failure
+            // also closes the connection instead of leaving a stranded reader.
+            signal(&transport.stop);
+            break;
+        }
         if let Some(page) = client.plugins.navigation() {
             if transport
                 .send(&json!({"Version":15,"Kind":5,"Destination":page}))
@@ -503,11 +505,6 @@ fn publish(transport: Arc<Transport>, wake: Arc<PanelWake>, client: Client, upda
                 signal(&transport.stop);
                 break;
             }
-        }
-        match updates.recv_timeout(Duration::from_millis(100)) {
-            Ok(()) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let state = wake.snapshot();
         if state.flags & CLOSING != 0 {
@@ -525,9 +522,64 @@ fn publish(transport: Arc<Transport>, wake: Arc<PanelWake>, client: Client, upda
             }
             let _ = wake.mark_delivered(state.sequence);
         }
-        if transport.send_snapshot(&client).is_err() {
+        if transport.send_state(&client, None).is_err() {
             signal(&transport.stop);
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn update_notifications_coalesce_and_stop_has_priority() {
+        let stop = event(true).unwrap();
+        let update = event(false).unwrap();
+        signal(&update);
+        signal(&update);
+        assert!(wait_exit(&update, 0));
+        assert!(!wait_exit(&update, 0));
+        signal(&update);
+        signal(&stop);
+        let ready = unsafe { WaitForMultipleObjects(&[handle(&stop), handle(&update)], false, 0) };
+        assert_eq!(ready, WAIT_OBJECT_0);
+    }
+
+    #[test]
+    fn cleanup_releases_stop_and_all_cleanup_observers() {
+        let stop = Arc::new(event(true).unwrap());
+        let cleaned = Arc::new(event(true).unwrap());
+        let marker = Cleanup { cleaned: cleaned.clone(), stop: stop.clone() };
+        assert!(!wait_exit(&cleaned, 0));
+        drop(marker);
+        assert!(wait_exit(&stop, 0));
+        // Manual-reset cleanup remains observable by both controller and watcher.
+        assert!(wait_exit(&cleaned, 0));
+        assert!(wait_exit(&cleaned, 0));
+    }
+
+    #[test]
+    fn idle_wait_is_released_by_update_without_a_poll_deadline() {
+        use std::{sync::mpsc, time::Duration};
+        let stop = Arc::new(event(true).unwrap());
+        let update = Arc::new(event(false).unwrap());
+        let (sender, receiver) = mpsc::channel();
+        let waited_stop = stop.clone();
+        let waited_update = update.clone();
+        let worker = thread::spawn(move || {
+            let ready = unsafe {
+                WaitForMultipleObjects(&[handle(&waited_stop), handle(&waited_update)], false, INFINITE)
+            };
+            sender.send(ready.0).unwrap();
+        });
+        let idle = receiver.recv_timeout(Duration::from_millis(50));
+        // Always release the worker before asserting, including the failure path.
+        signal(&update);
+        let ready = receiver.recv_timeout(Duration::from_secs(2));
+        worker.join().unwrap();
+        assert!(idle.is_err());
+        assert_eq!(ready.unwrap(), WAIT_OBJECT_0.0 + 1);
     }
 }

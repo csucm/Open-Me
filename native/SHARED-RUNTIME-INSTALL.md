@@ -1,5 +1,7 @@
 # 共享.NET安装引导
 
+> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+
 REQ-127，2026-11-02。当前发布默认不内置.NET 10，使用framework-dependent部署。历史内置版和GitHub已发布0.9.7保持不变。本次独立审阅包名带Shared。
 
 RuntimePrerequisite.iss在安装器初始化时探测x64全局.NET根目录。先读取HKLM64的InstalledVersions/x64/InstallLocation；未注册时使用系统64位Program Files/dotnet。检查dotnet.exe为64位PE、稳定10.0补丁目录，以及Core、Desktop、hostfxr关键文件。只有x86、9/11、预览版、缺项或失效目录不能通过。此为部署完整性门槛，不替代运行时损坏诊断。

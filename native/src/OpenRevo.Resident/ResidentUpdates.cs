@@ -17,6 +17,7 @@ internal sealed class ResidentUpdates
     private CancellationTokenSource? operation;
     private Task work = Task.CompletedTask;
     private bool closing;
+    private string? downloadCache;
 
     internal ResidentUpdates(string? installationDirectory, Action changed, Action verified)
     {
@@ -63,6 +64,7 @@ internal sealed class ResidentUpdates
             if (pendingInstall != null)
             {
                 pendingInstall = null;
+                if (downloadCache != null) ReleaseUpdater.CleanDownloadCache(downloadCache);
                 Publish(PanelUpdatePhase.Cancelled);
                 return PanelOutcome.Applied;
             }
@@ -71,19 +73,31 @@ internal sealed class ResidentUpdates
                 active.Cancel();
                 return PanelOutcome.CommandSent;
             }
+            if (downloadCache != null)
+            {
+                ReleaseUpdater.CleanDownloadCache(downloadCache);
+                Publish(PanelUpdatePhase.Cancelled);
+                return PanelOutcome.Applied;
+            }
             return PanelOutcome.Rejected;
         }
     }
 
-    internal Task Stop()
+    internal Task Stop(bool installing = false)
     {
         lock (gate)
         {
             closing = true;
             operation?.Cancel();
             pendingInstall = null;
-            return work;
+            return FinishAndClean(work, installing);
         }
+    }
+
+    private async Task FinishAndClean(Task pending, bool installing)
+    {
+        await pending.ConfigureAwait(false);
+        if (!installing && downloadCache != null) ReleaseUpdater.CleanDownloadCache(downloadCache);
     }
 
     internal DownloadedUpdate? ClaimInstaller()
@@ -123,7 +137,10 @@ internal sealed class ResidentUpdates
             try { await action(current.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (current.IsCancellationRequested)
             {
-                lock (gate) { if (!closing) Publish(PanelUpdatePhase.Cancelled); }
+                string? failure = null;
+                try { if (downloadCache != null) ReleaseUpdater.CleanDownloadCache(downloadCache); }
+                catch (Exception error) { failure = "临时文件清理失败：" + error.Message; DiagnosticLog.Failure("resident.update.cleanup_failed", error); }
+                lock (gate) { if (!closing) Publish(PanelUpdatePhase.Cancelled, message: failure); }
             }
             catch (Exception error)
             {
@@ -144,6 +161,8 @@ internal sealed class ResidentUpdates
 
     private async Task CheckAsync(CancellationToken token)
     {
+        try { UpdatePreferenceStore.Edit(AppData.DirectoryPath, value => value with { LastChecked = DateTimeOffset.UtcNow }); }
+        catch (Exception error) { DiagnosticLog.Failure("update.check_time.save", error); }
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         var release = await new ReleaseUpdater(http).CheckAsync(version, token).ConfigureAwait(false);
         lock (gate)
@@ -157,8 +176,10 @@ internal sealed class ResidentUpdates
     private async Task DownloadAsync(NativeRelease release, CancellationToken token)
     {
         string cache = OpenDirectory();
+        downloadCache = cache;
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(20) };
-        var download = await new ReleaseUpdater(http).DownloadAsync(release, cache, new UpdateProgress(this), token).ConfigureAwait(false);
+        var progress = new UpdateProgress(this);
+        var download = await new ReleaseUpdater(http).DownloadAsync(release, cache, progress, token, progress).ConfigureAwait(false);
         lock (gate)
         {
             token.ThrowIfCancellationRequested();
@@ -169,14 +190,19 @@ internal sealed class ResidentUpdates
         verified();
     }
 
-    private sealed class UpdateProgress(ResidentUpdates owner) : IProgress<double>
+    private sealed class UpdateProgress(ResidentUpdates owner) : IProgress<double>, IProgress<string>
     {
         public void Report(double value)
         {
             int percent = Math.Clamp((int)(value * 100), 0, 99);
             lock (owner.gate)
-                if (!owner.closing && percent > owner.state.Percent.GetValueOrDefault())
+                if (!owner.closing && (percent != owner.state.Percent.GetValueOrDefault() || owner.state.Message != null))
                     owner.Publish(PanelUpdatePhase.Downloading, percent);
+        }
+        public void Report(string message)
+        {
+            lock (owner.gate)
+                if (!owner.closing) owner.Publish(PanelUpdatePhase.Downloading, owner.state.Percent, message);
         }
     }
 
@@ -184,7 +210,8 @@ internal sealed class ResidentUpdates
     {
         Volatile.Write(ref state, state with
         {
-            Phase = phase, AvailableVersion = available?.Version.ToString(3), Size = available?.Size, Percent = percent, Message = message
+            Phase = phase, AvailableVersion = available?.Version.ToString(3), Size = available?.Size, Percent = percent, Message = message,
+            ReleaseTag = available?.Tag, ReleaseNotes = available?.Notes
         });
         changed();
     }

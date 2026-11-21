@@ -13,6 +13,8 @@ public sealed partial class MainWindow
     private Button? updateCheckButton, updateInstallButton;
     private TextBlock? updateHint;
     private CancellationTokenSource? updateCancellation;
+    private Task? legacyUpdateWork;
+    private string? legacyUpdateCache;
 
     private FrameworkElement UpdateControls()
     {
@@ -30,20 +32,14 @@ public sealed partial class MainWindow
         if(updateCheckButton!=null)updateCheckButton.IsEnabled=!updateBusy&&!exitRequested;
         if(updateInstallButton!=null)updateInstallButton.IsEnabled=availableUpdate!=null&&!updateBusy&&!exitRequested;
     }
-    private async Task CheckNativeUpdate()
+    private Task CheckNativeUpdate() => CheckForUpdatesAsync(automatic: false);
+    private Task DownloadNativeUpdate()
     {
-        if (residentClient != null) { await RunResidentUpdateActionAsync(PanelApplicationAction.CheckUpdate); return; }
-        if(updateBusy)return;updateBusy=true;updateMessage="正在检查社区版更新…";SyncUpdateControls();
-        try
-        {
-            using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
-            availableUpdate=await new ReleaseUpdater(http).CheckAsync(ReleaseUpdater.InstalledUpdateVersion(BuildInfo.PublicReleaseVersion));
-            updateMessage=availableUpdate==null?"已是最新社区版。":$"发现 {availableUpdate.Version.ToString(3)} · {availableUpdate.Size/1048576.0:F1} MiB；下载完成后将退出并自动安装。";
-        }
-        catch(Exception error){availableUpdate=null;updateMessage="检查失败："+error.Message;DiagnosticLog.Failure("update.check.failed",error);}
-        finally{updateBusy=false;SyncUpdateControls();}
+        if (residentClient != null) return RunResidentUpdateActionAsync(PanelApplicationAction.DownloadUpdate);
+        if (legacyUpdateWork is { IsCompleted: false }) return legacyUpdateWork;
+        return legacyUpdateWork = DownloadLegacyUpdateAsync();
     }
-    private async Task DownloadNativeUpdate()
+    private async Task DownloadLegacyUpdateAsync()
     {
         if (residentClient != null) { await RunResidentUpdateActionAsync(PanelApplicationAction.DownloadUpdate); return; }
         if(updateBusy||availableUpdate==null)return;
@@ -53,11 +49,14 @@ public sealed partial class MainWindow
         {
             using var http=new HttpClient{Timeout=TimeSpan.FromMinutes(20)};
             var progress=new Progress<double>(value=>{updateMessage=$"正在下载 {availableUpdate.Version.ToString(3)}：{value:P0}";SyncUpdateControls();});
-            var download=await new ReleaseUpdater(http).DownloadAsync(availableUpdate,Path.Combine(AppData.DirectoryPath,"updates"),progress,updateCancellation.Token);
+            var status=new Progress<string>(message=>{updateMessage=message;SyncUpdateControls();});
+            legacyUpdateCache=Path.Combine(AppData.DirectoryPath,"updates");
+            var download=await new ReleaseUpdater(http).DownloadAsync(availableUpdate,legacyUpdateCache,progress,updateCancellation.Token,status);
+            updateCancellation.Token.ThrowIfCancellationRequested();
             DiagnosticLog.Record("update.download.verified",new{version=availableUpdate.Version.ToString(),sha256=availableUpdate.Sha256,size=availableUpdate.Size});
             updateMessage="校验通过，正在退出并启动安装…";installOnExit=download;
         }
-        catch(OperationCanceledException){updateMessage="下载已取消。";}
+        catch(OperationCanceledException){if(legacyUpdateCache!=null)ReleaseUpdater.CleanDownloadCache(legacyUpdateCache);updateMessage="下载已取消。";}
         catch(Exception error){updateMessage="更新失败："+error.Message;DiagnosticLog.Failure("update.download.failed",error);}
         finally{updateCancellation.Dispose();updateCancellation=null;updateBusy=false;SyncUpdateControls();}
         if(installOnExit!=null)
@@ -72,5 +71,17 @@ public sealed partial class MainWindow
         ReleaseUpdater.StartInstallerAfterExit(installOnExit,AppContext.BaseDirectory);
         DiagnosticLog.Record("update.install.queued",new{version=installOnExit.Release.Version.ToString()});
         installOnExit=null;
+    }
+    private async Task StopLegacyUpdateAsync()
+    {
+        if (residentClient != null) return;
+        if (installOnExit != null) return;
+        if (updateCancellation is { } active)
+        {
+            active.Cancel();
+            // The download task may itself be awaiting exit; wait only for its transport to settle.
+            while (ReferenceEquals(updateCancellation, active)) await Task.Delay(25);
+        }
+        if (installOnExit == null && legacyUpdateCache != null) ReleaseUpdater.CleanDownloadCache(legacyUpdateCache);
     }
 }

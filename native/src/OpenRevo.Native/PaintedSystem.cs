@@ -69,32 +69,5 @@ public sealed partial class MainWindow
         try{if(!acquire){await ReleaseHardwareControl();return;}await TakeoverHardware();}
         finally{takeoverChanging=false;SynchronizeModeKeyMonitor();RefreshPaintedState();}
     }
-    private void RenderPaintedUpdates()
-    {
-        var check=PB("检查更新",async()=>{if(!uiReviewMode)await CheckNativeUpdate();});
-        var install=PB("下载并安装",async()=>{if(!uiReviewMode)await DownloadNativeUpdate();});
-        var cancel=PB(residentClient==null?"取消下载":"取消更新",async()=>
-        {
-            if(residentClient==null)updateCancellation?.Cancel();
-            else await RunResidentUpdateActionAsync(PanelApplicationAction.CancelUpdate);
-        });
-        paintBindings.Add(()=>
-        {
-            check.IsEnabled=!PaintUpdateBusy&&(residentClient==null||residentSnapshot?.Ready==true&&!ResidentUpdateRequestBusy);
-            install.IsEnabled=!PaintUpdateBusy&&(residentClient==null?availableUpdate!=null:
-                ResidentUpdate is { CanInstall:true, AvailableVersion:not null }&&!ResidentUpdateRequestBusy);
-            cancel.IsEnabled=residentClient==null?updateCancellation!=null:PaintUpdateBusy&&!PanelActionBusy(PanelOperation.Application,PanelApplicationAction.CancelUpdate);
-        });
-        page.Children.Add(PaintSection("软件更新","info",Paint.Stack(14,
-            PT(()=>ResidentUpdate is { } state?$"v{state.CurrentVersion} · 社区版发布源":BuildInfo.UpdateDescription,12,muted:true),
-            Paint.Inline(8,check,install,cancel),PT(()=>PaintUpdateMessage,12,muted:true),
-            PB("发布页",()=>OpenSettings(ReleaseUpdater.ReleasesPage)),
-            PB("打开下载与安装日志",async()=>
-            {
-                if(uiReviewMode)return;
-                if(residentClient==null)OpenLocalFolder(Path.Combine(AppData.DirectoryPath,"updates"));
-                else await RunResidentUpdateActionAsync(PanelApplicationAction.OpenUpdateDirectory);
-            }))));
-    }
 }
 

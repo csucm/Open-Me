@@ -1,6 +1,8 @@
 # 原生核心重写范围
 
-> 本文件保留模块范围与早期阶段记录。当前要求以项目根目录 [PROJECT_SPEC.md](../../PROJECT_SPEC.md) 为准，进度与验收以 [PROJECT_STATUS.md](../../PROJECT_STATUS.md) 为准；新对话先读 [HANDOFF.md](../../HANDOFF.md)。下文的 0.1–0.4 状态和初始命令清单不是当前完成情况。
+> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+
+> 本文件保留模块范围与早期阶段记录。当前要求以项目根目录 [PROJECT_SPEC.md](../PROJECT_SPEC.md) 为准，进度与验收以 [PROJECT_STATUS.md](../PROJECT_STATUS.md) 为准；新对话先读 [HANDOFF.md](../HANDOFF.md)。下文的 0.1–0.4 状态和初始命令清单不是当前完成情况。
 
 更新：2026-10-29。依据用户确认：核心功能必须重写；扩展内容保留兼容的可能性，最后实施；插件市场暂不实现。
 

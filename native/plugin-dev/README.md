@@ -1,42 +1,44 @@
 # 原生插件开发
 
+> RC-099 开发参考（2026-11-18）：构建和创建插件按本文现有脚本执行；当前功能/职责以 [项目规范](../../PROJECT_SPEC.md) 和 [项目进度](../../PROJECT_STATUS.md) 为准，历史验收见对应证据，不按 SDK 声明推定完整插件平台已接通。
+
 当前API为1.2。最新源码默认启用原生插件入口；关闭后保留卡片和最后页面，并保存关闭选择，刷新不重新打开。新增QueryCatalogAsync、QueryThemeSchemaAsync和取消订阅方法，摘要补齐已有Charging字段。可手动载入InterfaceInspector检查真实接口；新方法的插件填minimumApiMinor=2。已接通能力与所有缺口见[接口清单](../PLUGIN-API-INVENTORY.md)。早期“开发开关等待启用”的段落仅作历史，不覆盖本段。
 
 新增静态配色测试示例：`NaiwaTheme/plugin.json`。Plugin-Test-r2起可直接载入并改变共用原生组件颜色，无需DLL或worker，只申请ui.theme。格式和手动验收见[NaiwaTheme/README.md](NaiwaTheme/README.md)。它覆盖大面板、mini、原生下拉和弹窗，不包含OSD及Windows系统菜单。其他扩展贡献仍未接入。
 
-当前载入流程：把构建好的插件目录放到`<Open-Revo安装目录>\plugins\<插件目录名>`，点击插件页「刷新载入」，功能自动显示。每个目录包含`plugin.json`与入口DLL等允许的文件。不要向使用者提供注册页面、修改路径或运行脚本的步骤。普通页面插件直接载入；首次硬件/后台授权集中确认，文件变动后重新确认。开发界面仍由`NativePluginFolderEntry=true`控制，正式默认待验收。历史隔离检查已执行，范围见[evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md](../evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md)；本文后续“仅编译、未运行”是首轮记录，不能代表这些历史结果或本轮新入口已验收。当前入口支持页面插件和上述静态主题，其他扩展贡献尚未接入，框架开发中的API 1.1不代表完整平台已交付。
+当前载入流程：把构建好的插件目录放到`<Open-Revo安装目录>\plugins\<插件目录名>`，点击插件页「刷新载入」，功能自动显示。每个目录包含`plugin.json`与入口DLL等允许的文件。不要向使用者提供注册页面、修改路径或运行脚本的步骤。普通页面插件直接载入；首次硬件/后台授权集中确认，文件变动后重新确认。入口由`NativePluginFolderEntry`控制，当前项目文件缺省为true；入口默认启用不代表完整平台或设备验收完成。历史隔离检查已执行，范围见[evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md](../../reference/openrevo2-archive-20261118/reading/outputs/OpenRevo-Full-Migration/evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md)；本文后续“仅编译、未运行”是首轮记录，不能代表这些历史结果或本轮新入口已验收。当前入口支持页面插件和上述静态主题；SDK API 1.2 不代表完整平台已交付，其他扩展以实际消费路径为准。
 
 当前SDK是开发中的API 1.2。它使用C#/.NET 10，界面由Open-Revo现有WinUI绘制。插件不引用WinUI、Core或硬件桥接，也不包含HTML/JavaScript。框架源码遵循仓库现有LICENSE，本轮未另授MIT等许可。
 
-本轮只编译，尚未实际验收AppContainer与硬件边界。第三方安装/权限页面仍待独立预览确认；不能把下面的开发输出当成已发布插件市场或可安装包。
+本文首轮构建只编译，AppContainer 与硬件边界的后续历史验收按上述证据使用；本次文档整理没有重新执行验证。第三方安装/权限页面仍待独立预览确认；不能把下面的开发输出当成已发布插件市场或可安装包。
 
 ## 构建框架
 
 在本地项目根目录执行；需要Windows x64、.NET 10 SDK及主项目已有WinUI构建依赖。
 
 ```powershell
-& outputs/OpenRevo-Full-Migration/plugin-dev/Build-Framework.ps1 -BuildPreview
+& native/plugin-dev/Build-Framework.ps1 -BuildPreview
 ```
 
-默认输出在`work/native-plugin-framework/`：sdk为独立SDK DLL，worker为可信沙箱运行器，examples有两个独立插件目录，preview为只读WinUI设计预览。脚本只构建，不启动、不测试、不操作硬件。构建日志与build-policy.json记录在同目录。不指定BuildPreview时只编译框架与示例。
+默认输出在`.build/native-plugin-framework/`：sdk为独立SDK DLL，worker为可信沙箱运行器，examples有两个独立插件目录，preview为只读WinUI设计预览。脚本只构建，不启动、不测试、不操作硬件。构建日志与build-policy.json记录在同目录。不指定BuildPreview时只编译框架与示例。
 
 checks为单独编译的无硬件隔离检查入口，checks/probe为专用夹具；它们没有安装到应用，也没有在构建时执行。夹具会尝试访问新证据目录里的合成标记文件、连接本机回环监听、请求宿主VM_WRITE句柄、创建一个马上退出的子worker，并故意卡住CPU以核对停用；不访问互联网或真实硬件。需要明确授权后才运行：
 
 ```powershell
-dotnet work/native-plugin-framework/checks/OpenRevo.PluginChecks.dll `
-  --run-isolation-checks work/native-plugin-framework/worker `
-  work/native-plugin-framework/checks/probe work/native-plugin-isolation-run
+dotnet .build/native-plugin-framework/checks/OpenRevo.PluginChecks.dll `
+  --run-isolation-checks .build/native-plugin-framework/worker `
+  .build/native-plugin-framework/checks/probe .build/native-plugin-isolation-run
 ```
 
-证据目录必须全新；工具不覆盖旧目录。所有配置/日志隔离到该目录，结果写入isolation-results.json。这个入口只覆盖列出的隔离场景，不替代完整IPC、内存洪泛、并发、UI或机型硬件验收。当前仅编译，未运行。
+证据目录必须全新；工具不覆盖旧目录。所有配置/日志隔离到该目录，结果写入isolation-results.json。这个入口只覆盖列出的隔离场景，不替代完整IPC、内存洪泛、并发、UI或机型硬件验收。本节命令在首轮只编译、未运行；后续结果按上方历史证据使用，本次未重跑。
 
 ## 创建第一个插件
 
 ```powershell
-& outputs/OpenRevo-Full-Migration/plugin-dev/New-Plugin.ps1 `
+& native/plugin-dev/New-Plugin.ps1 `
   -Destination work/MyPlugin -Id my-plugin -Name 我的插件 -ProjectName MyPlugin
 
-$pluginSdk = (Resolve-Path work/native-plugin-framework/sdk/OpenRevo.PluginSdk.dll).Path
+$pluginSdk = (Resolve-Path .build/native-plugin-framework/sdk/OpenRevo.PluginSdk.dll).Path
 dotnet build work/MyPlugin/MyPlugin.csproj -c Release "-p:OpenRevoSdkPath=$pluginSdk"
 ```
 

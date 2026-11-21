@@ -1,5 +1,10 @@
 # 公开版本与仓库维护记录
 
+## 0.7.2
+
+新增设置内自动检查、滚动更新日志和国内签名更新通道，改进下载恢复与临时文件清理，修复部分开机辅助通信失败并优化面板状态同步。见 [0.7.2 更新日志](docs/releases/0.7.2.md)及 [GitHub 发布页](https://github.com/csucm/open-revo-winUI3/releases/tag/native-v0.7.2)。
+
+
 ## 0.7.1
 
 分离限充读取异常与其他硬件接管能力，加入已确认限充目标的安全恢复，改善托盘唤起及性能档位刷新。见 [0.7.1 更新日志](docs/releases/0.7.1.md)和 [GitHub 发布页](https://github.com/csucm/open-revo-winUI3/releases/tag/native-v0.7.1)。

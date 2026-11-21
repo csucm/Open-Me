@@ -1,14 +1,16 @@
 # Open-Revo 原生插件框架
 
+> RC-099 技术参考（2026-11-18）：下文按对应版本和入口使用，历史类名、完成度及验收不自动扩大到当前原生安装版。现行职责与保护见 [项目规范](../PROJECT_SPEC.md)，状态见 [项目进度](../PROJECT_STATUS.md)，适用入口见 [文档索引](../DOCUMENTATION.md)。
+
 插件管理最新修订：用户确认配色生效后，最新源码默认支持原生插件页及窗口配色。管理页改为原版自定义插件区的卡片结构和右侧胶囊开关。关闭只停用功能，卡片及最后页面继续保留，关闭选择原子保存并在刷新时保留。API 1.2新增能力目录、主题格式查询、取消订阅和既有充电状态；清单可选minimumApiMinor、description和author。详见[接口清单](PLUGIN-API-INVENTORY.md)。完整平台尚未全部接通。
 
 奶蛙主题测试修订：Plugin-Test-r2开发包已接入静态ui.theme颜色清单，覆盖共用Paint组件的大面板、mini、原生下拉和弹窗。载入立即应用，跨页保留，停止撤销；格式、对比度和槽位冲突先校验。纯数据主题不执行程序集，不创建worker；含逻辑的插件继续使用AppContainer。OSD、系统菜单、动效、按键、策略等完整平台目标未因本项完成。示例为`plugin-dev/NaiwaTheme/plugin.json`，用法与边界见同目录README.md。
 
-当前入口修订：按用户再次简化要求，开发构建使用唯一`<安装目录>\plugins`。用户放入插件子文件夹后点「刷新载入」，页面直接显示功能；首次硬件/后台能力集中确认，授权按包摘要保存。停止保留文件与设置。安装器和开发构建创建目录，运行中不创建替代目录。界面仍由`NativePluginFolderEntry=true`开发开关控制，正式默认待确认。详见[evidence/plugin-folder-simplification-20261107/REPORT.md](evidence/plugin-folder-simplification-20261107/REPORT.md)。下文任意FolderPicker描述属于首版历史；06完整平台尚未接入。
+当前入口修订：按用户再次简化要求，开发构建使用唯一`<安装目录>\plugins`。用户放入插件子文件夹后点「刷新载入」，页面直接显示功能；首次硬件/后台能力集中确认，授权按包摘要保存。停止保留文件与设置。安装器和开发构建创建目录，运行中不创建替代目录。界面仍由`NativePluginFolderEntry=true`开发开关控制，正式默认待确认。详见[evidence/plugin-folder-simplification-20261107/REPORT.md](../reference/openrevo2-archive-20261118/reading/outputs/OpenRevo-Full-Migration/evidence/plugin-folder-simplification-20261107/REPORT.md)。下文任意FolderPicker描述属于首版历史；06完整平台尚未接入。
 
 后续设计状态：REQ-NATIVE-PLUGIN-06七轮关键访谈已汇总为[第一版设计评估稿](PLUGIN-PLATFORM-PROPOSAL.md)，来源见[问答记录](PLUGIN-PLATFORM-DESIGN.md)第7节。固定目录、刷新载入及上述静态颜色主题已接入开发入口。记住正常启用状态并重启恢复，以及新增导航、完整主题表面、动效、按键映射、临时策略等平台目标仍未全部接入，不把已有数据契约或设计确认当作运行验收。
 
-2026-11-07。REQ-NATIVE-PLUGIN-01/02/03/04。开发说明见[plugin-dev/README.md](plugin-dev/README.md)，当前验证范围见[evidence/native-plugins-20261107/REPORT.md](evidence/native-plugins-20261107/REPORT.md)。
+2026-11-07。REQ-NATIVE-PLUGIN-01/02/03/04。开发说明见[plugin-dev/README.md](plugin-dev/README.md)，当前验证范围见[evidence/native-plugins-20261107/REPORT.md](../reference/openrevo2-archive-20261118/reading/outputs/OpenRevo-Full-Migration/evidence/native-plugins-20261107/REPORT.md)。
 
 ## 要求与确认
 
@@ -62,7 +64,7 @@ API主版本1，次版本2，尚未公开发行。与旧`NativeExtensions.cs`可
 
 用户要求简化为本地文件夹载入并自动显示。开发构建属性 `NativePluginFolderEntry=true` 在现有插件导航显示「打开插件文件夹」「刷新载入」和载入后的原生功能。硬件与后台能力集中在首次载入或包变化时确认。停止保留源文件与设置。当前页面插件会话不自动跨重启恢复。正式默认构建等待简化界面验收，独立只读预览用模拟反馈演示此流程。
 
-用户授权后执行本机AppContainer隔离夹具并打开只读预览。运行结果和未验证范围见[运行记录](evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md)。公开号仍0.6.9。
+用户授权后执行本机AppContainer隔离夹具并打开只读预览。运行结果和未验证范围见[运行记录](../reference/openrevo2-archive-20261118/reading/outputs/OpenRevo-Full-Migration/evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md)。公开号仍0.6.9。
 
 ## 官方依据
 

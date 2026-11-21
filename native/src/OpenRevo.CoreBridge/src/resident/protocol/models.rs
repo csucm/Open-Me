@@ -440,10 +440,17 @@ impl Valid for Maintenance {
 pub(super) struct Application {
     action: i32,
     enabled: Option<bool>,
+    release_tag: Option<String>,
 }
 impl Valid for Application {
     fn valid(&self) -> bool {
-        (1..=7).contains(&self.action) && (self.action == 6) == self.enabled.is_some()
+        (1..=10).contains(&self.action)
+            && matches!(self.action, 6 | 9) == self.enabled.is_some()
+            && if self.action == 10 {
+                self.release_tag.as_ref().is_some_and(|tag| bounded_text(tag, 1, 128) && !tag.chars().any(char::is_control))
+            } else {
+                self.release_tag.is_none()
+            }
     }
 }
 #[derive(Deserialize)]

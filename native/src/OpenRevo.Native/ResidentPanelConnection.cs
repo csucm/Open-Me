@@ -10,6 +10,7 @@ namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private readonly PanelClient? residentClient;
+    private PanelNoticeQueue? residentNotices;
     private PanelSnapshot? residentSnapshot;
     private (int Hertz, string Panel)? residentRefreshReadback;
     private int residentDisplayGeneration;
@@ -98,6 +99,7 @@ public sealed partial class MainWindow
             colorTuningOpen = view.Page == "color";
             currentPage = view.Page switch
             {
+                "updates" => "settings",
                 "tuning" or "color" => "display",
                 "lightingzone" => "devices",
                 _ => view.Page
@@ -117,7 +119,7 @@ public sealed partial class MainWindow
 
     private void AttachResidentPanel()
     {
-        residentClient!.Notice += notice => DispatcherQueue.TryEnqueue(() =>
+        residentNotices = new(action => DispatcherQueue.TryEnqueue(() => action()), notice =>
         {
             if (closed || residentDetaching) return;
             if (notice.Kind == PanelFrameKind.Raise)
@@ -128,12 +130,15 @@ public sealed partial class MainWindow
             if (notice.Destination is { } destination) PresentResidentPluginNavigation(destination);
             if (notice.Snapshot is { } snapshot) ApplyResidentSnapshot(snapshot);
         });
+        residentClient!.Notice += residentNotices.Post;
+        residentClient.RequestWait += wait => DiagnosticLog.Record("resident.request.wait", wait);
         residentClient.Disconnected += () => DispatcherQueue.TryEnqueue(CloseResidentPanel);
         residentClient.StartReader();
         scroll.ViewChanged += (_, _) => QueueResidentSensors(residentSnapshot?.Details?.Sampling);
         Activated += (_, args) =>
         {
             residentActivated = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (residentActivated && residentFirstFrameReady) _ = PrepareAutomaticUpdateAsync();
             if (!residentActivated && CanAutoHideResident())
                 DispatcherQueue.TryEnqueue(() => { if (!residentActivated && CanAutoHideResident()) HideToTray(); });
         };
@@ -171,6 +176,7 @@ public sealed partial class MainWindow
         RefreshResidentReads(residentSnapshot, becameReady: true);
         PublishResidentDemand();
         SyncResidentPluginPage();
+        _ = PrepareAutomaticUpdateAsync();
     }
 
     private void RaiseResidentPanel(PanelWakeTarget target)
@@ -195,6 +201,7 @@ public sealed partial class MainWindow
         AppWindow.Show();
         Activate();
         SetForegroundWindow(captionWindow);
+        if (residentFirstFrameReady) _ = PrepareAutomaticUpdateAsync();
     }
 
     private PanelPresentationDemand ResidentDemand()
@@ -409,6 +416,8 @@ public sealed partial class MainWindow
         UpdateBrightnessValues();
         UpdateOverviewValues();
         RefreshResidentReads(next, becameReady: previous?.Ready != true);
+        ObserveUpdateResult();
+        if (previous?.Ready != true && residentFirstFrameReady) _ = PrepareAutomaticUpdateAsync();
         PublishResidentDemand();
         SyncResidentPluginPage();
     }

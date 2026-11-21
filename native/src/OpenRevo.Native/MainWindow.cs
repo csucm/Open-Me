@@ -185,13 +185,13 @@ public sealed partial class MainWindow : Window
             args.Cancel=true;
             _ = CloseDesktopRuntime();
         };
-        Activated += (_,_)=>{windowBrandIcon?.Apply();if(!panelShapeChanging){AlignCaption();ResetCaptionHover();}};
+        Activated += (_,_)=>{windowBrandIcon?.Apply();if(!panelShapeChanging){AlignCaption();ResetCaptionHover();}if(initialized&&residentClient==null)_=PrepareAutomaticUpdateAsync();};
         Closed += (_,_)=>{if(localRuntime!=null){localRuntime.PerformanceInput.PhysicalModeCompleted-=PresentPhysicalModeResult;localRuntime.PerformanceInput.SynchronizePhysicalMode(false);DisposeDisplayTopologyRead();StopNativePluginsOnClose();}ReleaseOverviewDrag();ReleaseMiniPreview();HidePanelHandoff();panelCompositionGuard?.Dispose();extensionHost?.Dispose();windowBrandIcon?.Dispose();};
         Closed += (_, _) =>
         {
             closed = true;
             timer.Stop();
-            if (residentClient != null) { residentSensors?.Dispose(); residentClient.Dispose(); Application.Current.Exit(); return; }
+            if (residentClient != null) { residentNotices?.Dispose(); residentSensors?.Dispose(); residentClient.Dispose(); Application.Current.Exit(); return; }
             operationQueue.StopAccepting();DisposeTray(); DetachDesktopPowerEvents();powerTimer?.Stop();capsLockObserver?.Dispose(); nativeOsd?.Dispose();lightingDebounce?.Cancel(); _ = hardwareRuntime.ReleaseAsync();
         };
         root.Loaded += async (_, _) =>
@@ -220,6 +220,7 @@ public sealed partial class MainWindow : Window
             Render();
             if(uiChecks){if(App.IsAdmissionReview)await RunAdmissionReview();else if(App.IsCapsUiReview)await RunCapsUiReview();else if(App.IsOsdPowerReview)await RunOsdPowerReview();else if(App.IsDesignReview)await RunDesignReview();else if(Environment.GetCommandLineArgs().Any(a=>a is "--ui-settings-checks" or "--ui-theme-restore-checks"))await RunSettingsTrayReview();else if(Environment.GetCommandLineArgs().Contains("--ui-replica-checks"))await RunReplicaLayoutReview();else if(Environment.GetCommandLineArgs().Contains("--ui-window-checks"))await RunWindowFixChecks();else await RunUiReviewChecks();Close();return;}
             ObserveHardwareOsd();StartCapsLockMonitor();UpdatePolling(); StartPowerPolicy(); await CheckAutomaticRefresh(true);await InitializeDesktopServicesRuntime();
+            _ = PrepareAutomaticUpdateAsync();
         };
         if (initialMini && client != null)
         {

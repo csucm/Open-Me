@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/csucm/open-revo-winUI3/releases/latest"><strong>下载 Windows x64 安装包</strong></a> ·
+  <a href="https://gitee.com/ysrx2004/open-revo-winui3/releases/latest">国内下载</a> ·
   <a href="#插件开发与贡献">插件开发</a> ·
   <a href="https://github.com/csucm/open-revo-winUI3/issues">反馈问题</a> ·
   <a href="README_en.md">English</a>

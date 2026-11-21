@@ -1,6 +1,7 @@
 using OpenRevo.Core;
 using OpenRevo.Core.Hal;
 using System.Text.Json;
+if(args.Length==3&&args[0]=="--update-signature-checks"){await UpdateChecks.Signatures(args[1],args[2]);return;}
 if(args.Length==2&&args[0]=="--panel-continuity-checks"){PanelContinuityChecks.Run(args[1]);return;}
 if(args.Length==3&&args[0]=="--tray-lightweight-checks"){await TrayLightweightChecks.Run(args[1],args[2]);return;}
 if(args.Length==2&&args[0]=="--native-extension-checks"){NativeExtensionChecks.Run(args[1]);return;}

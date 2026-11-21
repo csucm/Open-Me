@@ -27,6 +27,17 @@ internal sealed partial class ResidentTray
                     return Reply(PanelOutcome.Applied, new(Directory: await Task.Run(updates.OpenDirectory).ConfigureAwait(false)));
                 case PanelApplicationAction.ShowTrayMenu:
                     return Reply(PostMessage(window, PresentTrayMenu, 0, 0) ? PanelOutcome.CommandSent : PanelOutcome.Unknown);
+                case PanelApplicationAction.ReadUpdatePreferences:
+                case PanelApplicationAction.SetUpdateAutoCheck:
+                case PanelApplicationAction.MarkUpdateShown:
+                    var preferences = await Task.Run(() => UpdatePreferenceStore.Edit(AppData.DirectoryPath, request.Action switch
+                    {
+                        PanelApplicationAction.SetUpdateAutoCheck => value => value with { AutoCheck = request.Enabled!.Value },
+                        PanelApplicationAction.MarkUpdateShown => value => value with { LastShownTag = request.ReleaseTag },
+                        _ => null
+                    })).ConfigureAwait(false);
+                    return Reply(PanelOutcome.Applied, new(UpdatePreferences:
+                        new(preferences.AutoCheck, preferences.LastChecked, preferences.LastShownTag)));
                 case PanelApplicationAction.ReadStartup:
                 case PanelApplicationAction.SetStartup:
                     if (installationDirectory == null)

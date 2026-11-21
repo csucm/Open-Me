@@ -220,7 +220,6 @@ pub fn dispatch(client: &Client, request: &Request, upload: Option<&[u8]>) -> Va
         code
     };
     let mut frame = result(id, code);
-    frame["Snapshot"] = snapshot(client);
     if let Some(payload) = receipt.payload {
         for key in ["Desktop", "Tuning", "Plugins", "Maintenance", "Application"] {
             if let Some(value) = payload.get(key) {

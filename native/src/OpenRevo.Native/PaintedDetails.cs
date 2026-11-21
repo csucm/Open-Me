@@ -29,7 +29,6 @@ public sealed partial class MainWindow
         {page.Children.Add(PaintUnverifiedTuning(factory.Office,factory.Balance,factory.Turbo,factory.Presets));return;}
         if(route=="tuning"&&rejectedTuningRegisters is {} registers){page.Children.Add(PaintUnverifiedTuning(registers));return;}
         if(route=="color"&&colorDraft==null&&serviceColor!=null)colorDraft=serviceColor!.ActivePreset.Copy();
-        if(route=="updates"){RenderPaintedUpdates();return;}
         if(!PaintPageSchema.Pages.TryGetValue(route,out var specs))return;
         var grid=new DesktopTiles{PreferredColumns=2,MinimumItemWidth=0,ViewportBreakpoint=960,ColumnSpacing=16,RowSpacing=16};
         foreach(var spec in specs)
@@ -79,14 +78,7 @@ public sealed partial class MainWindow
         if(row.Kind=="range")return PaintRange(row);
         if(row.Kind=="brightness")return PaintSetting(row.Label,row.Description,Paint.Inline(6,new[]{25,60,100}.Select(v=>(UIElement)PB(v+"%",()=>SetCompactBrightness(v),true)).ToArray()));
         if(row.Kind=="update")
-        {
-            var check=PB("检查更新",async()=>{if(!uiReviewMode)await CheckNativeUpdate();});
-            var details=new PaintButton("更新详情",()=>PaintNavigate("updates"));
-            paintBindings.Add(()=>check.IsEnabled=!PaintUpdateBusy&&!exitRequested&&
-                (residentClient==null||residentSnapshot?.Ready==true&&!ResidentUpdateRequestBusy));
-            return Paint.Stack(6,PaintSetting(row.Label,row.Description,Paint.Inline(8,check,details)),
-                PT(()=>PaintUpdateMessage,12,muted:true));
-        }
+            return PaintUpdateSection();
         if(row.Kind=="tools")return Paint.Rule(PaintTools(route));
         if(row.Kind=="toggle")
         {var toggle=PS(row.Label,()=>PaintReadToggle(row.Id),value=>PaintWriteToggle(row.Id,value),()=>PaintToggleEnabled(row.Id));return PaintSetting(row.Label,row.Description,toggle);}

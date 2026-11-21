@@ -22,16 +22,22 @@ internal static class Program
     private static int Main(string[] args) => Run(args).GetAwaiter().GetResult();
     private static async Task<int> Run(string[] args)
     {
+        Stream? stdout = null;
+        string stage = "验证辅助进程身份";
         try
         {
             if(args is not ["--native-tools",var id]||!int.TryParse(id,out int parentId))return 2;
+            using var input=Console.OpenStandardInput(); stdout=Console.OpenStandardOutput(); output=stdout;
             using var parent=RequireParent(parentId);
-            using var input=Console.OpenStandardInput(); using var stdout=Console.OpenStandardOutput(); output=stdout;
+            stage = "读取辅助请求";
             var request=await Read(input);
             string installation=Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            stage = "验证安装目录";
             StartupRegistration.ValidateResidentInstallation(installation);
             // Validate/resolve exactly the current desktop user's existing data ownership.
-            using var desktop=OpenDesktop();
+            stage = "获取当前桌面令牌";
+            using var desktop=await OpenDesktop(request.Operation == "context");
+            stage = "执行辅助操作 " + request.Operation;
             T Desktop<T>(Func<T> work)=>WindowsIdentity.RunImpersonated(desktop,work);
             if(request.Operation=="context")
             {
@@ -77,12 +83,30 @@ internal static class Program
             }
             if(request.Operation=="update-directory")
             {await Write(new { Done=true,Outcome=1,Application=new PanelApplicationReply(Directory:StartupRegistration.PrepareResidentUpdateCache(installation)) });return 0;}
+            if (request.Operation == "update-preferences")
+            {
+                var edit = request.Payload.Deserialize<PanelApplicationRequest>(Json) ?? throw new IOException("缺少更新设置请求。");
+                if (!edit.Valid || edit.Action is not (PanelApplicationAction.ReadUpdatePreferences or
+                    PanelApplicationAction.SetUpdateAutoCheck or PanelApplicationAction.MarkUpdateShown))
+                    throw new IOException("更新设置请求无效。");
+                var saved = Desktop(() => UpdatePreferenceStore.Edit(directory, edit.Action switch
+                {
+                    PanelApplicationAction.SetUpdateAutoCheck => value => value with { AutoCheck = edit.Enabled!.Value },
+                    PanelApplicationAction.MarkUpdateShown => value => value with { LastShownTag = edit.ReleaseTag },
+                    _ => null
+                }));
+                await Write(new { Done = true, Outcome = 1, Application = new PanelApplicationReply(
+                    UpdatePreferences: new(saved.AutoCheck, saved.LastChecked, saved.LastShownTag)) });
+                return 0;
+            }
             var current=ReleaseUpdater.InstalledUpdateVersion(new Version(PublicReleaseVersion));
             if(request.Operation=="update-check")
             {
+                try { Desktop(() => UpdatePreferenceStore.Edit(directory, value => value with { LastChecked = DateTimeOffset.UtcNow })); }
+                catch (Exception error) { DiagnosticLog.Failure("update.check_time.save", error); }
                 using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
                 var release=await new ReleaseUpdater(http).CheckAsync(current);
-                await Write(new { Done=true,Release=release,Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,release==null?PanelUpdatePhase.Current:PanelUpdatePhase.Available,release?.Version.ToString(3),release?.Size) });return 0;
+                await Write(new { Done=true,Release=release,Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,release==null?PanelUpdatePhase.Current:PanelUpdatePhase.Available,release?.Version.ToString(3),release?.Size,ReleaseTag:release?.Tag,ReleaseNotes:release?.Notes) });return 0;
             }
             if(request.Operation=="update-download")
             {
@@ -91,8 +115,13 @@ internal static class Program
                 string cache=StartupRegistration.PrepareResidentUpdateCache(installation);
                 using var http=new HttpClient{Timeout=TimeSpan.FromMinutes(20)};
                 var progress=new Progress(release);
-                var download=await new ReleaseUpdater(http).DownloadAsync(release,cache,progress);
-                await Write(new { Done=true,Download=download,Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,PanelUpdatePhase.Verified,release.Version.ToString(3),release.Size,100) });return 0;
+                var download=await new ReleaseUpdater(http).DownloadAsync(release,cache,progress,status:progress);
+                await Write(new { Done=true,Download=download,Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,PanelUpdatePhase.Verified,release.Version.ToString(3),release.Size,100,ReleaseTag:release.Tag,ReleaseNotes:release.Notes) });return 0;
+            }
+            if(request.Operation=="update-cleanup")
+            {
+                ReleaseUpdater.CleanDownloadCache(StartupRegistration.PrepareResidentUpdateCache(installation));
+                await Write(new { Done=true,Outcome=1 });return 0;
             }
             if(request.Operation=="update-install")
             {
@@ -112,18 +141,27 @@ internal static class Program
         }
         catch(Exception error)
         {
-            try{await Write(new { Done=true,Outcome=4,Error=DiagnosticJournal.Scrub(error.Message,1024) });}catch{}
+            try{await Write(new { Done=true,Outcome=4,Error=DiagnosticJournal.Scrub($"{stage}失败（0x{error.HResult:X8}）：{error.Message}",1024) });}catch{}
             return 1;
         }
+        finally
+        {
+            // Error replies use the same pipe, so its lifetime includes catch.
+            output = null;
+            stdout?.Dispose();
+        }
     }
-    private sealed class Progress(NativeRelease release):IProgress<double>
+    private sealed class Progress(NativeRelease release):IProgress<double>,IProgress<string>
     {
         private int latest=-1;
         public void Report(double value)
         {
-            int percent=Math.Clamp((int)(value*100),0,99);if(percent<=latest)return;latest=percent;
-            Write(new { Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,PanelUpdatePhase.Downloading,release.Version.ToString(3),release.Size,percent) }).GetAwaiter().GetResult();
+            int percent=Math.Clamp((int)(value*100),0,99);if(percent==latest)return;latest=percent;
+            Write(new { Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,PanelUpdatePhase.Downloading,release.Version.ToString(3),release.Size,percent,ReleaseTag:release.Tag,ReleaseNotes:release.Notes) }).GetAwaiter().GetResult();
         }
+        public void Report(string message) => Write(new { Update=new PanelUpdateSnapshot(PublicReleaseVersion,true,
+            PanelUpdatePhase.Downloading,release.Version.ToString(3),release.Size,Math.Max(0,latest),message,
+            ReleaseTag:release.Tag,ReleaseNotes:release.Notes) }).GetAwaiter().GetResult();
     }
     private static async Task<Request> Read(Stream input)
     {
@@ -141,7 +179,27 @@ internal static class Program
         if(parent.SessionId==0||parent.SessionId!=current.SessionId||!string.Equals(parent.MainModule?.FileName,expected,StringComparison.OrdinalIgnoreCase)){parent.Dispose();throw new IOException("辅助程序仅接受同会话配对原生Core。");}
         using var identity=WindowsIdentity.GetCurrent();if(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)){parent.Dispose();throw new IOException("辅助操作缺少安装授权。");}return parent;
     }
-    private static SafeAccessTokenHandle OpenDesktop(){int code=OpenToken(out var token);if(code==0&&!token.IsInvalid)return token;token.Dispose();Marshal.ThrowExceptionForHR(code,new IntPtr(-1));throw new IOException("无法取得普通桌面令牌。");}
+    private static async Task<SafeAccessTokenHandle> OpenDesktop(bool waitForDesktop)
+    {
+        const int NotReady = unchecked((int)0x80070015);
+        var started = Stopwatch.StartNew();
+        while (true)
+        {
+            int code = OpenToken(out var token);
+            if (code == 0 && !token.IsInvalid) return token;
+            token.Dispose();
+            // The logon task can run before Explorer creates its shell window.
+            // Retry only that transient result, before resolving any user data.
+            if (waitForDesktop && code == NotReady && started.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                await Task.Delay(100);
+                continue;
+            }
+            if (code == NotReady) throw new IOException("Windows 桌面尚未就绪，请在桌面加载完成后重新打开 Open-Revo。", code);
+            Marshal.ThrowExceptionForHR(code, new IntPtr(-1));
+            throw new IOException("无法取得普通桌面令牌。");
+        }
+    }
     private static void Scrub(System.Text.Json.Nodes.JsonNode? node)
     {
         if(node is System.Text.Json.Nodes.JsonObject obj)foreach(var key in obj.Select(p=>p.Key).ToArray()){if(obj[key] is System.Text.Json.Nodes.JsonValue v&&v.TryGetValue<string>(out var text))obj[key]=DiagnosticJournal.Scrub(text,8192);else Scrub(obj[key]);}

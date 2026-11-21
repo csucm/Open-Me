@@ -96,7 +96,7 @@ internal static class PaintPageSchema
             ]),
             new("关于","info",2,false,[
                 new("settings-4-2","项目仓库与版本","","repository",""),
-                new("settings-4-1","软件更新","手动检查社区版发布。","update",""),
+                new("settings-4-1","软件更新","检查社区版发布并查看更新日志。","update",""),
                 new("settings-4-0","开源许可","基于 faintonce/open-revo / openrevo-core","status",""),
             ]),
         ],

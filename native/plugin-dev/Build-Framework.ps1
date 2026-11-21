@@ -1,7 +1,7 @@
 param([string]$DotNet='dotnet', [string]$OutputDirectory, [switch]$BuildPreview)
 $ErrorActionPreference='Stop'
 $nativeRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $nativeRoot '../../work/native-plugin-framework' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $nativeRoot '../.build/native-plugin-framework' }
 $frameworkOutput = [IO.Path]::GetFullPath($OutputDirectory)
 if ([IO.Directory]::Exists($frameworkOutput) -and ([IO.File]::GetAttributes($frameworkOutput) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Output is a reparse point.' }
 New-Item -ItemType Directory -Path $frameworkOutput -Force | Out-Null

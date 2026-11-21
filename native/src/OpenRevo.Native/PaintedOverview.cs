@@ -59,7 +59,6 @@ public sealed partial class MainWindow
     private FrameworkElement PaintHeader(string route)
     {
         string key=route=="overview"?"home":route;string title=route switch{"overview"=>"状态总览","devices"=>"灯光与设备",_=>route},subtitle="";
-        if(route=="updates"){key="info";title="软件更新";subtitle="查看社区版发布与下载状态。";}
         if(route=="minicustomization"){key="settings";title="小面板自定义";subtitle="把常用功能放在顺手的位置。";}
         if(ApprovedCopy.Pages.TryGetValue(route,out var copy)){title=copy.Title;subtitle=copy.Subtitle;key=copy.Icon switch{"tuning"=>"mode-custom","color"=>"lighting",_=>copy.Icon};}
         if(route=="overview")subtitle="运行状态与常用控制，一眼掌握。";
@@ -81,8 +80,8 @@ public sealed partial class MainWindow
         return Paint.Inline(10,Paint.Icon(key,40),Paint.Stack(route=="overview"?11:6,Paint.Text(title,24,true),detail));
     }
     private void PaintNavigate(string route)
-    {if(PaintRoute=="minicustomization"&&route!="minicustomization"&&(miniDraft!=null||miniSaving)){_=NavigateFromMiniEditor(route);return;}if(route=="tuning"){OpenTuning();return;}customTuningOpen=false;colorTuningOpen=route=="color";if(route=="lightingzone"){selectedLightingZone="front";currentPage="devices";}else currentPage=route=="color"?"display":route;Render();}
-    private string PaintRoute=>customTuningOpen?"tuning":colorTuningOpen?"color":currentPage=="devices"&&selectedLightingZone!="keyboard"&&!(keyboard.Kind=="White"&&(residentClient!=null||hardware.CoreDelegated))?"lightingzone":currentPage;
+    {if(route=="updates")route="settings";if(PaintRoute=="minicustomization"&&route!="minicustomization"&&(miniDraft!=null||miniSaving)){_=NavigateFromMiniEditor(route);return;}if(route=="tuning"){OpenTuning();return;}customTuningOpen=false;colorTuningOpen=route=="color";if(route=="lightingzone"){selectedLightingZone="front";currentPage="devices";}else currentPage=route=="color"?"display":route;Render();}
+    private string PaintRoute=>customTuningOpen?"tuning":colorTuningOpen?"color":currentPage=="devices"&&selectedLightingZone!="keyboard"&&!(keyboard.Kind=="White"&&(residentClient!=null||hardware.CoreDelegated))?"lightingzone":currentPage=="updates"?"settings":currentPage;
     private static bool IsSecondaryPaintRoute(string route)=>route is "minicustomization" or "sleep" or "lightingzone" or "tuning" or "color" or "osdsettings" or "storage" or "diagnostics" or "updates";
     private void RenderPaintedPage()
     {

@@ -6,10 +6,11 @@ using System.Text.Json;
 
 namespace OpenRevo.Core;
 
-public sealed record NativeRelease(Version Version, string Tag, Uri Installer, long Size, string Sha256);
+public sealed record NativeRelease(Version Version, string Tag, Uri Installer, long Size, string Sha256,
+    string? Notes = null);
 public sealed record DownloadedUpdate(NativeRelease Release, string Path);
 
-public sealed class ReleaseUpdater
+public sealed partial class ReleaseUpdater
 {
     public const string Repository = "csucm/open-revo-winUI3";
     public const string ReleasesPage = "https://github.com/" + Repository + "/releases";
@@ -44,59 +45,53 @@ public sealed class ReleaseUpdater
         if (assets.Length != 1) throw new IOException("新版缺少唯一的 x64 安装包，请查看发布页。");
         var asset = assets[0]; string releaseTag = selected.GetProperty("tag_name").GetString()!;
         string expectedUrl = $"https://github.com/{Repository}/releases/download/{releaseTag}/{expectedName}";
-        if (asset.GetProperty("browser_download_url").GetString() != expectedUrl) throw new IOException("安装包地址不属于本软件发布源。");
+        string? actualUrl = asset.GetProperty("browser_download_url").GetString();
+        if (!Uri.TryCreate(actualUrl, UriKind.Absolute, out var actual) || actual.Scheme != "https" ||
+            !actual.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || !actual.IsDefaultPort ||
+            actual.UserInfo.Length != 0 || actual.Query.Length != 0 || actual.Fragment.Length != 0 ||
+            !actual.AbsolutePath.StartsWith("/" + Repository + "/", StringComparison.OrdinalIgnoreCase) ||
+            actual.AbsolutePath[(Repository.Length + 2)..] != $"releases/download/{releaseTag}/{expectedName}")
+            throw new IOException("安装包地址不属于本软件发布源。");
         long size = asset.GetProperty("size").GetInt64();
         string digest = asset.TryGetProperty("digest", out var d) ? d.GetString() ?? "" : "";
         if (size <= 0 || size > MaximumInstallerSize || !digest.StartsWith("sha256:", StringComparison.Ordinal) || digest.Length != 71 || !digest[7..].All(Uri.IsHexDigit))
             throw new IOException("安装包长度或 SHA256 信息不完整，已停止更新。");
-        return new(version, releaseTag, new Uri(expectedUrl), size, digest[7..]);
+        string? notes = selected.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.String
+            ? body.GetString() : null;
+        if (notes?.Length > 32768) notes = notes[..32768] + "\n\n完整说明请查看发布页。";
+        return new(version, releaseTag, new Uri(expectedUrl), size, digest[7..], notes);
     }
 
     public async Task<NativeRelease?> CheckAsync(Version current, CancellationToken token = default)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases?per_page=100");
-        request.Headers.UserAgent.ParseAdd("OpenRevo-Native/" + current);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-        if (response.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
-            throw new IOException("GitHub 暂时限制更新检查，请稍后重试或打开发布页。无需提供账号令牌。");
-        response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024, token);
-        return ParseReleases(await response.Content.ReadAsStringAsync(token), current);
-    }
-
-    public async Task<DownloadedUpdate> DownloadAsync(NativeRelease release, string cache, IProgress<double>? progress = null, CancellationToken token = default)
-    {
-        // Revalidate even when the candidate comes from a non-UI caller.
-        string expected = $"https://github.com/{Repository}/releases/download/{release.Tag}/Open-Revo-{release.Version.ToString(3)}-Setup-x64.exe";
-        if (release.Installer.AbsoluteUri != expected || release.Size <= 0 || release.Size > MaximumInstallerSize || release.Sha256.Length != 64 || !release.Sha256.All(Uri.IsHexDigit)) throw new IOException("更新目标无效。");
-        string directory = System.IO.Path.Combine(cache, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
-        string partial = System.IO.Path.Combine(directory, "installer.partial");
-        string destination = System.IO.Path.Combine(directory, "Open-Revo-Setup-x64.exe");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, release.Installer);
-            request.Headers.UserAgent.ParseAdd("OpenRevo-Native-Updater/" + release.Version.ToString(3));
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is long length && length != release.Size) throw new IOException("下载长度与发布信息不符。");
-            await using var input = await response.Content.ReadAsStreamAsync(token);
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long total = 0; byte[] buffer = new byte[65536];
-            await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, buffer.Length, true))
+            try { return await CheckDomesticCatalogAsync(current, budget.Token); }
+            catch (Exception error) when (!budget.IsCancellationRequested && error is IOException or HttpRequestException or
+                OperationCanceledException or JsonException or FormatException or CryptographicException or KeyNotFoundException or InvalidOperationException)
+            { DiagnosticLog.Record("update.catalog.github.fallback", new { reason = error.Message }); }
+            for (int attempt = 0; ; attempt++)
             {
-                int count;
-                while ((count = await input.ReadAsync(buffer, token)) != 0)
+                try
                 {
-                    total += count; if (total > release.Size) throw new IOException("下载超过声明长度。");
-                    await output.WriteAsync(buffer.AsMemory(0, count), token); hash.AppendData(buffer, 0, count);
-                    progress?.Report((double)total / release.Size);
+                    using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases?per_page=100");
+                    request.Headers.UserAgent.ParseAdd("OpenRevo-Native/" + current);
+                    request.Headers.Accept.ParseAdd("application/vnd.github+json");
+                    using var response = await SendUpdateRequestAsync(request, budget.Token);
+                    await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024, budget.Token);
+                    return ParseReleases(await response.Content.ReadAsStringAsync(budget.Token), current);
+                }
+                catch (Exception error) when (attempt < 2 && !budget.IsCancellationRequested &&
+                    error is TransientUpdateException or HttpRequestException)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(attempt + 1), budget.Token);
                 }
             }
-            if (total != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("安装包 SHA256 校验失败，未运行安装程序。");
-            File.Move(partial, destination);
-            return new(release, destination);
         }
-        catch { if (File.Exists(partial)) File.Delete(partial); throw; }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        { throw new IOException("更新检查超时，请检查网络后重试或打开发布页。", error); }
     }
 
     public static void StartInstallerAfterExit(DownloadedUpdate update, string installDirectory)
@@ -137,6 +132,17 @@ public sealed class ReleaseUpdater
               $setup=Start-Process -FilePath $installer -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
               if($setup.ExitCode -ne 0) { throw ('Setup exit code: '+$setup.ExitCode) }
             } catch { $_ | Out-String | Add-Content -LiteralPath ($log+'.error.txt'); exit 1 }
+            finally {
+              for($cleanupTry=0;$cleanupTry -lt 5;$cleanupTry++) {
+                try {
+                  if(Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -Force -ErrorAction Stop }
+                  break
+                } catch {
+                  if($cleanupTry -eq 4) { $_ | Out-String | Add-Content -LiteralPath ($log+'.cleanup-error.txt') }
+                  else { Start-Sleep -Milliseconds 200 }
+                }
+              }
+            }
             """;
     }
 }

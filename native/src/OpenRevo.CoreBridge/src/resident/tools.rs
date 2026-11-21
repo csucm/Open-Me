@@ -53,13 +53,17 @@ fn job(child: &Child) -> Result<Job, String> {
 }
 fn frame(reader: &mut impl Read) -> Result<Value, String> {
     let mut size = [0; 4];
-    reader.read_exact(&mut size).map_err(|e| e.to_string())?;
+    reader
+        .read_exact(&mut size)
+        .map_err(|e| format!("未能读取辅助响应长度：{e}"))?;
     let size = u32::from_le_bytes(size) as usize;
     if !(2..=7 * 1024 * 1024).contains(&size) {
         return Err("辅助响应超过边界".into());
     }
     let mut bytes = vec![0; size];
-    reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|e| format!("辅助响应正文不完整（预期 {size} 字节）：{e}"))?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 pub fn call(
@@ -162,7 +166,7 @@ pub fn call(
             let _ = child.kill();
         }
     }
-    let _ = child.wait();
+    let status = child.wait().ok();
     drop(owned_job);
     if input_writer.is_finished() {
         let _ = input_writer.join();
@@ -170,7 +174,13 @@ pub fn call(
     if reader.is_finished() {
         let _ = reader.join();
     }
-    result
+    result.map_err(|error| {
+        let exit = status
+            .and_then(|status| status.code())
+            .map(|code| format!("0x{:08X}", code as u32))
+            .unwrap_or_else(|| "未知".into());
+        format!("辅助操作 {operation} 失败（进程退出码 {exit}）：{error}")
+    })
 }
 pub fn context() -> Result<Value, String> {
     let result = call(
@@ -189,4 +199,39 @@ pub fn context() -> Result<Value, String> {
         return Err("安装上下文未通过校验".into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame;
+    use std::io::Cursor;
+
+    #[test]
+    fn response_eof_identifies_the_incomplete_frame_part() {
+        for prefix in [vec![], vec![2, 0]] {
+            assert!(frame(&mut Cursor::new(prefix))
+                .unwrap_err()
+                .contains("响应长度"));
+        }
+        let mut truncated = 12u32.to_le_bytes().to_vec();
+        truncated.extend_from_slice(b"{}");
+        assert!(frame(&mut Cursor::new(truncated))
+            .unwrap_err()
+            .contains("正文不完整（预期 12 字节）"));
+    }
+
+    #[test]
+    fn complete_error_frames_and_size_limits_keep_their_contract() {
+        let body = br#"{"Done":true,"Outcome":4,"Error":"fixture"}"#;
+        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(body);
+        let value = frame(&mut Cursor::new(bytes)).unwrap();
+        assert_eq!(value["Error"], "fixture");
+        assert_eq!(value["Done"], true);
+        for size in [0u32, 1, 7 * 1024 * 1024 + 1] {
+            assert!(frame(&mut Cursor::new(size.to_le_bytes()))
+                .unwrap_err()
+                .contains("超过边界"));
+        }
+    }
 }

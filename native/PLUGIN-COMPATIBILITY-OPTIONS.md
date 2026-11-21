@@ -1,5 +1,7 @@
 # 插件精简与兼容候选方案
 
+> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+
 2026-11-01评估；2026-11-02更新：用户已选方案①（A）的小接口，方案③（C）按具体需求可选。首批实现见NATIVE-EXTENSIONS.md（REQ-124）。下表保留候选比较。
 
 用户要求几个兼顾精简与兼容的可行方案。本轮按兼容原版插件分析。原说明页已由PluginsPage.cs的内置原生扩展示例取代。最新路线为 C++/WinRT + WinUI 3，核心不依赖 WebView2，市场暂不做。
@@ -20,5 +22,3 @@
 下一步选后台规则、独立网页组件、整套皮肤各一份，核对接口和 DOM 依赖，分别标记原样兼容、适配后兼容、功能等价、不支持。实际插件清单和资源预算待定。测量基础版、启用插件、关闭插件后的包体、共享依赖、全部相关进程内存和 CPU。本轮未运行插件或测量性能，不承诺具体 MB 或兼容百分比。
 
 来源：本地 PROJECT_SPEC.md、HANDOFF.md、CPP-WINRT-HANDOFF.md 和 MainWindow.cs；QuickJS 官方 https://bellard.org/quickjs/ ；WebView2 进程模型 https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model ；分发 https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution 。上游 https://github.com/faintonce/open-revo 的网页说明提到声明式规则，但不是本地固定 Core 的实现证据。
-
-
