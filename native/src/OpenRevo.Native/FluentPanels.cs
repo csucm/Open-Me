@@ -1,15 +1,20 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
 
 namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
     private readonly Dictionary<int, Button> compactChargeButtons = [];
+#if !RESIDENT_PANEL_HOST
     private Button? compactBoostButton;
     private Button? compactStatus;
+#endif
     private string rgbMode = "彩虹循环", rgbColor = "机械青";
     private int rgbLevel = 3;
     private static Grid Columns(params FrameworkElement[] items)
@@ -24,7 +29,9 @@ public sealed partial class MainWindow
         }
         return grid;
     }
-    private Button Pending(string label, string reason)
+    
+#if !RESIDENT_PANEL_HOST
+private Button Pending(string label, string reason)
     {
         var button = Ui.Button(label, (_, _) => { }); button.IsEnabled = false;
         button.Padding = new Thickness(mini ? 2 : 4); button.FontSize = mini ? 11 : 16;
@@ -43,7 +50,11 @@ public sealed partial class MainWindow
         }
         ToolTipService.SetToolTip(button, reason); return button;
     }
-    private Border Group(string glyph, string title, UIElement content, string? detail = null, string? titleKey = null, string? detailKey = null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Border Group(string glyph, string title, UIElement content, string? detail = null, string? titleKey = null, string? detailKey = null)
     {
         var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
         label.Children.Add(titleKey=="lightingTitle"?OriginalDeviceGraphic("keyboard",mini?14:21):title=="电池健康"?OriginalDeviceGraphic("battery",mini?14:21):Ui.Icon(glyph, mini ? 14 : 21));
@@ -66,10 +77,18 @@ public sealed partial class MainWindow
         string? key=titleKey switch{"performanceTitle"=>"performance","gpuTitle"=>"gpu","refreshTitle"=>"refresh","lightingTitle"=>"lighting",_=>title=="电池健康"?"battery":null};
         return key==null?card:PanelAnchor(key,card);
     }
-    private Button MiniControl(string title, Func<object> operation, string explanation) =>
-        MiniAsyncControl(title, () => RunHardware(operation, "操作已回读确认。"), explanation);
+#endif
 
-    private Button MiniAsyncControl(string title, Func<Task> operation, string explanation)
+    
+#if !RESIDENT_PANEL_HOST
+private Button MiniControl(string title, Func<object> operation, string explanation) =>
+        MiniAsyncControl(title, () => RunHardware(operation, "操作已回读确认。"), explanation);
+#endif
+
+
+    
+#if !RESIDENT_PANEL_HOST
+private Button MiniAsyncControl(string title, Func<Task> operation, string explanation)
     {
         var button = Ui.Button(title, async (_, _) =>
         {
@@ -86,7 +105,11 @@ public sealed partial class MainWindow
         }
         button.Padding = new Thickness(4); button.FontSize = mini ? 12 : 14; button.IsEnabled = !hardwareBusy && hardware.Active; return button;
     }
-    private void RenderCompactPanel()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderCompactPanel()
     {
         compactChargeButtons.Clear();
         page.Children.Add(Group("", "性能模式："+PerformanceName, PerformanceChoices(), "CPU：— · fans: — RPM", "performanceTitle", "miniCpu"));
@@ -132,7 +155,11 @@ public sealed partial class MainWindow
         var footer=Ui.Row(model,status);footer.MinHeight=24;
         page.Children.Add(footer);
     }
-    private void UpdateCompactValues()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateCompactValues()
     {
         int? current = hardware.State?.Upper ?? ec.BatteryLimit;
         Put("miniLimit", current is int currentLimit ? $"上限 {currentLimit}%" : "上限 —");
@@ -149,10 +176,16 @@ public sealed partial class MainWindow
             else compactBoostButton.ClearValue(FrameworkElement.StyleProperty);
         }
     }
-    private FrameworkElement LightingControls()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement LightingControls()
     {
         return AdaptiveLightingControls();
     }
+#endif
+
 }
 
 

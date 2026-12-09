@@ -1,27 +1,83 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private OverviewSwitches extraSwitches=new(null,null,null,null);
-    private OverviewTelemetryCoordinator overviewSampling => hardwareRuntime.Telemetry.Overview;
-    private OverviewTelemetry? overviewTelemetry => residentClient != null ? residentOverviewTelemetry : overviewSampling.ReadState().Sample?.Data;
-    private DateTimeOffset overviewTelemetryAt => (residentClient != null
+    
+#if !RESIDENT_PANEL_HOST
+private OverviewTelemetryCoordinator overviewSampling => hardwareRuntime.Telemetry.Overview;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private OverviewTelemetry? overviewTelemetry => residentOverviewTelemetry;
+#else
+private OverviewTelemetry? overviewTelemetry => residentClient != null ? residentOverviewTelemetry : overviewSampling.ReadState().Sample?.Data;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset overviewTelemetryAt => (residentClient != null
         ? residentOverview?.At : overviewSampling.ReadState().Sample?.At)?.ToLocalTime() ?? default;
-    private Task<OverviewSwitches>? extraSwitchRead;
-    private int extraGeneration,extraReadGeneration;
-    private DateTimeOffset lastExtraSwitchRead;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task<OverviewSwitches>? extraSwitchRead;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private int extraGeneration,extraReadGeneration;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset lastExtraSwitchRead;
+#endif
+
     private readonly Dictionary<string,Button> extraSwitchButtons=[];
-    private readonly HashSet<string> extraSwitchBusy=[];
+    
+#if !RESIDENT_PANEL_HOST
+private readonly HashSet<string> extraSwitchBusy=[];
+#endif
+
     private ProgressBar? overviewGpuBar,overviewVramBar;
     private bool osdEnabled=true;
-    private NativeOsd? nativeOsd;
-    private readonly Dictionary<uint,uint> observedOsd=[];
-    private static OverviewSwitch ExtraSwitchKind(string key)=>key switch{"wifi"=>OverviewSwitch.Wifi,"bluetooth"=>OverviewSwitch.Bluetooth,"touchpad"=>OverviewSwitch.Touchpad,"fn"=>OverviewSwitch.FnLock,_=>throw new ArgumentOutOfRangeException(nameof(key))};
-    private static uint ExtraOsdKind(string key)=>key switch{"wifi"=>3u,"bluetooth"=>4u,"touchpad"=>5u,"fn"=>9u,_=>0u};
-    private void SampleOverviewIntegration()
+    
+#if !RESIDENT_PANEL_HOST
+private NativeOsd? nativeOsd;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private readonly Dictionary<uint,uint> observedOsd=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static OverviewSwitch ExtraSwitchKind(string key)=>key switch{"wifi"=>OverviewSwitch.Wifi,"bluetooth"=>OverviewSwitch.Bluetooth,"touchpad"=>OverviewSwitch.Touchpad,"fn"=>OverviewSwitch.FnLock,_=>throw new ArgumentOutOfRangeException(nameof(key))};
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static uint ExtraOsdKind(string key)=>key switch{"wifi"=>3u,"bluetooth"=>4u,"touchpad"=>5u,"fn"=>9u,_=>0u};
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SampleOverviewIntegration()
     {
         var core = upstream;
         bool canRead = IsVisibleNow() && core != null && !gpuChanging;
@@ -48,7 +104,11 @@ public sealed partial class MainWindow
         overviewSampling.SetForegroundDemand(core, CoreMachine.Current.DiscreteGpuDeclared, latest?.OnAc, ec.GpuFan);
         UpdateOverviewValues();
     }
-    private Button ExtraSwitchButton(string key,string title,string glyph)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Button ExtraSwitchButton(string key,string title,string glyph)
     {
         Button button=Ui.Button("",async(_,_)=>
         {
@@ -64,7 +124,11 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(button,key switch{"wifi"=>"开启或关闭 WiFi 无线电","bluetooth"=>"开启或关闭蓝牙无线电","touchpad"=>"切换Windows触摸板与固件状态","fn"=>"切换固件 Fn Lock（F1–F12 模式）",_=>"显示性能、散热和设备开关的屏幕提示"});
         extraSwitchButtons[key]=button;return button;
     }
-    private void UpdateExtraSwitchButtons()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateExtraSwitchButtons()
     {
         foreach(var(key,button)in extraSwitchButtons)
         {
@@ -80,7 +144,11 @@ public sealed partial class MainWindow
             if(key!="osd"&&state.HasValue)ObserveOsd(ExtraOsdKind(key),state.Value?1u:0u);
         }
     }
-    private async Task SetExtraSwitch(string key)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task SetExtraSwitch(string key)
     {
         if(closed||upstream==null||extraSwitchBusy.Contains(key))return;
         var kind=ExtraSwitchKind(key);extraGeneration++;extraSwitchBusy.Add(key);UpdateExtraSwitchButtons();
@@ -97,17 +165,29 @@ public sealed partial class MainWindow
         }
         finally{lastExtraSwitchRead=DateTimeOffset.Now;extraSwitchBusy.Remove(key);if(!closed){UpdateExtraSwitchButtons();UpdateControlValues();}}
     }
-    private void ObserveOsd(uint feature,uint value)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ObserveOsd(uint feature,uint value)
     {
         bool changed=observedOsd.TryGetValue(feature,out uint before)&&before!=value;observedOsd[feature]=value;
         if(changed&&osdEnabled)NotifyCoreOsd(feature,value);
     }
-    private void ConfirmShortcutOsd(uint feature,uint value)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ConfirmShortcutOsd(uint feature,uint value)
     {
         observedOsd[feature]=value;
         NotifyCoreOsd(feature,value);
     }
-    private void NotifyCoreOsd(uint feature,uint value)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void NotifyCoreOsd(uint feature,uint value)
     {
         string? name=feature switch
         {
@@ -116,7 +196,11 @@ public sealed partial class MainWindow
         };
         if(name!=null)PresentOsd(OsdMessage.FromFeature(name,value.ToString()));
     }
-    private void PresentOsd(OsdMessage message)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void PresentOsd(OsdMessage message)
     {
         if(closed||exitRequested||!osdEnabled||uiReviewMode)return;
         try
@@ -127,14 +211,36 @@ public sealed partial class MainWindow
         }
         catch(Exception error)
         {
-            OpenRevo.Core.DiagnosticLog.Failure("osd.present.failed",error,throttle:true);
+            
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Failure("osd.present.failed",error,throttle:true);
         }
     }
-    private void ShowNativeOsd(string title,string status)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ShowNativeOsd(string title,string status)
         =>PresentOsd(new OsdMessage(title+" · "+status,"balance","#38BDF8"));
-    private string lastActionOsd="";
-    private DateTimeOffset lastActionOsdAt;
-    private void ConfirmedActionOsd(string text,string icon)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private string lastActionOsd="";
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset lastActionOsdAt;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ConfirmedActionOsd(string text,string icon)
     {
         if(closed||!osdEnabled||uiReviewMode)return;
         string key=icon+":"+text;
@@ -143,11 +249,17 @@ public sealed partial class MainWindow
         lastActionOsdAt=DateTimeOffset.Now;
         PresentOsd(new OsdMessage(text,icon,"#92B9FF"));
     }
-    private void ObserveHardwareOsd()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ObserveHardwareOsd()
     {
         if(hardware.CurrentMode is int mode&&mode is >=1 and <=4)ObserveOsd(1,(uint)mode);
         if((hardware.State?.FanBoost??ec.FanBoost)is bool boost)ObserveOsd(2,boost?1u:0u);
         foreach(var(feature,state)in new[]{(6u,quickState.Camera),(7u,quickState.Microphone),(8u,quickState.WinLocked),(10u,(bool?)(keepAwakeEnabled))})if(state.HasValue)ObserveOsd(feature,state.Value?1u:0u);
     }
+#endif
+
 }
 

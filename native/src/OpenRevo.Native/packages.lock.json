@@ -67,20 +67,7 @@
           "Microsoft.WindowsAppSDK.InteractiveExperiences": "2.1.8"
         }
       },
-      "openrevo.core": {
-        "type": "Project"
-      },
-      "openrevo.pluginhost": {
-        "type": "Project",
-        "dependencies": {
-          "OpenRevo.Core": "[1.0.0, )",
-          "OpenRevo.PluginSdk": "[1.0.0, )"
-        }
-      },
-      "openrevo.pluginsdk": {
-        "type": "Project"
-      },
-      "openrevo.residentprotocol": {
+      "openrevo.frontend": {
         "type": "Project"
       }
     },

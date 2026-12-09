@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../OpenRevo.Release.props" />
+  <Import Project="../OpenRevo.ContractsInput.props" Condition="'$(VisualBoundaryCandidate)'!='true'" />
+  <Import Project="../OpenRevo.VisualCandidate.props" Condition="'$(VisualBoundaryCandidate)'=='true'" />
+  <Import Project="../OpenRevo.ManagedInput.props" Condition="'$(ResidentPanelHost)'!='true'" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
@@ -14,7 +17,7 @@
     <SelfContained>false</SelfContained>
     <RollForward>LatestPatch</RollForward>
     <EnableWinAppRunSupport>false</EnableWinAppRunSupport><WinUISDKReferences>false</WinUISDKReferences>
-    <DefaultItemExcludes>$(DefaultItemExcludes);bin*/**;obj/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin*/**;obj*/**</DefaultItemExcludes>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <PublishTrimmed>false</PublishTrimmed><PublishReadyToRun>false</PublishReadyToRun>
     <Version>$(PublicReleaseVersion)</Version><Description>Open-Revo native control panel</Description>
@@ -70,19 +73,64 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.3719.77]" ExcludeAssets="all" PrivateAssets="all" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.5.1" />
-    <ProjectReference Include="../OpenRevo.Core/OpenRevo.Core.csproj" />
-    <ProjectReference Include="../OpenRevo.ResidentProtocol/OpenRevo.ResidentProtocol.csproj" />
-    <ProjectReference Include="../OpenRevo.PluginHost/OpenRevo.PluginHost.csproj" />
-    <ProjectReference Include="../OpenRevo.PluginSdk/OpenRevo.PluginSdk.csproj" />
+    <ProjectReference Include="../OpenRevo.Frontend/OpenRevo.Frontend.csproj" />
     <ProjectReference Include="../OpenRevo.PluginWorker/OpenRevo.PluginWorker.csproj" ReferenceOutputAssembly="false" Private="false"
                       Condition="'$(ResidentPanelHost)'!='true'" />
     <Content Include="App.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Branding/OpenRevo.png" Link="Assets/Branding/OpenRevo.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Approved/*.svg;Assets/Nav/*-original.svg;Assets/Nav/*-original-dark.svg"
              Exclude="Assets/Approved/volume-*.svg;Assets/Approved/warning-*.svg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Community/*.png;Assets/Community/*.jpg" CopyToOutputDirectory="PreserveNewest" />
     <Content Update="Assets/Approved/LUCIDE-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Update="Assets/Nav/LUCIDE-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
 
+  </ItemGroup>
+  <ItemGroup Condition="'$(ResidentPanelHost)'=='true'">
+    <Compile Remove="AdmissionReview.cs" />
+    <Compile Remove="ApprovedSubpages.cs" />
+    <Compile Remove="ApprovedUiReview.cs" />
+    <Compile Remove="BatteryPerformancePolicy.cs" />
+    <Compile Remove="BrightnessReviewChecks.cs" />
+    <Compile Remove="CapsLockObserver.cs" />
+    <Compile Remove="CapsUiReview.cs" />
+    <Compile Remove="DesignReview.cs" />
+    <Compile Remove="DesktopAlignmentChecks.cs" />
+    <Compile Remove="DesktopReviewChecks.cs" />
+    <Compile Remove="DeveloperLayoutPreview.cs" />
+    <Compile Remove="DisplayTopologyRefresh.cs" />
+    <Compile Remove="FunctionOwnershipChecks.cs" />
+    <Compile Remove="GpuReviewChecks.cs" />
+    <Compile Remove="GroupedDesktopLayout.cs" />
+    <Compile Remove="MiniPanelReviewChecks.cs" />
+    <Compile Remove="NativePluginFolders.cs" />
+    <Compile Remove="NativePluginIntegration.cs" />
+    <Compile Remove="NativePluginManager.cs" />
+    <Compile Remove="NativePluginPreviewWindow.cs" />
+    <Compile Remove="NativePluginSurface.Legacy.cs" />
+    <Compile Remove="NativePluginThemePalette.Legacy.cs" />
+    <Compile Remove="NativePluginThemes.cs" />
+    <Compile Remove="OsdPowerReview.cs" />
+    <Compile Remove="OverviewIntegrationChecks.cs" />
+    <Compile Remove="OverviewReviewChecks.cs" />
+    <Compile Remove="PaintedUiReview.cs" />
+    <Compile Remove="PanelDiagnosticJsonContext.cs" />
+    <Compile Remove="PanelShapeReview.cs" />
+    <Compile Remove="PhysicalModeKey.cs" />
+    <Compile Remove="PluginsPage.cs" />
+    <Compile Remove="ReplicaLayout.cs" />
+    <Compile Remove="ReplicaLayoutReview.cs" />
+    <Compile Remove="SemanticIcons.cs" />
+    <Compile Remove="SettingsTrayReview.cs" />
+    <Compile Remove="StartupControls.cs" />
+    <Compile Remove="StartupTakeover.cs" />
+    <Compile Remove="SubpageNavigation.cs" />
+    <Compile Remove="TrayTelemetryUi.cs" />
+    <Compile Remove="UiReviewChecks.cs" />
+    <Compile Remove="WinKeyReviewChecks.cs" />
+    <Compile Remove="WindowFixChecks.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ResidentPanelHost)'!='true'">
+    <Compile Remove="ResidentSupport/**/*.cs" />
   </ItemGroup>
   <Target Name="CopyNativePluginWorker" AfterTargets="Build" Condition="'$(ResidentPanelHost)'!='true'">
     <MakeDir Directories="$(TargetDir)plugins" />
@@ -103,6 +151,28 @@
   <Target Name="PublishUnpackagedXamlResources" AfterTargets="Publish" Condition="'$(PublishSingleFile)'!='true'">
     <Error Condition="!Exists('$(TargetDir)App.xbf') Or !Exists('$(TargetDir)$(AssemblyName).pri')" Text="Compiled XAML resources are missing; refusing to publish an incomplete app." />
     <Copy SourceFiles="$(TargetDir)App.xbf;$(TargetDir)$(AssemblyName).pri" DestinationFolder="$(PublishDir)" />
+  </Target>
+  <ItemGroup Condition="'$(VisualBoundaryCandidate)'!='true'"><Compile Remove="ResidentVisualWindow.cs" /></ItemGroup>
+  <Target Name="RequireResidentVisualCandidate" BeforeTargets="PrepareForBuild"
+          Condition="'$(VisualBoundaryCandidate)'=='true'">
+    <Error Condition="'$(ResidentPanelHost)'!='true'" Text="VisualBoundaryCandidate requires the resident Full role." />
+  </Target>
+  <Target Name="GeneratePayloadIdentity" BeforeTargets="XamlPreCompile;BeforeCompile"
+          Condition="'$(ResidentPanelHost)'=='true' And '$(NativeResidentCore)'=='true'">
+    <PropertyGroup>
+      <_PayloadRuntimeKind>jit</_PayloadRuntimeKind>
+      <_PayloadRuntimeKind Condition="'$(PublishAot)'=='true'">aot</_PayloadRuntimeKind>
+      <DefineConstants Condition="'$(PublishAot)'!='true'">$(DefineConstants);PAYLOAD_JIT</DefineConstants>
+      <_PayloadIdentityFile>$(IntermediateOutputPath)PayloadBuild.g.cs</_PayloadIdentityFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PayloadIdentitySource Include="namespace OpenRevo.Native%3B internal static partial class PayloadIdentity { private const string RuntimeKind = &quot;$(_PayloadRuntimeKind)&quot;%3B private const string PublicVersion = &quot;$(PublicReleaseVersion)&quot;%3B private const string InternalVersion = &quot;$(InternalBuildVersion)&quot;%3B private const string ContractsHash = &quot;$(ContractsAssemblySha256)&quot;%3B private const string ContractsManifestHash = &quot;$(ContractsManifestSha256)&quot;%3B }" />
+      <Compile Remove="$(_PayloadIdentityFile)" />
+      <Compile Include="$(_PayloadIdentityFile)" />
+      <FileWrites Include="$(_PayloadIdentityFile)" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_PayloadIdentityFile)" Lines="@(_PayloadIdentitySource)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
   </Target>
 </Project>
 

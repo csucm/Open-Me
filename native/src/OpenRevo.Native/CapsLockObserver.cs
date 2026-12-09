@@ -4,8 +4,14 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private CapsLockObserver? capsLockObserver;
-    private void StartCapsLockMonitor()
+    
+#if !RESIDENT_PANEL_HOST
+private CapsLockObserver? capsLockObserver;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void StartCapsLockMonitor()
     {
         if(uiReviewMode||capsLockObserver!=null)return;
         capsLockObserver=new(locked=>DispatcherQueue.TryEnqueue(()=>
@@ -15,4 +21,6 @@ public sealed partial class MainWindow
         }));
         if(!capsLockObserver.Installed)actions.Add("Caps提示未启动："+capsLockObserver.Failure);
     }
+#endif
+
 }

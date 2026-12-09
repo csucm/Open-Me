@@ -1,30 +1,88 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private readonly Dictionary<string,ToggleSwitch> desktopPowerSwitches=[];
     private readonly Dictionary<string,TextBlock> desktopPowerHints=[];
-    private PowerPolicyValue[] powerPolicies=[];
+    
+#if !RESIDENT_PANEL_HOST
+private PowerPolicyValue[] powerPolicies=[];
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private JsonElement serviceLighting = default, serviceIcc = default;
+#else
     private JsonElement serviceLighting,serviceIcc;
-    private DesktopPowerState? servicePower;
-    private ColorServiceState? serviceColor;
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private DesktopPowerState? servicePower;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ColorServiceState? serviceColor;
+#endif
+
     private readonly HashSet<string> desktopBusyServices=[];
-    private string? desktopRunningService;
-    private Func<string,Task>? desktopServiceReviewExecutor;
-    private bool desktopServiceBusy=>desktopBusyServices.Count>0;
+    
+#if !RESIDENT_PANEL_HOST
+private string? desktopRunningService;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Func<string,Task>? desktopServiceReviewExecutor;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool desktopServiceBusy=>desktopBusyServices.Count>0;
+#endif
+
     private bool colorServicesBusy=>desktopBusyServices.Any(name=>name is "display-color" or "restore-saved-color"||name.StartsWith("icc-"));
-    private bool zoneServicesBusy=>desktopBusyServices.Any(name=>name.StartsWith("lighting-"));
-    private bool syncingDesktopServices,desktopServicesReading;
-    private DateTimeOffset lastDesktopServicesRead;
-    private string desktopServiceError="";
+    
+#if !RESIDENT_PANEL_HOST
+private bool zoneServicesBusy=>desktopBusyServices.Any(name=>name.StartsWith("lighting-"));
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool syncingDesktopServices,desktopServicesReading;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset lastDesktopServicesRead;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private string desktopServiceError="";
+#endif
+
     private enum DesktopServiceResult { Skipped, Succeeded, Failed }
     private sealed record DesktopServiceOutcome(DesktopServiceResult Result,string? Failure=null);
-    private bool closingDesktopRuntime,desktopRuntimeClosed,hardwareRuntimeReleased;
-    private async Task CloseDesktopRuntime()
+    
+#if !RESIDENT_PANEL_HOST
+private bool closingDesktopRuntime,desktopRuntimeClosed,hardwareRuntimeReleased;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task CloseDesktopRuntime()
     {
         if(closingDesktopRuntime)return;closingDesktopRuntime=true;
         DiagnosticLog.Record("exit.services.started");
@@ -59,7 +117,11 @@ public sealed partial class MainWindow
         }
         finally{closingDesktopRuntime=false;}
     }
-    private async Task InitializeDesktopServicesRuntime()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task InitializeDesktopServicesRuntime()
     {
         await ReadDesktopServices(true);while(desktopServicesReading&&!closed)await Task.Delay(30);
         if(!closed&&upstream!=null&&serviceColor?.SavedEnabled==true)
@@ -68,20 +130,32 @@ public sealed partial class MainWindow
             await DesktopServiceAction("restore-saved-color",()=>hardwareRuntime.Desktop.ApplyColor(true,preset));
         }
     }
-    private ToggleSwitch ServiceToggle(string name,bool enabled,RoutedEventHandler handler)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ToggleSwitch ServiceToggle(string name,bool enabled,RoutedEventHandler handler)
     {
         var toggle=new ToggleSwitch{IsOn=enabled,OnContent="",OffContent="",MinWidth=0,Width=40,Height=24,MinHeight=24,HorizontalAlignment=HorizontalAlignment.Right};
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,name);toggle.Toggled+=handler;return toggle;
     }
-    private FrameworkElement PowerServiceRow(string key,string glyph,string title,string description,bool inset=true)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement PowerServiceRow(string key,string glyph,string title,string description,bool inset=true)
     {
         var toggle=ServiceToggle(title,false,async(_,_)=>{if(!syncingDesktopServices)await ChangePowerService(key);});
         desktopPowerSwitches[key]=toggle;
         var hint=Ui.Text("读取中",11,muted:true);hint.MinHeight=14;desktopPowerHints[key]=hint;
         var row=DetailRow("",title,"",toggle,0,hint);row.MinHeight=40;return SuiteVisuals.Rule(row);
     }
+#endif
 
-    private async Task ReadDesktopServices(bool force=false)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ReadDesktopServices(bool force=false)
     {
         if(closed||upstream==null||desktopServicesReading||desktopServiceBusy||(!force&&DateTimeOffset.Now-lastDesktopServicesRead<TimeSpan.FromSeconds(8)))return;
         desktopServicesReading=true;lastDesktopServicesRead=DateTimeOffset.Now;
@@ -93,7 +167,11 @@ public sealed partial class MainWindow
         catch(Exception error){desktopServiceError=error.Message;actions.Add("服务读取："+error.Message);}
         finally{desktopServicesReading=false;if(!closed){SyncDesktopServices();SyncColorServices();SyncZoneServices();}}
     }
-    private bool? PowerServiceValue(string key)=>key switch
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool? PowerServiceValue(string key)=>key switch
     {
         "office"=>performance.SleepOfficeEnabled,"link"=>performance.PowerLinkEnabled,
         "master"=>powerPolicies.Any(p=>p.Supported)?powerPolicies.Where(p=>p.Supported).All(p=>p.Enabled==true):null,
@@ -101,13 +179,21 @@ public sealed partial class MainWindow
         "recovery"=>servicePower?.Recovery is byte recovery?(recovery&Vault.AcRecoveryMask)!=0:null,
         _=>powerPolicies.SingleOrDefault(p=>p.Definition.Key==key)?.Enabled
     };
+#endif
+
     private static bool JsonBool(JsonElement value,string key)=>value.ValueKind==JsonValueKind.Object&&value.TryGetProperty(key,out var item)&&item.ValueKind==JsonValueKind.True;
-    private string? PowerBusyOperation(string key)
+    
+#if !RESIDENT_PANEL_HOST
+private string? PowerBusyOperation(string key)
     {
         bool policy=key=="master"||DesktopPower.Policies.Any(p=>p.Key==key);
         return desktopBusyServices.FirstOrDefault(name=>name=="power-"+key||key=="link"&&name=="power-overlay"||policy&&(name=="power-master"||key=="master"&&DesktopPower.Policies.Any(p=>name=="power-"+p.Key)));
     }
-    private void SyncDesktopServices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncDesktopServices()
     {
         RefreshPaintedState();
         syncingDesktopServices=true;
@@ -127,7 +213,11 @@ public sealed partial class MainWindow
         }
         finally{syncingDesktopServices=false;}
     }
-    private async Task<DesktopServiceOutcome> DesktopServiceAction(string name,Action operation,bool takeover=false,bool showFailure=true)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task<DesktopServiceOutcome> DesktopServiceAction(string name,Action operation,bool takeover=false,bool showFailure=true)
     {
         if(closed||upstream==null||!desktopBusyServices.Add(name))return new(DesktopServiceResult.Skipped);
         SyncDesktopServiceGroup(name);
@@ -165,13 +255,21 @@ public sealed partial class MainWindow
         if(failure!=null&&!closed&&showFailure)await ShowMessage("设置未完成",failure);
         return new(failure==null?DesktopServiceResult.Succeeded:DesktopServiceResult.Failed,failure);
     }
-    private void SyncDesktopServiceGroup(string name)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncDesktopServiceGroup(string name)
     {
         if(name.StartsWith("power-"))SyncDesktopServices();
         else if(name.StartsWith("lighting-"))SyncZoneServices();
         else SyncColorServices();
     }
-    private async Task RefreshDesktopServiceGroup(string name)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RefreshDesktopServiceGroup(string name)
     {
         if(upstream==null)return;
         if(name is "power-usb" or "power-recovery")servicePower=await Task.Run(()=>upstream.ReadDesktopPower());
@@ -183,13 +281,21 @@ public sealed partial class MainWindow
             serviceIcc=await Task.Run(()=>upstream.Read(14));
         }
     }
-    private async Task ChangePowerService(string key)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ChangePowerService(string key)
     {
         if(upstream==null)return;
         bool target=desktopPowerSwitches[key].IsOn;
         await ChangePowerService(key,target);
     }
-    private async Task ChangePowerService(string key,bool target)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ChangePowerService(string key,bool target)
     {
         if(upstream==null)return;
         if(key is "office" or "link")
@@ -205,13 +311,21 @@ public sealed partial class MainWindow
         }
         await DesktopServiceAction("power-"+key,()=>hardwareRuntime.Desktop.SetPowerPolicy(key,target),key is "usb" or "recovery");
     }
-    private async Task SyncPerformanceOverlay()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task SyncPerformanceOverlay()
     {
         if(desktopServiceBusy||hardwareBusy||quickBusy||tuningApplying||sleepOfficeBusy||!performance.ShouldSynchronizePowerLink)return;
         await RunDesktopPerformanceAction("power-overlay",performance.SynchronizePowerLink);
     }
+#endif
 
-    private async Task RunDesktopPerformanceAction(string name,Func<DesktopPerformanceOperation> command)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunDesktopPerformanceAction(string name,Func<DesktopPerformanceOperation> command)
     {
         if(closed||exitRequested||settingsDataBusy||dataStorageExitPending||!desktopBusyServices.Add(name))return;
         SyncDesktopServiceGroup(name);
@@ -246,4 +360,6 @@ public sealed partial class MainWindow
         }
         if(report!=null&&!closed&&!exitRequested)await ShowMessage("设置未完成",report.Message);
     }
+#endif
+
 }

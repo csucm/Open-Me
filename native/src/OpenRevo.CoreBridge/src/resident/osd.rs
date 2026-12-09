@@ -1,6 +1,6 @@
 //! Native layered OSD. The three panel styles share text and layout but use
 //! different per-pixel alpha, geometry and icon treatments.
-use serde_json::Value;
+use super::state_snapshot::OsdPreferencesFacts;
 use std::{cell::RefCell, mem::size_of, time::Instant};
 use windows::{
     core::{w, PCWSTR},
@@ -181,7 +181,7 @@ impl Osd {
             registered: false,
         })
     }
-    pub fn show(&mut self, message: Message, settings: &Value) -> Result<(), String> {
+    pub fn show(&mut self, message: Message, settings: &OsdPreferencesFacts) -> Result<(), String> {
         unsafe {
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
             let mut info = MONITORINFO {
@@ -241,9 +241,9 @@ impl Osd {
                 state.monitor = monitor;
             }
             let dpi = f64::from(GetDpiForWindow(window).max(96)) / 96.0;
-            let scale = dpi * settings["Scale"].as_f64().unwrap_or(100.0) / 100.0;
+            let scale = dpi * settings.scale.as_f64().unwrap_or(100.0) / 100.0;
             let scaled = |value: f64| (value * scale).round_ties_even().max(1.0) as i32;
-            let theme = settings["Theme"].as_str().unwrap_or("cinema");
+            let theme = settings.theme.as_str().unwrap_or("cinema");
             let font = CreateFontW(
                 -scaled(match theme {
                     "pill" => 19.0,
@@ -298,7 +298,7 @@ impl Osd {
             if width <= 0 || height <= 0 {
                 return Err("屏幕提示工作区无效".into());
             }
-            let position = settings["Position"].as_str().unwrap_or("top-left");
+            let position = settings.position.as_str().unwrap_or("top-left");
             let inset_x = (area.right - area.left) * 8 / 100;
             let inset_y = (area.bottom - area.top) * 12 / 100;
             let x = if position == "top-left" {
@@ -337,7 +337,7 @@ impl Osd {
                 &message,
                 style,
             )?;
-            let mut motion = match settings["Motion"].as_str() {
+            let mut motion = match settings.motion.as_str() {
                 Some("fast") => 0.325,
                 Some("slow") => 0.75,
                 Some("off") => 0.0,
@@ -613,10 +613,10 @@ impl Surface {
                 if (icon_left..icon_left + icon_side).contains(&x)
                     && (icon_top..icon_top + icon_side).contains(&y)
                 {
-                    let ix = (x - icon_left) as usize * ICON_SIDE / icon_side as usize;
-                    let iy = (y - icon_top) as usize * ICON_SIDE / icon_side as usize;
-                    let offset = (iy * ICON_SIDE + ix) * 4;
-                    let rgba = &message.icon[offset..offset + 4];
+                    let rgba = sample_icon(
+                        message.icon, icon_side as usize,
+                        (x - icon_left) as usize, (y - icon_top) as usize,
+                    );
                     let color =
                         u32::from(rgba[0]) | (u32::from(rgba[1]) << 8) | (u32::from(rgba[2]) << 16);
                     blend(&mut pixel, color, u32::from(rgba[3]));
@@ -659,6 +659,51 @@ impl Drop for Surface {
             let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
         }
     }
+}
+
+// Input/output RGBA are straight alpha; filtering accumulates premultiplied channels.
+fn sample_icon(rgba: &[u8; ICON_SIDE * ICON_SIDE * 4], side: usize, x: usize, y: usize) -> [u8; 4] {
+    if side == 0 || x >= side || y >= side { return [0; 4]; }
+    let mut sums = [0.0f64; 4];
+    let mut weight_sum = 0.0;
+    let mut add = |sx: usize, sy: usize, weight: f64| {
+        let offset = (sy * ICON_SIDE + sx) * 4;
+        let alpha = f64::from(rgba[offset + 3]);
+        for c in 0..3 { sums[c] += f64::from(rgba[offset + c]) * alpha * weight; }
+        sums[3] += alpha * weight;
+        weight_sum += weight;
+    };
+    if side <= ICON_SIDE {
+        // Integrate the exact source-pixel overlap of each destination footprint.
+        let scale = ICON_SIDE as f64 / side as f64;
+        let (left, top) = (x as f64 * scale, y as f64 * scale);
+        let (right, bottom) = (((x + 1) as f64 * scale).min(ICON_SIDE as f64),
+            ((y + 1) as f64 * scale).min(ICON_SIDE as f64));
+        for sy in top.floor() as usize..(bottom.ceil() as usize).min(ICON_SIDE) {
+            let wy = (bottom.min((sy + 1) as f64) - top.max(sy as f64)).max(0.0);
+            for sx in left.floor() as usize..(right.ceil() as usize).min(ICON_SIDE) {
+                let wx = (right.min((sx + 1) as f64) - left.max(sx as f64)).max(0.0);
+                add(sx, sy, wx * wy);
+            }
+        }
+    } else {
+        // Align pixel centers and extend the edge pixel, never transparent black.
+        let scale = ICON_SIDE as f64 / side as f64;
+        let sx = ((x as f64 + 0.5) * scale - 0.5).clamp(0.0, (ICON_SIDE - 1) as f64);
+        let sy = ((y as f64 + 0.5) * scale - 0.5).clamp(0.0, (ICON_SIDE - 1) as f64);
+        let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(ICON_SIDE - 1), (y0 + 1).min(ICON_SIDE - 1));
+        let (fx, fy) = (sx - x0 as f64, sy - y0 as f64);
+        add(x0, y0, (1.0 - fx) * (1.0 - fy));
+        add(x1, y0, fx * (1.0 - fy));
+        add(x0, y1, (1.0 - fx) * fy);
+        add(x1, y1, fx * fy);
+    }
+    let alpha = (sums[3] / weight_sum).round().clamp(0.0, 255.0) as u8;
+    if alpha == 0 { return [0; 4]; }
+    [(sums[0] / sums[3]).round().clamp(0.0, 255.0) as u8,
+     (sums[1] / sums[3]).round().clamp(0.0, 255.0) as u8,
+     (sums[2] / sums[3]).round().clamp(0.0, 255.0) as u8, alpha]
 }
 
 // The input colors are COLORREFs; the 32-bit DIB is BGRA with premultiplied channels.

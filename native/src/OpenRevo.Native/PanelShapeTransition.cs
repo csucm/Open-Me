@@ -1,7 +1,11 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using System.Runtime.InteropServices;
 using Windows.Graphics;
 
@@ -9,13 +13,32 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
+#if RESIDENT_PANEL_HOST
+    private bool panelShapeChanging = false;
+    private PanelCompositionGuard? panelCompositionGuard = null;
+#else
     private bool panelShapeChanging;
     private PanelCompositionGuard? panelCompositionGuard;
+#endif
     private Task panelShapeCompletion = Task.CompletedTask;
-    private long panelCloakStarted;
-    private double lastPanelCloakMs;
+    
+#if !RESIDENT_PANEL_HOST
+private long panelCloakStarted;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private double lastPanelCloakMs;
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private int panelTargetPixelWidth = 0;
+#else
     private int panelTargetPixelWidth;
-    private void PreparePanelLayout(RectInt32 target)
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private void PreparePanelLayout(RectInt32 target)
     {
         double scale=GetDpiForWindow(captionWindow)/96d;if(scale<=0)scale=1;
         GetPanelClientRect(captionWindow,out var client);
@@ -24,11 +47,19 @@ public sealed partial class MainWindow
         root.Height=Math.Max(1,(target.Height-frameHeight)/scale);
         root.UpdateLayout();ArrangeDesktopViewport();root.UpdateLayout();
     }
-    [StructLayout(LayoutKind.Sequential)]private struct PanelClientRect{public int Left,Top,Right,Bottom;}
-    [DllImport("user32.dll",EntryPoint="GetClientRect")]
-    private static extern bool GetPanelClientRect(nint window,out PanelClientRect rect);
+#endif
 
-    private async Task FinishPanelShape(bool showFallback)
+    [StructLayout(LayoutKind.Sequential)]private struct PanelClientRect{public int Left,Top,Right,Bottom;}
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="GetClientRect")]
+    private static extern bool GetPanelClientRect(nint window,out PanelClientRect rect);
+#endif
+
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task FinishPanelShape(bool showFallback)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -50,9 +81,11 @@ public sealed partial class MainWindow
             panelShapeChanging = false;
             panelTargetPixelWidth=0;
             if (showFallback && !closed && !trayHidden && !exitRequested) AppWindow.Show();
-            DiagnosticLog.Record("window.shape_committed", new { mini, elapsedMs = watch.ElapsedMilliseconds, cloakMs=lastPanelCloakMs });
+            DiagnosticLog.Record("window.shape_committed", new System.Text.Json.Nodes.JsonObject { ["mini"]=mini,["elapsedMs"]=watch.ElapsedMilliseconds,["cloakMs"]=lastPanelCloakMs });
         }
     }
+#endif
+
     private static async Task NextPanelFrame()
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

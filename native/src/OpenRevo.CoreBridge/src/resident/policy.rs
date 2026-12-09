@@ -1,3 +1,6 @@
+//! Business policy state belongs here; the actor decides when to evaluate it.
+//! All device actions borrow its existing HardwareSession. UI visibility cannot
+//! own these timers or turn saved intent into a second hardware control loop.
 use super::{
     hardware::{HardwareSession, Outcome, Receipt},
     platform::{ac_online, OperationLock},
@@ -79,9 +82,10 @@ impl Overlay {
             return Receipt::new(Outcome::Skipped);
         }
         match self.apply(mode) {
-            Ok(()) => Receipt {
-                mode: Some(mode),
-                ..Receipt::new(Outcome::ReadbackConfirmed)
+            Ok(()) => {
+                let mut receipt = Receipt::new(Outcome::ReadbackConfirmed);
+                receipt.mode = Some(mode);
+                receipt
             },
             Err(error) => {
                 self.confirmed = 0;
@@ -112,6 +116,19 @@ pub struct Policies {
     restored_on_ac: bool,
     last_battery: Option<Instant>,
 }
+// Borrow the current adopted preference document; do not cache a second copy or
+// validate a command before HardwareSession's original admission gates.
+pub(super) struct DeclaredRestore<'a> {
+    restore_on_ac: bool,
+    preset: &'a Value,
+}
+impl<'a> DeclaredRestore<'a> {
+    pub(super) fn from_preferences(preferences: &'a Value) -> Self {
+        let preset = &preferences["DeclaredTuning"];
+        Self { restore_on_ac: preset["RestoreOnAc"] == true, preset }
+    }
+}
+
 impl Policies {
     pub fn load(directory: &Path) -> Self {
         Self {
@@ -136,7 +153,7 @@ impl Policies {
         self.restored_on_ac = false;
         self.last_battery = None;
     }
-    pub fn evaluate(&mut self, hardware: &mut HardwareSession, preferences: &Value) {
+    pub fn evaluate(&mut self, hardware: &mut HardwareSession, restore: DeclaredRestore<'_>) {
         if !hardware.active() {
             self.restored_on_ac = false;
             return;
@@ -180,8 +197,8 @@ impl Policies {
             && hardware.admission["declared_tuning"].is_object()
         {
             self.restored_on_ac = true;
-            if preferences["DeclaredTuning"]["RestoreOnAc"] == true {
-                let receipt = hardware.apply_declared(&preferences["DeclaredTuning"]);
+            if restore.restore_on_ac {
+                let receipt = hardware.apply_declared(restore.preset);
                 let _ = hardware.audit("resident.tuning-restore", json!(receipt));
             }
         }

@@ -1,5 +1,8 @@
 //! Native owner of the application control session. No initialization on load.
 //! Register writes use the existing admitted executors, not the upstream mode loop.
+#[cfg(test)]
+#[path = "performance_contract_checks.rs"]
+mod performance_contract_checks;
 #[path = "startup_factory_mode.rs"]
 mod startup_factory_mode;
 #[path = "battery_policy.rs"]
@@ -18,9 +21,24 @@ use std::{
     path::PathBuf,
 };
 pub use tuning::{FanPoint, TuningProfile, TuningSnapshot};
+// Validated at the existing per-field checks, then serialized only at the
+// native command/audit boundary. Reuse the native profile's fan-point type.
+#[derive(Serialize)]
+struct DeclaredProfileRequest {
+    pl1: u64,
+    pl2: u64,
+    temperature: u64,
+    custom_fans: bool,
+    cpu_curve: Vec<openrevo_core::system::config::FanCurvePoint>,
+    gpu_curve: Vec<openrevo_core::system::config::FanCurvePoint>,
+}
+
 #[path = "tuning_editor.rs"]
 mod tuning_editor;
 pub use tuning_editor::TuningEditor;
+pub(crate) use tuning_editor::{tuning_command, TuningCommand};
+#[cfg(test)]
+pub(super) use tuning_editor::project_unverified_tuning;
 #[path = "gpu_mode.rs"]
 mod gpu_mode;
 pub use gpu_mode::GpuControl;
@@ -34,7 +52,46 @@ pub use camera::Camera;
 #[path = "telemetry_hal.rs"]
 mod telemetry_hal;
 // The actor and panel lifetime workers share this append-only journal.
-static AUDIT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[derive(Default)]
+struct AuditState {
+    sequence: u64,
+    repeated: std::collections::HashMap<String, (Value, std::time::Instant, u32)>,
+}
+static AUDIT_WRITE: std::sync::OnceLock<std::sync::Mutex<AuditState>> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    #[test]
+    fn audit_journal_bounds_rotation_and_omits_reply_payloads() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.ancestors().nth(3).unwrap()
+            .join("evidence/rc-108-lighting-diagnostics")
+            .join(format!("audit-fixture-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..14 {
+            HardwareSession::audit_at(&root, "fixture", json!({"index":index,"text":"x".repeat(300_000)})).unwrap();
+        }
+        HardwareSession::audit_at(&root, "receipt", json!({"outcome":"Unknown","message":"send failed",
+            "payload":{"Maintenance":{"Report":"DO-NOT-DUPLICATE".repeat(1000)}}})).unwrap();
+        for _ in 0..20 {
+            HardwareSession::audit_at(&root, "resident.display-policy.failed", json!({"error":"same"})).unwrap();
+        }
+        HardwareSession::audit_at(&root, "resident.display-policy.failed", json!({"error":"changed"})).unwrap();
+        let paths: Vec<_> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(paths.len(),4);
+        for path in &paths { assert!(std::fs::metadata(path).unwrap().len() <= 1024*1024); }
+        let text = std::fs::read_to_string(root.join("hardware-audit.jsonl")).unwrap();
+        assert!(!text.contains("DO-NOT-DUPLICATE"));
+        let events: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let reply = events.iter().find(|event| event["operation"] == "receipt").unwrap();
+        assert_eq!(reply["state"]["message"],"send failed");
+        assert_eq!(reply["state"]["payloadGroups"],json!(["Maintenance"]));
+        let failures: Vec<_> = events.iter().filter(|event| event["operation"] == "resident.display-policy.failed").collect();
+        assert_eq!(failures.len(),2);
+        assert_eq!(failures[1]["suppressed"],19);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -198,7 +255,7 @@ fn read(address: u16) -> Result<u8, String> {
     ec::wmi_read_ec(address).ok_or_else(|| format!("硬件读取失败 {address:#06x}"))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Outcome {
     Applied,
     Skipped,
@@ -212,6 +269,74 @@ pub enum Outcome {
     ConfigurationSaveFailed,
     Unknown,
 }
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) enum RequestSettlement {
+    Completed, DeniedBusy, DeniedClosing, DeniedCancelled,
+    WaitCancelledOrTimedOut, WaitChannelClosing, WaitChannelDisconnected,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) enum DeviceExecution {
+    NotRun, Skipped, CommandSent { readback_observed: Option<u8> },
+    ReadbackConfirmed, Rejected, Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) enum PersistenceTarget {
+    BatteryTargetFile, GpuBootCheckpoint, GpuBootAndPreferences,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) enum PersistenceFact {
+    NotApplicable, NotAttempted, Saved(PersistenceTarget),
+    Failed { target: PersistenceTarget, write_attempted: bool }, Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) enum GpuReadback { Firmware, Runtime }
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(in crate::resident) struct SettlementFacts {
+    pub settlement: RequestSettlement,
+    pub device: DeviceExecution,
+    pub persistence: PersistenceFact,
+    pub gpu_readback: Option<GpuReadback>,
+    // A compatibility projection, not an inference about device execution.
+    // Readback followed by a failing audit still projects the original Unknown.
+    legacy_unknown: bool,
+}
+impl SettlementFacts {
+    pub fn completed(device: DeviceExecution, persistence: PersistenceFact) -> Self {
+        Self { settlement: RequestSettlement::Completed, device, persistence, gpu_readback: None, legacy_unknown: false }
+    }
+    pub fn denied(settlement: RequestSettlement) -> Self {
+        Self { settlement, device: DeviceExecution::NotRun,
+            persistence: PersistenceFact::NotAttempted, gpu_readback: None, legacy_unknown: false }
+    }
+    pub fn waiting(settlement: RequestSettlement) -> Self {
+        Self { settlement, device: DeviceExecution::Unknown,
+            persistence: PersistenceFact::Unknown, gpu_readback: None, legacy_unknown: false }
+    }
+    pub fn with_gpu_readback(mut self, readback: Option<GpuReadback>) -> Self {
+        self.gpu_readback = readback;
+        self
+    }
+    fn legacy_outcome(&self) -> Outcome {
+        match self.settlement {
+            RequestSettlement::DeniedBusy => return Outcome::Busy,
+            RequestSettlement::DeniedClosing | RequestSettlement::WaitChannelClosing => return Outcome::Closing,
+            RequestSettlement::DeniedCancelled | RequestSettlement::WaitCancelledOrTimedOut => return Outcome::Cancelled,
+            RequestSettlement::WaitChannelDisconnected => return Outcome::Unknown,
+            RequestSettlement::Completed => {}
+        }
+        if self.legacy_unknown { return Outcome::Unknown; }
+        match self.device {
+            DeviceExecution::NotRun | DeviceExecution::Rejected => Outcome::Rejected,
+            DeviceExecution::Skipped => Outcome::Skipped,
+            DeviceExecution::CommandSent { .. } => Outcome::CommandSent,
+            DeviceExecution::ReadbackConfirmed => match self.persistence {
+                PersistenceFact::Failed { target: PersistenceTarget::GpuBootAndPreferences, .. } => Outcome::Unknown,
+                _ => Outcome::ReadbackConfirmed,
+            },
+            DeviceExecution::Unknown => Outcome::Unknown,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Receipt {
     pub outcome: Outcome,
@@ -219,6 +344,8 @@ pub struct Receipt {
     pub message: Option<String>,
     pub warning: Option<String>,
     pub payload: Option<Value>,
+    #[serde(skip)]
+    facts: Option<SettlementFacts>,
 }
 #[derive(Clone, Copy)]
 enum FactorySelection {
@@ -227,6 +354,30 @@ enum FactorySelection {
 }
 
 impl Receipt {
+    pub(in crate::resident) fn facts(&self) -> Option<&SettlementFacts> { self.facts.as_ref() }
+    pub(in crate::resident) fn effective_outcome(&self) -> Outcome {
+        self.facts.as_ref().map_or(self.outcome, SettlementFacts::legacy_outcome)
+    }
+    pub(in crate::resident) fn from_facts(facts: SettlementFacts) -> Self {
+        Self { outcome: facts.legacy_outcome(), mode: None, message: None,
+            warning: None, payload: None, facts: Some(facts) }
+    }
+    pub(in crate::resident) fn from_facts_error(facts: SettlementFacts, message: impl Into<String>) -> Self {
+        Self { message: Some(message.into()), ..Self::from_facts(facts) }
+    }
+    fn with_facts(mut self, mut facts: SettlementFacts) -> Self {
+        facts.legacy_unknown = matches!(self.outcome, Outcome::Unknown);
+        debug_assert_eq!(facts.legacy_outcome(), self.outcome);
+        self.outcome = facts.legacy_outcome();
+        self.facts = Some(facts);
+        self
+    }
+    fn record_persistence(&mut self, persistence: PersistenceFact) {
+        if let Some(facts) = &mut self.facts {
+            facts.persistence = persistence;
+            self.outcome = facts.legacy_outcome();
+        }
+    }
     pub fn new(outcome: Outcome) -> Self {
         Self {
             outcome,
@@ -234,6 +385,7 @@ impl Receipt {
             message: None,
             warning: None,
             payload: None,
+            facts: None,
         }
     }
     pub fn error(outcome: Outcome, message: impl Into<String>) -> Self {
@@ -243,6 +395,9 @@ impl Receipt {
         }
     }
 }
+/// The actor's sole mutable control session. Producers send named commands;
+/// admission is not a substitute for identity, power, expected-state, bit-preserving
+/// writes and readback in this owner and the existing HAL executors.
 pub struct HardwareSession {
     pub admission: Value,
     pub state: Option<ControlState>,
@@ -293,22 +448,73 @@ impl HardwareSession {
     pub fn audit(&self, operation: &str, value: Value) -> Result<(), String> {
         Self::audit_at(&self.root, operation, value)
     }
-    pub(super) fn audit_at(root: &std::path::Path, operation: &str, value: Value) -> Result<(), String> {
-        let _journal = AUDIT_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    pub(super) fn audit_at(root: &std::path::Path, operation: &str, mut value: Value) -> Result<(), String> {
+        let mut journal = AUDIT_WRITE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        // Receipts carry large UI snapshots (even exported reports). They are not
+        // a second journal: keep the outcome/error and the names of returned groups.
+        if let Some(fields) = value.as_object_mut().filter(|fields| fields.contains_key("outcome")) {
+            if let Some(payload) = fields.remove("payload") {
+                let groups: Vec<_> = payload.as_object().map(|object| object.keys().cloned().collect()).unwrap_or_default();
+                fields.insert("payloadGroups".into(), json!(groups));
+            }
+        }
+        let mut suppressed = 0;
+        if matches!(operation, "resident.display-policy.failed" | "resident.power-request.failed" | "modekey.listener.failed") {
+            if let Some((prior, at, count)) = journal.repeated.get_mut(operation) {
+                if *prior == value && at.elapsed() < std::time::Duration::from_secs(30) {
+                    *count += 1;
+                    return Ok(());
+                }
+                suppressed = *count;
+            }
+            journal.repeated.insert(operation.into(), (value.clone(), std::time::Instant::now(), 0));
+        }
         super::platform::validate_directory(root)?;
+        let path = root.join("hardware-audit.jsonl");
         let mut file = OpenOptions::new()
             .custom_flags(0x00200000)
             .create(true)
             .append(true)
-            .open(root.join("hardware-audit.jsonl"))
+            .open(&path)
             .map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
             return Err("硬件审计目标不是普通文件".into());
         }
-        let mut line = serde_json::to_vec(&json!({"operation":operation,
-            "atUnixMs":super::platform::unix_ms(),"state":value})).map_err(|e| e.to_string())?;
+        journal.sequence += 1;
+        static SESSION: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let session = SESSION.get_or_init(|| super::platform::unix_ms() as i64);
+        let failed = operation.ends_with("failed") || value.get("error").is_some()
+            || matches!(value["outcome"].as_str(), Some("Unknown" | "Rejected" | "ConfigurationSaveFailed"));
+        let level = if failed { "error" } else if value.get("warning").is_some_and(|v| !v.is_null()) { "warning" } else { "info" };
+        let mut line = serde_json::to_vec(&json!({"schema":2,"level":level,"operation":operation,
+            "atUnixMs":super::platform::unix_ms(),"pid":std::process::id(),"sessionStartedAt":session,
+            "sequence":journal.sequence,"suppressed":suppressed,"state":value})).map_err(|e| e.to_string())?;
         line.push(b'\n');
+        if metadata.len() + line.len() as u64 > 1024 * 1024 {
+            drop(file);
+            // All generations stay beside the data-root journal. Never follow a
+            // replacement reparse point while rotating privileged diagnostics.
+            for generation in 1..=3 {
+                let backup = path.with_extension(format!("jsonl.{generation}"));
+                if let Ok(meta) = std::fs::symlink_metadata(&backup) {
+                    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+                        return Err("审计归档目标不是普通文件".into());
+                    }
+                }
+            }
+            let oldest = path.with_extension("jsonl.3");
+            if oldest.exists() { std::fs::remove_file(oldest).map_err(|e| e.to_string())?; }
+            for generation in (1..=2).rev() {
+                let source = path.with_extension(format!("jsonl.{generation}"));
+                if source.exists() {
+                    std::fs::rename(source, path.with_extension(format!("jsonl.{}", generation + 1))).map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::rename(&path, path.with_extension("jsonl.1")).map_err(|e| e.to_string())?;
+            file = OpenOptions::new().custom_flags(0x00200000).create_new(true).append(true)
+                .open(&path).map_err(|e| e.to_string())?;
+        }
         file.write_all(&line).map_err(|e| e.to_string())
     }
     fn guard(&self) -> Result<(), String> {
@@ -359,7 +565,11 @@ impl HardwareSession {
             self.last_performance = None;
             self.requested_boost = None;
             self.audit("takeover-read-only",
-                json!({"admission":self.admission,"control":self.state,"performance":self.performance}))?;
+                json!({"admission":self.admission,"control":self.state,"performance":self.performance,
+                    "identity":{"board":super::platform::bios_string("BaseBoardProduct"),
+                        "product":super::platform::bios_string("SystemProductName"),
+                        "bios":super::platform::bios_string("BIOSVersion")},
+                    "build":{"public":env!("OPENREVO_PUBLIC_VERSION"),"internal":env!("OPENREVO_INTERNAL_VERSION")}}))?;
             Ok(())
         })();
         match result {
@@ -434,13 +644,13 @@ impl HardwareSession {
     }
     pub fn battery(&mut self, upper: u8) -> Receipt {
         if !matches!(upper, 60 | 80 | 100) {
-            return Receipt::error(Outcome::Rejected, "仅支持 60 / 80 / 100 三档");
+            return Receipt::from_facts_error(SettlementFacts::completed(DeviceExecution::Rejected, PersistenceFact::NotAttempted), "仅支持 60 / 80 / 100 三档");
         }
         if self.battery_faulted {
-            return Receipt::error(Outcome::Rejected, "上次限充写入未确认，请重新接管后读取限充");
+            return Receipt::from_facts_error(SettlementFacts::completed(DeviceExecution::Rejected, PersistenceFact::NotAttempted), "上次限充写入未确认，请重新接管后读取限充");
         }
         if let Err(error) = self.authorized() {
-            return Receipt::error(Outcome::Rejected, error);
+            return Receipt::from_facts_error(SettlementFacts::completed(DeviceExecution::Rejected, PersistenceFact::NotAttempted), error);
         }
         if self.classic() {
             self.set_classic_battery(upper)
@@ -487,6 +697,7 @@ impl HardwareSession {
 
     fn declared_control(&mut self, key: &str, feature: u32, target: u32) -> Receipt {
         let mut attempted = false;
+        let mut sent = false;
         let result = (|| {
             let _lock = OperationLock::enter()?;
             self.ready(key)?;
@@ -496,6 +707,7 @@ impl HardwareSession {
             if code != 0 {
                 return Err(format!("Core 声明式控制失败 ({code})"));
             }
+            sent = true;
             let (upper, boost) = if feature == 1 { (Some(target), None) } else { (None, Some(target == 1)) };
             if boost.is_some() {
                 self.requested_boost = boost;
@@ -504,7 +716,10 @@ impl HardwareSession {
             Ok(Outcome::CommandSent)
         })();
         if feature == 1 {
+            let device = if sent { DeviceExecution::CommandSent { readback_observed: None } }
+                else if attempted { DeviceExecution::Unknown } else { DeviceExecution::Rejected };
             self.finish_battery(result, attempted, None)
+                .with_facts(SettlementFacts::completed(device, PersistenceFact::NotApplicable))
         } else {
             self.finish(result, attempted)
         }
@@ -849,9 +1064,9 @@ impl HardwareSession {
             if custom && caps["fan_curve"] != true {
                 return Err("Core 未声明风扇曲线控制".into());
             }
-            let convert = |key: &str| -> Result<Value, String> {
+            let convert = |key: &str| -> Result<Vec<openrevo_core::system::config::FanCurvePoint>, String> {
                 if !custom {
-                    return Ok(json!([]));
+                    return Ok(Vec::new());
                 }
                 let points = preset[key]
                     .as_array()
@@ -872,15 +1087,15 @@ impl HardwareSession {
                         return Err("曲线必须单调".into());
                     }
                     previous = Some((t, p));
-                    values.push(json!({"temp":t,"duty":p}));
+                    values.push(openrevo_core::system::config::FanCurvePoint { temp: t as u8, duty: p as u8 });
                 }
                 if previous.is_none_or(|(t, p)| t > 95 || p != 100) {
                     return Err("曲线末点须不高于95度且100%".into());
                 }
-                Ok(json!(values))
+                Ok(values)
             };
-            let request = json!({"pl1":pl1,"pl2":pl2,"temperature":temp,"custom_fans":custom,
-                "cpu_curve":convert("CpuCurve")?,"gpu_curve":convert("GpuCurve")?});
+            let request = json!(DeclaredProfileRequest { pl1, pl2, temperature: temp, custom_fans: custom,
+                cpu_curve: convert("CpuCurve")?, gpu_curve: convert("GpuCurve")? });
             if !self.allow_battery && ac_online() != Some(true) {
                 return Err("CPU 调校需要交流供电".into());
             }

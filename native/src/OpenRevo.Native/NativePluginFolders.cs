@@ -17,7 +17,7 @@ public sealed partial class MainWindow
         foreach (var session in folderPlugins.Values.Where(s => !s.Manifest.Background && s.IsRunning).ToArray())
         {
             try { await (nativePluginRuntime?.DisableAsync(session.Manifest.Id) ?? Task.CompletedTask); }
-            catch (Exception error) { DiagnosticLog.Record("plugin.foreground_stop_failed", new { type = error.GetType().Name }); }
+            catch (Exception error) { DiagnosticLog.Record("plugin.foreground_stop_failed", new System.Text.Json.Nodes.JsonObject { ["type"] = error.GetType().Name }); }
         }
     }
 

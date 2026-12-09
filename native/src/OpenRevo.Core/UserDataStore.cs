@@ -2,7 +2,7 @@
 namespace OpenRevo.Core;
 public static class UserDataStore
 {
-    private const string Marker="openrevo-native-data.json";
+    private const string Marker=InstalledStorage.DataMarker;
     private const string PendingReset = "reset-pending.json";
     public static string ValidateDirectory(string directory)
     {
@@ -41,11 +41,9 @@ public static class UserDataStore
             path.AsSpan(3).Contains(':') || new DriveInfo(path[..3]).DriveType == DriveType.Network)
             throw new ArgumentException("请选择本机磁盘上的普通数据目录。");
         installation = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installation));
-        if (allowPortable && path.Equals(Path.Combine(installation, "data"), StringComparison.OrdinalIgnoreCase))
+        if (path.Equals(Path.Combine(installation, "data"), StringComparison.OrdinalIgnoreCase))
             return path;
-        if (Within(path, installation) || Within(installation, path))
-            throw new IOException("数据目录不能与安装目录重合或互相包含。");
-        return path;
+        throw new IOException("数据固定保存在安装目录的 data 子目录，不再支持迁移到其他位置。");
     }
 
     private static bool Within(string path, string root) =>
@@ -54,9 +52,7 @@ public static class UserDataStore
 
     public static string MigrateInstalled(string source, string destination, string installation)
     {
-        source = ValidateInstalledDataLocation(source, installation, allowPortable: true);
-        destination = ValidateInstalledDataLocation(destination, installation);
-        return Migrate(source, destination, AppData.CommittedLocationPointer);
+        throw new IOException("数据固定保存在安装目录的 data 子目录，不再支持单独迁移。");
     }
 
     public static string ResetInstalledPortable(string installation)
@@ -66,16 +62,15 @@ public static class UserDataStore
         RecoverInstalledPortableReset(installation);
         ProtectedInstallDirectory.Check(new DirectoryInfo(source), writableContents: true);
         ValidateManaged(source);
-        // Keep the backup outside the installation tree. Its contents remain
-        // user data and are never checked or loaded as installed binaries.
-        var backups = ProtectedInstallDirectory.CheckLocation(installation + ".openrevo-data-backups");
+        InstalledStorage.PrepareMaintenance(installation);
+        var backups = ProtectedInstallDirectory.CheckLocation(InstalledStorage.Backups(installation));
         if (!backups.Exists) ProtectedInstallDirectory.CreateProtected(backups);
         ProtectedInstallDirectory.Check(backups);
         string id = Guid.NewGuid().ToString("N");
         string empty = Path.Combine(backups.FullName, "data.reset-" + id);
         string backup = Path.Combine(backups.FullName, "data.backup-" + id);
         string pending = Path.Combine(backups.FullName, PendingReset);
-        AtomicPreferenceFile.Write(pending, JsonSerializer.Serialize(id));
+        AtomicPreferenceFile.Write(pending, JsonSerializer.Serialize(id,PreferenceJsonContext.Default.String));
         try
         {
             return ReplaceWithEmpty(source, backup, empty, () =>
@@ -94,7 +89,12 @@ public static class UserDataStore
 
     public static void RecoverInstalledPortableReset(string installation)
     {
-        string backups = installation + ".openrevo-data-backups";
+        RecoverReset(installation, installation + ".openrevo-data-backups"); // Read-only discovery of older pending resets.
+        RecoverReset(installation, InstalledStorage.Backups(installation));
+    }
+
+    private static void RecoverReset(string installation, string backups)
+    {
         if (!Directory.Exists(backups)) return;
         var protectedRoot = ProtectedInstallDirectory.CheckLocation(backups);
         ProtectedInstallDirectory.Check(protectedRoot);
@@ -102,7 +102,7 @@ public static class UserDataStore
         if (!pending.Exists) return;
         StartupRegistration.ValidateResidentInstallation(installation);
         ProtectedInstallDirectory.Check(pending);
-        if (pending.Length > 128 || JsonSerializer.Deserialize<string>(File.ReadAllText(pending.FullName)) is not { } id ||
+        if (pending.Length > 128 || JsonSerializer.Deserialize(File.ReadAllText(pending.FullName),PreferenceJsonContext.Default.String) is not { } id ||
             !Guid.TryParseExact(id, "N", out _))
             throw new IOException("无法验证待恢复的 Open-Revo 数据备份。");
 
@@ -211,7 +211,7 @@ public static class UserDataStore
     private static void SaveLocation(string pointer, string destination)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(pointer)!);
-        AtomicPreferenceFile.Write(pointer, JsonSerializer.Serialize(destination));
+        AtomicPreferenceFile.Write(pointer, JsonSerializer.Serialize(destination,PreferenceJsonContext.Default.String));
     }
     public static string Reset(string directory)
     {

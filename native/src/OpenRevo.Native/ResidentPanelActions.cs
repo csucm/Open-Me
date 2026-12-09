@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using OpenRevo.Frontend;
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -72,32 +73,45 @@ public sealed partial class MainWindow
 
     private async Task ChangeResidentRefreshAsync(int current, int target)
     {
+        OpenRevo.ResidentProtocol.PanelRefreshTrial? acceptedTrial = null;
         displayBusy = true;
         UpdateDisplayValues();
         try
         {
             var result = await SendResidentAsync(PanelOperation.BeginRefresh, target, expected: current);
-            if (result.Trial is not { } trial)
+            if (residentRefreshTrials.Adopt(result.Trial) is not { } trial)
             {
                 await ShowMessage("刷新率试切未完成", result.Message ?? "后台未确认试切。");
                 return;
             }
+            acceptedTrial = trial;
             if (closed || residentDetaching) return;
-            int remaining = Math.Clamp((int)(trial.Deadline - DateTimeOffset.UtcNow).TotalMilliseconds, 1, 15000);
+            int remaining = OpenRevo.Frontend.RefreshTrialState.RemainingMilliseconds(trial, DateTimeOffset.UtcNow);
             bool keep = await PaintDialog($"保留 {target} Hz？",
                 Paint.Text("15 秒内确认，否则后台自动恢复原刷新率。"), "保留", "恢复", remaining);
             if (closed || residentDetaching) return;
-            var outcome = await SendResidentAsync(keep ? PanelOperation.KeepRefresh : PanelOperation.RestoreRefresh, trial: trial.Id);
+            var outcome = await SendResidentAsync(OpenRevo.Frontend.RefreshTrialState.Completion(keep), trial: trial.Id);
             RequireResidentResult(outcome, PanelOutcome.ReadbackConfirmed);
         }
         catch (Exception error)
         {
             if (!closed && !residentDetaching) await ShowMessage("刷新率未确认", error.Message);
         }
-        finally { displayBusy = false; if (!closed) UpdateDisplayValues(); }
+        finally
+        {
+            if (acceptedTrial != null) residentRefreshTrials.Settle(acceptedTrial.Id);
+            displayBusy = false;
+            if (!closed) UpdateDisplayValues();
+        }
     }
 
-    private bool PaintGpuBusy => gpuChanging || residentClient != null && PanelHardwareActionBusy(PanelOperation.SelectGpu);
+    
+#if RESIDENT_PANEL_HOST
+private bool PaintGpuBusy => gpuChanging || PanelHardwareActionBusy(PanelOperation.SelectGpu);
+#else
+private bool PaintGpuBusy => gpuChanging || residentClient != null && PanelHardwareActionBusy(PanelOperation.SelectGpu);
+#endif
+
 
     private async Task RunResidentGpuAsync(int target)
     {
@@ -109,81 +123,128 @@ public sealed partial class MainWindow
             else
             {
                 var reply = await SendResidentAsync(PanelOperation.SelectGpu, target, expected: gpuState!.Mode);
-                if (reply.Outcome == PanelOutcome.ReadbackConfirmed)
-                    await GpuMessage(GpuRestartPending ? "显卡模式已保存" : "显卡设置已确认",
-                        GpuRestartPending ? $"已选择{OriginalGpuName(target)}，重启后生效。" : $"已回读{OriginalGpuName(target)}。");
-                else if (reply.Outcome == PanelOutcome.CommandSent)
-                    await GpuMessage("显卡命令已发送", "设备尚未回读确认。");
-                else if (reply.Outcome != PanelOutcome.Applied)
-                    await GpuMessage("显卡设置未完成", reply.Message ?? "请刷新显卡状态。");
+                if (PanelResultPresentation.Failed(PanelOperation.SelectGpu, reply))
+                    await GpuMessage("显卡设置未完成", PanelResultPresentation.Details(reply, "请刷新显卡状态。"));
+                else
+                {
+                    var facts = reply.ResultFacts!;
+                    if (facts.Device == PanelDeviceExecution.ReadbackConfirmed)
+                        await GpuMessage(GpuRestartPending ? "显卡模式已保存" : "显卡设置已确认",
+                            PanelResultPresentation.WithWarning(reply, GpuRestartPending ? $"已选择{OriginalGpuName(target)}，重启后生效。" : $"已回读{OriginalGpuName(target)}。"));
+                    else if (facts.Device == PanelDeviceExecution.CommandSent)
+                        await GpuMessage("显卡命令已发送", PanelResultPresentation.WithWarning(reply, "设备尚未回读确认。"));
+                    else if (facts.Warning is { } warning)
+                        await GpuMessage("显卡操作存在提示", warning);
+                }
             }
         }
         finally { gpuChanging = false; RefreshPaintedState(); }
     }
 
     private Task residentKeyboardWork = Task.CompletedTask;
-    private PanelSetKeyboardRgb? residentKeyboardPending, residentKeyboardInFlight;
-    private long residentKeyboardSubmitAfter;
-    private bool ResidentKeyboardEditing => residentKeyboardPending != null || residentKeyboardInFlight != null;
+    private readonly KeyboardEdits residentKeyboardEdits = new();
+    private bool residentKeyboardDraining;
+    private bool ResidentKeyboardEditing => residentKeyboardEdits.IsEditing;
 
     private void QueueResidentKeyboardEdit(bool immediate)
     {
         int level = rgbMode == "关闭背光" ? 0 : rgbLevel;
         if (level > 0 && residentLighting?.Keyboard?.CommandOnly == true) level = 1;
         var requested = new PanelSetKeyboardRgb(SelectedLightingColor, level, rgbMode == "彩虹循环");
-        if (requested == (residentKeyboardPending ?? residentKeyboardInFlight)) return;
-        residentKeyboardPending = requested;
-        residentKeyboardSubmitAfter = immediate ? 0 : Environment.TickCount64 + 100;
-        if (residentKeyboardWork.IsCompleted) residentKeyboardWork = DrainResidentKeyboardEditsAsync();
+        QueueResidentKeyboardRequest(requested, immediate);
     }
 
-    private async Task DrainResidentKeyboardEditsAsync()
+    private void QueueResidentKeyboardRequest(PanelDesktopRequest requested, bool immediate)
     {
+        if(residentExiting)return; // Existing accepted work still drains below.
+
+        if (!residentKeyboardEdits.Offer(requested, immediate ? 0 : Environment.TickCount64 + 100)) return;
+        if (!residentKeyboardDraining) StartResidentKeyboardDrain();
+        RefreshPaintedState();
+    }
+
+    private void StartResidentKeyboardDrain()
+    {
+        // Register the owner before an async body can complete or reenter inline.
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        residentKeyboardDraining = true;
+        residentKeyboardWork = completion.Task;
+        _ = DrainResidentKeyboardEditsAsync(completion);
+    }
+
+    private async Task DrainResidentKeyboardEditsAsync(TaskCompletionSource completion)
+    {
+        Exception? failure = null;
         try
         {
-            while (!closed && residentKeyboardPending is { } requested)
+            do
             {
-                long remaining = residentKeyboardSubmitAfter - Environment.TickCount64;
-                if (!residentDetaching && remaining > 0)
-                {
-                    await Task.Delay((int)remaining);
-                    continue;
-                }
-                residentKeyboardPending = null;
-                residentKeyboardInFlight = requested;
                 try
                 {
-                    var result = await SendResidentAsync(PanelOperation.Desktop, desktop: requested);
-                    if (result.Outcome != PanelOutcome.CommandSent)
-                        RequireResidentResult(result, PanelOutcome.ReadbackConfirmed);
-                    if (residentKeyboardPending == requested) residentKeyboardPending = null;
+                    while (!closed && residentKeyboardEdits.TryTake(Environment.TickCount64, residentDetaching,
+                        out var requested, out long remaining))
+                    {
+                        if (remaining > 0)
+                        {
+                            await Task.Delay((int)remaining);
+                            continue;
+                        }
+                        bool succeeded = false;
+                        try
+                        {
+                            var result = await SendResidentAsync(PanelOperation.Desktop, desktop: requested);
+                            if (requested is PanelSetMonochrome)
+                            {
+                                if (PanelResultPresentation.Failed(PanelOperation.Desktop, result))
+                                    throw new IOException(PanelResultPresentation.Details(result, "后台未确认此操作。"));
+                                monochromeNotice = PanelResultPresentation.WithWarning(result,
+                                    result.ResultFacts!.Device == PanelDeviceExecution.CommandSent ? "命令已发送 · 尚未回读确认" : "已回读确认");
+                            }
+                            else if (result.Outcome != PanelOutcome.CommandSent)
+                                RequireResidentResult(result, PanelOutcome.ReadbackConfirmed);
+                            succeeded = true;
+                        }
+                        catch (Exception error)
+                        {
+                            if (closed) return;
+                            if (residentKeyboardEdits.Pending != null) continue;
+                            if (residentDetaching) throw;
+                            await ShowMessage("背光设置未完成", error.Message);
+                        }
+                        finally { residentKeyboardEdits.Settle(succeeded); }
+                    }
                 }
-                catch (Exception error)
+                finally
                 {
-                    if (closed) return;
-                    if (residentKeyboardPending != null) continue;
-                    if (residentDetaching) throw;
-                    await ShowMessage("背光设置未完成", error.Message);
+                    residentKeyboardEdits.ClearPending();
+                    if (!closed)
+                    {
+                        ApplyResidentKeyboardReadback(residentLighting?.Keyboard?.ConfirmedRgb);
+                        RefreshPaintedState();
+                    }
                 }
-                finally { residentKeyboardInFlight = null; }
             }
+            while (!closed && residentKeyboardEdits.Pending != null);
         }
+        catch (Exception error) { failure = error; }
         finally
         {
-            residentKeyboardPending = null;
-            if (!closed)
-            {
-                ApplyResidentKeyboardReadback(residentLighting?.Keyboard?.ConfirmedRgb);
-                RefreshPaintedState();
-            }
+            residentKeyboardDraining = false;
+            // Cleanup callbacks may have accepted a new tail even on a fault.
+            if (!closed && residentKeyboardEdits.Pending != null) StartResidentKeyboardDrain();
+            if (failure == null) completion.TrySetResult();
+            else completion.TrySetException(failure);
         }
     }
 
     private Task UndoResidentKeyboardAsync() => !ResidentKeyboardEditing
         ? RunResidentActionAsync(PanelOperation.Desktop, desktop: new PanelUndoKeyboardRgb())
         : Task.CompletedTask;
-    private Task SetResidentMonochromeAsync(int level) =>
-        RunResidentActionAsync(PanelOperation.Desktop, desktop: new PanelSetMonochrome(level));
+    private Task SetResidentMonochromeAsync(int level,bool finalCommit=false)
+    {
+        QueueResidentKeyboardRequest(new PanelSetMonochrome(level), immediate: finalCommit);
+        return Task.CompletedTask;
+    }
 
     private void RenderResidentDetails(string route)
     {

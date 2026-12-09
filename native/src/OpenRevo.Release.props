@@ -1,11 +1,12 @@
 <Project>
   <PropertyGroup>
     <!-- Public release identity must agree between the host and either panel entry. -->
-    <PublicReleaseVersion Condition="'$(PublicReleaseVersion)'==''">0.7.2</PublicReleaseVersion>
-    <InternalBuildVersion Condition="'$(InternalBuildVersion)'==''">1.1.0</InternalBuildVersion>
+    <PublicReleaseVersion Condition="'$(PublicReleaseVersion)'==''">0.7.3</PublicReleaseVersion>
+    <InternalBuildVersion Condition="'$(InternalBuildVersion)'==''">1.1.1</InternalBuildVersion>
     <AssemblyVersion Condition="'$(AssemblyVersion)'==''">$(InternalBuildVersion).0</AssemblyVersion>
     <FileVersion Condition="'$(FileVersion)'==''">$(InternalBuildVersion).0</FileVersion>
-    <InformationalVersion Condition="'$(InformationalVersion)'==''">$(InternalBuildVersion)</InformationalVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)'==''">$(PublicReleaseVersion)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="PublicReleaseVersion" Value="$(PublicReleaseVersion)" />

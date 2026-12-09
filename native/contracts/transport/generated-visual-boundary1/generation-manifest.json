@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "profile": "V15VisualBoundary1",
+  "coverage": "transport",
+  "complete_transport": true,
+  "product_linked": false,
+  "schema_sha256": "d9815cbe6341b5508b3c4a946035f4639dcf93240d6312f6bba39004f16d81cd",
+  "generator_sha256": "c903c2a685d5724ef4d6f62cb969b3900d23f1c988e23e35b6cf8769e1e3eb5f",
+  "files": [
+    {
+      "path": "csharp/PanelDtos.g.cs",
+      "bytes": 49821,
+      "sha256": "839c4e3f86cdd85b396426e98e895324b98dccabe21e4fd17e7e48c4564171a8"
+    },
+    {
+      "path": "rust/panel_models.rs",
+      "bytes": 81800,
+      "sha256": "fde97837a50297d1db390a5da3ac1581918f322f8907a97a4d12f5a486fddc94"
+    },
+    {
+      "path": "csharp/TransportIdentity.g.cs",
+      "bytes": 797,
+      "sha256": "2d2ed96976fd10c90fbd1c9f7d45a456cb70a00b3c289097563177961578014f"
+    },
+    {
+      "path": "csharp/VisualBoundary.g.cs",
+      "bytes": 25482,
+      "sha256": "52fc49ad188a96184667a56449453d70d0d678f5802b43367d2f63065f01d4bd"
+    },
+    {
+      "path": "rust/visual_models.rs",
+      "bytes": 27468,
+      "sha256": "5d60cfcca6968f24f64f1279fec2cdc58102a31dcc0ff304a4e1dc904538a811"
+    }
+  ]
+}

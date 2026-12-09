@@ -6,7 +6,9 @@ using Windows.Foundation;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunSettingsTrayReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunSettingsTrayReview()
     {
         bool restore=Environment.GetCommandLineArgs().Contains("--ui-theme-restore-checks");
         var checks=new List<object>();bool passed=true;
@@ -60,4 +62,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,restore?"theme-restore-review.json":"settings-tray-review.json"),JsonSerializer.Serialize(new{allPassed=passed,hardwareSettersInvoked=false,fullUiSuiteRun=false,isolatedData=AppData.DirectoryPath,checks},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

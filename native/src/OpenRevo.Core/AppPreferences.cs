@@ -12,9 +12,17 @@ public static class AppData
     private static bool IsResidentCandidate =>
         System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "OpenRevo.Resident" &&
         Environment.GetCommandLineArgs() is [_, "--isolated-candidate", ..];
+    public static string InstallationDirectory
+    {
+        get
+        {
+            var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            return directory.Name is "panel-native" or "panel" ? directory.Parent!.FullName : directory.FullName;
+        }
+    }
     public static string DefaultDirectoryPath=>IsResidentCandidate
         ? UserDataStore.ValidateDirectory(Path.Combine(AppContext.BaseDirectory,"resident-data"))
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenRevoNative");
+        : Path.Combine(InstallationDirectory,"data");
     public static string LocationPointer=>DefaultDirectoryPath+".location.json";
     internal static string CommittedLocationPointer => LocationPointer + ".committed";
     public static string ResidentStorageRoot =>
@@ -31,22 +39,12 @@ public static class AppData
     public static bool IsIsolatedReviewData=>(System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name is "OpenRevo.DesignReview" or "OpenRevo.OsdPowerReview"||Environment.GetCommandLineArgs().Any(a=>a is "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review"))&&Environment.GetEnvironmentVariable("OPENREVO_NATIVE_TEST_DATA_DIR") is string path&&Path.IsPathFullyQualified(path)&&File.Exists(Path.Combine(path,"openrevo-native-data.json"));
     private static string ResolveDirectory()
     {
-        if (!IsResidentCandidate && !IsIsolatedReviewData && File.Exists(CommittedLocationPointer))
-        {
-            var pointer = new FileInfo(CommittedLocationPointer);
-            if (pointer.Length >= 8192 || (pointer.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                JsonSerializer.Deserialize<string>(File.ReadAllText(pointer.FullName)) is not { } selected)
-                throw new IOException("无法验证已提交的 Open-Revo 数据位置。");
-            string committed = UserDataStore.ValidateInstalledDataLocation(selected, AppContext.BaseDirectory);
-            UserDataStore.ValidateManaged(committed);
-            return committed;
-        }
         try
         {
             if(IsResidentCandidate)
             {
                 if(File.Exists(LocationPointer)&&new FileInfo(LocationPointer) is {Length:<8192,Attributes:var flags}&&
-                    (flags&FileAttributes.ReparsePoint)==0&&JsonSerializer.Deserialize<string>(File.ReadAllText(LocationPointer)) is string candidate)
+                    (flags&FileAttributes.ReparsePoint)==0&&JsonSerializer.Deserialize(File.ReadAllText(LocationPointer),PreferenceJsonContext.Default.String) is string candidate)
                 {
                     var destination=ValidateResidentStorageDestination(candidate);
                     UserDataStore.ValidateManaged(destination);
@@ -55,9 +53,6 @@ public static class AppData
                 return DefaultDirectoryPath;
             }
             if(IsIsolatedReviewData)return UserDataStore.ValidateDirectory(Environment.GetEnvironmentVariable("OPENREVO_NATIVE_TEST_DATA_DIR")!);
-            string portable=Path.Combine(AppContext.BaseDirectory,"data");
-            if(File.Exists(Path.Combine(portable,"openrevo-native-data.json")))return UserDataStore.ValidateDirectory(portable);
-            if(File.Exists(LocationPointer)&&new FileInfo(LocationPointer).Length<8192){var path=JsonSerializer.Deserialize<string>(File.ReadAllText(LocationPointer));if(path!=null&&File.Exists(Path.Combine(path,"openrevo-native-data.json")))return UserDataStore.ValidateDirectory(path);}
         }
         catch(Exception e)when(e is IOException or JsonException or ArgumentException or UnauthorizedAccessException){}
         return DefaultDirectoryPath;
@@ -82,7 +77,7 @@ public static class AppData
         }
     }
 
-    internal static AppPreferences Edit<T>(T edit, Func<AppPreferences, AppPreferences> legacy)
+    internal static AppPreferences Edit(System.Text.Json.Nodes.JsonObject edit, Func<AppPreferences, AppPreferences> legacy)
     {
         lock (preferenceGate)
         {
@@ -102,7 +97,7 @@ public static class AppData
         {
             string path = Path.Combine(folder ?? DirectoryPath, "preferences.json");
             if (!File.Exists(path) || new FileInfo(path).Length > 4096) return new();
-            var value = JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(path));
+            var value = JsonSerializer.Deserialize(File.ReadAllText(path),PreferenceJsonContext.Default.AppPreferences);
             return value is { Theme: >= 0 and <= 2, SampleSeconds: 2 or 5 or 10, RequestedGpu: >= 0 and <= 3, GpuSavedAtUnix: >= 0 } ? value : new();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return new(); }
@@ -118,6 +113,6 @@ public static class AppData
         string directory = folder ?? DirectoryPath;
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "preferences.json");
-        lock (preferenceGate) AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(value));
+        lock (preferenceGate) AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(value,PreferenceJsonContext.Default.AppPreferences));
     }
 }

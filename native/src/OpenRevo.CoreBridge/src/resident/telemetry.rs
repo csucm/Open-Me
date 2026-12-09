@@ -1,11 +1,25 @@
 //! System/EC readings and on-demand tray telemetry owned by the resident actor.
+#[cfg(test)]
+#[test]
+fn telemetry_cleanup_contract() {
+    let source: serde_json::Value=serde_json::from_str(include_str!("../../../../contracts/telemetry-switch/v1/cases.json")).unwrap();
+    let mut t=Telemetry::default();t.generation=7;
+    t.summary=Some(SystemSummaryFact { sampled_at:Some("Kept".into()), ..SystemSummaryFact::default() });
+    t.latest_system=t.summary.clone(); let kept=json!(t.summary);
+    t.details=Some(DetailedTelemetryFact::default());t.power=Some(OverviewPowerFact::default());t.tray=Some(TraySampleFact::default());
+    t.invalidate();assert_eq!(json!(t.generation),source["CleanupExpected"]["AfterInvalidateGeneration"]);
+    assert!(t.details.is_none()&&t.power.is_none()&&t.tray.is_none());assert_eq!(json!(t.summary),kept);
+    t.stop_sampling();assert!(t.power_mode.is_none());t.idle();assert!(t.latest_system.is_none()&&t.summary.is_none());
+}
 use super::{
     hardware::HardwareSession,
     pdh::ThermalZones,
     platform::{ac_online, unix_ms},
     windows_gpu::{TrayGpu, TrayReading},
 };
-use serde_json::{json, Value};
+use super::state_snapshot::*;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     mem::size_of,
     time::{Duration, Instant},
@@ -26,7 +40,7 @@ fn ft(t: FILETIME) -> u64 {
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
 }
 impl System {
-    fn read(&mut self, at: &Value) -> Value {
+    fn read(&mut self, at: &Option<String>) -> SystemSummaryFact {
         let (mut idle, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),
@@ -55,7 +69,12 @@ impl System {
         let memory_ok = unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok();
         let mut power = SYSTEM_POWER_STATUS::default();
         let power_ok = unsafe { GetSystemPowerStatus(&mut power) }.is_ok();
-        json!({"SampledAt":at,"CpuPercent":cpu,"UsedMemoryGiB":memory_ok.then(||(memory.ullTotalPhys-memory.ullAvailPhys) as f64/1073741824.0),"TotalMemoryGiB":memory_ok.then(||memory.ullTotalPhys as f64/1073741824.0),"BatteryPercent":(power_ok&&power.BatteryLifePercent<=100&&power.BatteryFlag&128==0).then_some(power.BatteryLifePercent),"OnAc":(power_ok&&power.ACLineStatus<=1).then_some(power.ACLineStatus==1),"Charging":(power_ok&&power.BatteryFlag!=255&&power.BatteryFlag&128==0).then_some(power.BatteryFlag&8!=0)})
+        SystemSummaryFact { sampled_at:at.clone(), cpu_percent:cpu,
+            used_memory_gi_b:memory_ok.then(||(memory.ullTotalPhys-memory.ullAvailPhys) as f64/1073741824.0),
+            total_memory_gi_b:memory_ok.then(||memory.ullTotalPhys as f64/1073741824.0),
+            battery_percent:(power_ok&&power.BatteryLifePercent<=100&&power.BatteryFlag&128==0).then_some(power.BatteryLifePercent),
+            on_ac:(power_ok&&power.ACLineStatus<=1).then_some(power.ACLineStatus==1),
+            charging:(power_ok&&power.BatteryFlag!=255&&power.BatteryFlag&128==0).then_some(power.BatteryFlag&8!=0) }
     }
 }
 #[derive(Default)]
@@ -67,21 +86,21 @@ pub struct Telemetry {
     generation: u64,
     power_at: Option<Instant>,
     power_mode: Option<u8>,
-    power: Value,
+    power: Option<OverviewPowerFact>,
 
-    pub latest_system: Value,
-    pub summary: Value,
-    pub details: Value,
-    pub tray: Value,
+    pub latest_system: Option<SystemSummaryFact>,
+    pub summary: Option<SystemSummaryFact>,
+    pub details: Option<DetailedTelemetryFact>,
+    pub tray: Option<TraySampleFact>,
 }
 impl Telemetry {
     pub fn clear_details(&mut self) {
-        self.details = Value::Null;
+        self.details = None;
     }
     pub fn invalidate(&mut self) {
         self.clear_details();
         self.power_at = None;
-        self.power = Value::Null;
+        self.power = None;
         self.clear_tray();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -89,17 +108,17 @@ impl Telemetry {
         self.clear_details();
         self.power_at = None;
         self.power_mode = None;
-        self.power = Value::Null;
+        self.power = None;
     }
     pub fn idle(&mut self) {
         self.stop_sampling();
-        self.latest_system = Value::Null;
-        self.summary = Value::Null;
+        self.latest_system = None;
+        self.summary = None;
         self.clear_tray();
         self.system.last = None;
     }
     pub fn clear_tray(&mut self) {
-        self.tray = Value::Null;
+        self.tray = None;
         self.tray_gpu = TrayGpu::default();
         self.clear_tray_thermal();
     }
@@ -114,15 +133,15 @@ impl Telemetry {
         hardware: &mut HardwareSession,
         tray_hover: bool,
     ) {
-        let at = json!(super::panel_wire::utc_iso(
+        let at = super::panel_wire::utc_iso(
             u64::try_from(unix_ms()).unwrap_or(0)
-        ));
+        );
         let summary = self.system.read(&at);
-        self.latest_system = summary.clone();
+        self.latest_system = Some(summary.clone());
         self.summary = if demand != 0 {
-            summary.clone()
+            Some(summary.clone())
         } else {
-            Value::Null
+            None
         };
         let details_requested = matches!(demand, 2..=4);
         if !details_requested && !tray_enabled {
@@ -174,7 +193,7 @@ impl Telemetry {
         if power_due {
             self.power_at = Some(Instant::now());
             self.power_mode = hardware.mode;
-            self.power = hardware.overview_power().unwrap_or(Value::Null);
+            self.power = hardware.overview_power().ok();
         }
         let gpu = if tray_enabled && active_discrete && demand == 0 {
             self.tray_gpu.sample(tray_hover)
@@ -183,20 +202,20 @@ impl Telemetry {
             TrayReading::default()
         };
         self.tray = if tray_enabled {
-            json!({"At":at,"Cpu":core_cpu.or_else(|| self.tray_cpu.map(|(_, value)| value)),"CpuPercent":summary["CpuPercent"],
-                "Gpu":gpu.temperature,"GpuPercent":gpu.usage,
-                "GpuRead":gpu.temperature.is_some() || gpu.usage.is_some()})
+            Some(TraySampleFact { at:at.clone(), cpu:core_cpu.or_else(|| self.tray_cpu.map(|(_, value)| value)), cpu_percent:summary.cpu_percent,
+                gpu:gpu.temperature, gpu_percent:gpu.usage, gpu_read:gpu.temperature.is_some() || gpu.usage.is_some() })
         } else {
-            Value::Null
+            None
         };
         self.details = if details_requested {
-            json!({"Ec":ready.then(||json!({"CpuFan":fan_cpu,"GpuFan":fan_gpu,"BatteryLimit":battery,"FanBoost":boost,"Status":"Core硬件读取"})),
-                "Temperature":{"Cpu":core_cpu,"Gpu":Value::Null,"CpuSource":if core_cpu.is_some() {"Core 硬件温度"} else {"待前台读取"}},
-                "Overview":Value::Null,"Power":if demand==2{self.power.clone()}else{Value::Null},
-                "Sampling":{"At":at,"Demand":demand,"Generation":self.generation,"AllowGpu":allow_gpu,
-                    "SampleGpu":sample_gpu,"Discrete":discrete,"CoreCpu":core_cpu,"ProbeCaps":power_due && sample_gpu}})
+            Some(DetailedTelemetryFact { ec:ready.then(||EcTelemetryFact { cpu_fan:fan_cpu.map(u64::from), gpu_fan:fan_gpu.map(u64::from),
+                    battery_limit:battery, fan_boost:boost, status:"Core硬件读取".into() }),
+                temperature:ThermalTelemetryFact { cpu:core_cpu, gpu:None, cpu_source:if core_cpu.is_some() {"Core 硬件温度"} else {"待前台读取"}.into() },
+                overview:None, power:if demand==2{self.power.clone()}else{None},
+                sampling:SamplingPlanFact { at, demand, generation:self.generation, allow_gpu,
+                    sample_gpu, discrete, core_cpu, probe_caps:power_due && sample_gpu } })
         } else {
-            Value::Null
+            None
         };
     }
 }

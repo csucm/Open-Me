@@ -8,24 +8,36 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string,Button> desktopEffects=[];
     private readonly Dictionary<uint,Button> desktopColors=[];
+#if !RESIDENT_PANEL_HOST
     private ToggleSwitch? desktopLightToggle;
     private TextBlock? desktopLightState,desktopColorHex;
     private Border? desktopCustomSwatch;
+#endif
     private readonly List<ToggleSwitch> unavailablePowerSwitches=[];
     private readonly List<Button> unavailableLightingTabs=[];
-    private static Border DetailInset(UIElement content)
+    
+#if !RESIDENT_PANEL_HOST
+private static Border DetailInset(UIElement content)
     {
-        var border=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignSubtleFill}' BorderBrush='{ThemeResource DesignStroke}' BorderThickness='1' CornerRadius='12' Padding='17'/>");
+        var border=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignSubtleFill}' BorderBrush='{ThemeResource DesignStroke}' BorderThickness='1' CornerRadius='12' Padding='17'/>");
         border.Child=content;return border;
     }
-    private FrameworkElement DesktopLightingTabs()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DesktopLightingTabs()
     {
         var tabs=new SuiteWrapPanel{Margin=new Thickness(0,0,0,2)};
         foreach(var(title,key)in new[]{("键盘背光","keyboard"),("前置灯条","front"),("转轴氛围灯","hinge"),("Logo 灯光","logo")})
         {
             var button=Ui.Button(title,(_,_)=>{selectedLightingZone=key;Render();});
             if(key=="keyboard")button.Content=SettingsControls(ApprovedIcons.Create("keyboard",24),Ui.Text(title,12));
-            button.FontSize=12;button.Padding=new Thickness(12,9,12,9);button.MinHeight=0;
+            button.FontSize = 12;
+            button.Width = LightingTabWidth;
+            button.Height = LightingTabHeight;
+            button.MinHeight = 0;
+            button.Padding = new Thickness(12, 5, 12, 5);
             // Tabs remain navigable even when the hardware editor is unavailable.
             lightingZoneTabs[key]=button;SetChoiceVisual(button,selectedLightingZone==key);tabs.Children.Add(button);
         }
@@ -33,7 +45,11 @@ public sealed partial class MainWindow
         var toolbar=DesktopAlignedRow(Ui.Text(keyboard.Description,12,muted:true),undo);toolbar.Margin=new Thickness(0,0,0,14);
         return SuiteVisuals.Stack(14,tabs,toolbar);
     }
-    private FrameworkElement DesktopLightingStudio()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DesktopLightingStudio()
     {
         bool unknown=keyboard.Kind is "None" or "Unknown";
         bool supported=keyboard.Kind=="SingleZone"&&hardware.Active&&lightingReadFresh;
@@ -94,7 +110,11 @@ public sealed partial class MainWindow
         content.Children.Add(DesktopAlignedRow(Ui.Text(lightingReadFresh?"设备确认后更新状态。":"背光状态待读取。",12,muted:true),more));
         SyncDesktopLighting();return PanelAnchor("lighting",content);
     }
-    private void SyncDesktopLighting()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncDesktopLighting()
     {
         if(mini)return;
         syncingLighting=true;
@@ -112,10 +132,12 @@ public sealed partial class MainWindow
         }
         finally{syncingLighting=false;}
     }
+#endif
+
 }
 // The source palette is a wrapping flex row. Keep every swatch visible without
 // imposing a minimum-width card on the page.
-internal sealed class LightingPaletteRow:Panel
+internal sealed partial class LightingPaletteRow:Panel
 {
     private readonly FrameworkElement label,swatches,custom;
     private bool narrow;private double middle;

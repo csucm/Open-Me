@@ -1,13 +1,19 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
+#if !RESIDENT_PANEL_HOST
     private DesktopTiles? overviewMetrics,overviewModes,overviewTools,overviewSwitches;
+#endif
     private Button? overviewBoost,overviewLowRefresh;
     private ProgressBar? overviewFanBar;
     private readonly Dictionary<int,TextBlock> overviewModeNotes=[];
@@ -18,7 +24,9 @@ public sealed partial class MainWindow
     {
         overviewPowerTooltip = null;
         overviewBoard = null;
+#if !RESIDENT_PANEL_HOST
         overviewMetrics=null;overviewModes=null;overviewTools=null;overviewSwitches=null;
+#endif
         overviewBoost=null;overviewLowRefresh=null;overviewFanBar=null;
         overviewModeNotes.Clear();overviewModeAccent.Clear();overviewPending.Clear();extraSwitchButtons.Clear();overviewGpuBar=null;overviewVramBar=null;
     }
@@ -45,36 +53,66 @@ public sealed partial class MainWindow
         if(page.Padding.Left!=padding||page.Padding.Top!=top)page.Padding=new Thickness(padding,top,padding,padding);
         page.Spacing=16;
     }
-    private FrameworkElement OverviewHeader()=>Ui.Row(DetailHeader("状态总览","运行状态与常用控制，一眼掌握。","overview"),OverviewEditActions());
-    private static DesktopTiles OverviewGrid(int preferred,double minimum,params FrameworkElement[] items)
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OverviewHeader()=>Ui.Row(DetailHeader("状态总览","运行状态与常用控制，一眼掌握。","overview"),OverviewEditActions());
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static DesktopTiles OverviewGrid(int preferred,double minimum,params FrameworkElement[] items)
     {
         var grid=new DesktopTiles{PreferredColumns=preferred,MinimumItemWidth=minimum,PairFourColumns=true,QuickSwitchColumns=preferred>=10,ColumnSpacing=16,RowSpacing=16};
         foreach(var item in items){item.HorizontalAlignment=HorizontalAlignment.Stretch;item.VerticalAlignment=VerticalAlignment.Stretch;grid.Children.Add(item);}return grid;
     }
-    private static Border OverviewCard(UIElement content)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static Border OverviewCard(UIElement content)
     {
         var card=Ui.Card(content);card.Padding=new Thickness(16);return card;
     }
-    private static TextBlock OverviewText(string text,double size=14,bool strong=false,bool muted=false)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static TextBlock OverviewText(string text,double size=14,bool strong=false,bool muted=false)
     {
         string brush=muted?"OverviewMuted":"OverviewInk";
-        var block=(TextBlock)Microsoft.UI.Xaml.Markup.XamlReader.Load($"<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Foreground='{{ThemeResource {brush}}}'/>");
+        var block=XamlProjection.Load<TextBlock>($"<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Foreground='{{ThemeResource {brush}}}'/>");
         block.Text=text;block.FontSize=Design.FontSize(size);block.LineHeight=size==24?28.8:Design.FontSize(size)*1.5;block.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;block.FontFamily=new FontFamily("Segoe UI");block.TextWrapping=TextWrapping.Wrap;
         block.FontWeight=strong?Microsoft.UI.Text.FontWeights.SemiBold:Microsoft.UI.Text.FontWeights.Normal;return block;
     }
-    private TextBlock OverviewValue(string key,double size)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock OverviewValue(string key,double size)
     {var block=OverviewText("—",size,false);live[key]=block;return block;}
-    private static Border OverviewBadge(FrameworkElement text)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static Border OverviewBadge(FrameworkElement text)
     {
-        var badge=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Padding='8,3' CornerRadius='5' Background='{ThemeResource SubtleFillColorSecondaryBrush}'/>");
+        var badge=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Padding='8,3' CornerRadius='5' Background='{ThemeResource SubtleFillColorSecondaryBrush}'/>");
         badge.Child=text;return badge;
     }
-    private FrameworkElement OverviewNumber(FrameworkElement value,string unit,string? unitKey=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OverviewNumber(FrameworkElement value,string unit,string? unitKey=null)
     {
         var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=2,VerticalAlignment=VerticalAlignment.Bottom};
         row.Children.Add(value);var label=OverviewText(unit,12,muted:true);if(unitKey!=null)live[unitKey]=label;label.Margin=new Thickness(0);label.VerticalAlignment=VerticalAlignment.Bottom;row.Children.Add(label);return row;
     }
-    private static Grid OverviewPair(FrameworkElement left,FrameworkElement right)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static Grid OverviewPair(FrameworkElement left,FrameworkElement right)
     {
         var grid=new Grid{ColumnSpacing=10};
         grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
@@ -84,7 +122,11 @@ public sealed partial class MainWindow
         grid.Children.Add(left);Grid.SetColumn(divider,1);grid.Children.Add(divider);
         Grid.SetColumn(right,2);right.HorizontalAlignment=HorizontalAlignment.Right;grid.Children.Add(right);return grid;
     }
-    private FrameworkElement OverviewTelemetryCard(string title,string glyph,FrameworkElement numbers,ProgressBar bar,string footer,FrameworkElement badge,bool power=false,string? powerKey=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OverviewTelemetryCard(string title,string glyph,FrameworkElement numbers,ProgressBar bar,string footer,FrameworkElement badge,bool power=false,string? powerKey=null)
     {
         var trailing=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         if(power){var watts=powerKey==null?OverviewText("— W",12,muted:true):OverviewValue(powerKey,12);watts.VerticalAlignment=VerticalAlignment.Center;trailing.Children.Add(watts);}
@@ -104,8 +146,16 @@ public sealed partial class MainWindow
         numbers.Margin=new Thickness(0,8,0,-8);
         var card=OverviewCard(body);card.MinHeight=168;return card;
     }
-    private void RenderReplicaOverview()=>RenderApprovedOverview();
-    private static FrameworkElement OverviewTelemetryIcon(string key)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderReplicaOverview()=>RenderApprovedOverview();
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static FrameworkElement OverviewTelemetryIcon(string key)
     {
         string? data=key switch
         {
@@ -113,9 +163,13 @@ public sealed partial class MainWindow
             "sparkles"=>"M14,3 L16,9 L22,11 L16,13 L14,19 L12,13 L6,11 L12,9 Z M5,2 L6,5 L9,6 L6,7 L5,10 L4,7 L1,6 L4,5 Z M4,16 L5,19 L8,20 L5,21 L4,24 L3,21 L0,20 L3,19 Z",
             _=>null
         };
-        return data==null?DetailGlyph(key,22):(FrameworkElement)Microsoft.UI.Xaml.Markup.XamlReader.Load($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='22' Height='22'><Canvas Width='24' Height='24'><Path Data='{data}' Stroke='{{ThemeResource OverviewInk}}' StrokeThickness='1.7' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/></Canvas></Viewbox>");
+        return data==null?DetailGlyph(key,22):XamlProjection.Load<FrameworkElement>($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='22' Height='22'><Canvas Width='24' Height='24'><Path Data='{data}' Stroke='{{ThemeResource OverviewInk}}' StrokeThickness='1.7' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/></Canvas></Viewbox>");
     }
-    private static Border OverviewInlineControl(string glyph,string title,string detail,FrameworkElement action)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static Border OverviewInlineControl(string glyph,string title,string detail,FrameworkElement action)
     {
         var labels=Ui.Stack(Ui.Text(title,13),Ui.Text(detail,11,muted:true));labels.Spacing=2;
         var leading=new Grid{ColumnSpacing=10,VerticalAlignment=VerticalAlignment.Center};leading.ColumnDefinitions.Add(new(){Width=new GridLength(24)});leading.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
@@ -124,11 +178,23 @@ public sealed partial class MainWindow
         var row=DesktopAlignedRow(leading,action);row.ColumnSpacing=8;
         var card=OverviewCard(row);card.Padding=new Thickness(12);return card;
     }
-    private bool OverviewTelemetryFresh => residentClient != null
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool OverviewTelemetryFresh => residentClient != null
         ? residentOverview?.Fresh == true : overviewSampling.ReadState().IsFresh;
-    private OverviewGpu? CurrentOverviewGpu =>
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private OverviewGpu? CurrentOverviewGpu => overviewTelemetry is { } data && (data.GpuSampled) ? data.Gpu : null;
+#else
+private OverviewGpu? CurrentOverviewGpu =>
         overviewTelemetry is { } data && (residentClient != null ? data.GpuSampled : data.TopologyGeneration == DisplayTopology.GpuGeneration)
             ? data.Gpu : null;
+#endif
+
 
     private string? IntegratedGpuModel =>
         CurrentOverviewGpu is { ShowsSharedMemory: true, AdapterName: { } name } ? name : null;

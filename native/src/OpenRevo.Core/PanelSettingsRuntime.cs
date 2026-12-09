@@ -24,7 +24,7 @@ public sealed class PanelSettingsRuntime
     {
         lock (gate)
         {
-            var next = AppData.Edit(new { Kind = "Theme", Value = theme }, value => value with { Theme = theme });
+            var next = AppData.Edit(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "Theme", ["Value"] = theme }, value => value with { Theme = theme });
             Volatile.Write(ref state, state with { Theme = next.Theme });
         }
     }
@@ -33,23 +33,23 @@ public sealed class PanelSettingsRuntime
     {
         lock (gate)
         {
-            var next = AppData.Edit(new { Kind = "SampleSeconds", Value = seconds }, value => value with { SampleSeconds = seconds });
+            var next = AppData.Edit(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "SampleSeconds", ["Value"] = seconds }, value => value with { SampleSeconds = seconds });
             Volatile.Write(ref state, state with { SampleSeconds = next.SampleSeconds });
         }
     }
 
     public void SetWakeMode(string mode) =>
-        UpdateSystem(new { Kind = "WakeMode", Value = mode }, value => value with { WakeMode = mode });
+        UpdateSystem(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "WakeMode", ["Value"] = mode }, value => value with { WakeMode = mode });
     public void SetMiniAutoHide(bool enabled) =>
-        UpdateSystem(new { Kind = "MiniAutoHide", Value = enabled }, value => value with { MiniAutoHide = enabled });
+        UpdateSystem(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "MiniAutoHide", ["Value"] = enabled }, value => value with { MiniAutoHide = enabled });
     public void SetTrayTelemetry(bool enabled) =>
-        UpdateSystem(new { Kind = "TrayTelemetry", Value = enabled }, value => value with { TrayTelemetry = enabled });
+        UpdateSystem(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "TrayTelemetry", ["Value"] = enabled }, value => value with { TrayTelemetry = enabled });
     public void RememberPanelShape(bool mini) =>
-        UpdateSystem(new { Kind = "LastMini", Value = mini }, value => value with { LastMini = mini });
+        UpdateSystem(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "LastMini", ["Value"] = mini }, value => value with { LastMini = mini });
     public void SetBatteryOverride(bool enabled) =>
-        UpdateSystem(new { Kind = "UnlockBatteryLimit", Value = enabled }, value => value with { UnlockBatteryLimit = enabled });
+        UpdateSystem(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "UnlockBatteryLimit", ["Value"] = enabled }, value => value with { UnlockBatteryLimit = enabled });
 
-    private void UpdateSystem<T>(T edit, Func<SystemPreferences, SystemPreferences> legacy)
+    private void UpdateSystem(System.Text.Json.Nodes.JsonObject edit, Func<SystemPreferences, SystemPreferences> legacy)
     {
         lock (gate)
         {

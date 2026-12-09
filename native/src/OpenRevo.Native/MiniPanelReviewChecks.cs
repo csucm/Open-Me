@@ -6,9 +6,15 @@ using System.Runtime.InteropServices;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    [DllImport("user32.dll")]
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]
     private static extern nint SendMessageW(nint hwnd,uint message,nuint wParam,nint lParam);
-    private async Task RunMiniCaptionChecks(Action<string,bool> check)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunMiniCaptionChecks(Action<string,bool> check)
     {
         void Step(string step)=>System.IO.File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory,"ui-caption-steps.txt"),DateTimeOffset.Now.ToString("O")+" "+step+Environment.NewLine);
         Step("caption checks started");
@@ -35,7 +41,11 @@ public sealed partial class MainWindow
         if(!mini)ToggleMini();root.UpdateLayout();
         check("Returning to mini reuses the native expand command",mini&&panelToggle?.Visibility==Visibility.Collapsed&&captionModeAttached);
     }
-    private void RunMiniRefreshChecks(Action<string,bool> check)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RunMiniRefreshChecks(Action<string,bool> check)
     {
         var saved=displayState;
         try
@@ -54,4 +64,6 @@ public sealed partial class MainWindow
         }
         finally{displayState=saved;UpdateDisplayValues();}
     }
+#endif
+
 }

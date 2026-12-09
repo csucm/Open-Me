@@ -1,10 +1,19 @@
+using OpenRevo.Projection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using OpenRevo.ResidentProtocol;
 using System.Text.Json;
 using System.Runtime.InteropServices;
@@ -16,50 +25,360 @@ public sealed partial class MainWindow : Window
 {
     private WindowBrandIcon? windowBrandIcon;
     private readonly Grid windowSurface=new();
-    private readonly Grid root = (Grid)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignInsetFill}'/>");
+    private readonly Grid root = XamlProjection.Load<Grid>("<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignInsetFill}'/>");
     private readonly TextBlock captionLabel = Ui.Text("Open-Revo", 14, true);
     private readonly TextBlock miniLabel = Ui.Text("MINI", 8, true, muted:true);
     private Grid? captionGrid;
     private Button? panelToggle;
     private readonly Dictionary<int, Button> performanceButtons = [];
-    private readonly ApplicationHardwareRuntime? localRuntime;
-    private ApplicationHardwareRuntime hardwareRuntime => localRuntime ??
+    
+#if !RESIDENT_PANEL_HOST
+private readonly ApplicationHardwareRuntime? localRuntime;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ApplicationHardwareRuntime hardwareRuntime => localRuntime ??
         throw new InvalidOperationException("当前面板的设备事务必须由常驻后台处理。");
-    private HardwareSession hardware => hardwareRuntime.Hardware;
-    private HardwareOperationQueue operationQueue => hardwareRuntime.Operations;
-    private PerformanceCommandService performance => hardwareRuntime.Performance;
-    private DeviceCommandService devices => hardwareRuntime.Devices;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private HardwareSession hardware => hardwareRuntime.Hardware;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private HardwareOperationQueue operationQueue => hardwareRuntime.Operations;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private PerformanceCommandService performance => hardwareRuntime.Performance;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DeviceCommandService devices => hardwareRuntime.Devices;
+#endif
+
     private readonly PaintNavigation navigation = new();
     private bool navigationBuilt;
     private readonly ScrollViewer scroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly StackPanel page = new() { Spacing = 18, Padding = new Thickness(32, 24, 32, 32), MaxWidth = 1120, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Dictionary<string, TextBlock> live = new();
-    private Telemetry telemetry => hardwareRuntime.Telemetry.Foreground;
+    
+#if !RESIDENT_PANEL_HOST
+private Telemetry telemetry => hardwareRuntime.Telemetry.Foreground;
+#endif
+
     private readonly DispatcherQueueTimer timer;
     private DeviceIdentity identity = new("未知", "正在读取设备…", "未知", "未知", []);
     private SystemSnapshot? latest;
     private EcSnapshot ec = new(null, null, null, null, "EC 读取已关闭");
-    private Task<EcSnapshot>? ecTask;
-    private DateTimeOffset ecStarted, lastEc;
+    
+#if !RESIDENT_PANEL_HOST
+private Task<EcSnapshot>? ecTask;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset ecStarted, lastEc;
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private bool closed, mini, initialized, dialogOpen;
+#else
     private bool ecEnabled, closed, mini, initialized, dialogOpen, pollingActive;
+#endif
     private string currentPage = "overview";
     private bool syncingNavigation;
     private readonly bool uiReviewMode;
     private RectInt32 normalBounds;
+    private readonly TelemetryProjector projection;
+    private readonly string? sensorRoot, sensorDescriptorSha256;
     private int interval = 2;
     private int selectedTheme;
     private SystemPreferences systemPreferences;
     private readonly NativeActionLog actions = [];
 
 #if RESIDENT_PANEL_HOST
-    internal MainWindow(PanelClient client) : this(null, client, false, false) { }
+    
+#if RESIDENT_PANEL_HOST
+internal MainWindow(PanelClient client, TelemetryProjector projection, string sensorRoot, string sensorDescriptorSha256) : this(client, projection, false, false, sensorRoot, sensorDescriptorSha256)
+    {
+    }
 #else
-    internal MainWindow(ApplicationHardwareRuntime hardwareRuntime,bool uiChecks=false,bool reviewDetails=false)
-        : this(hardwareRuntime, null, uiChecks, reviewDetails) { }
+internal MainWindow(PanelClient client, TelemetryProjector projection, string sensorRoot, string sensorDescriptorSha256)
+        : this(null, client, projection, false, false, sensorRoot, sensorDescriptorSha256) { }
 #endif
 
-    private MainWindow(ApplicationHardwareRuntime? local, PanelClient? client, bool uiChecks, bool reviewDetails)
+#else
+    internal MainWindow(ApplicationHardwareRuntime hardwareRuntime,TelemetryProjector projection,bool uiChecks=false,bool reviewDetails=false)
+        : this(hardwareRuntime, null, projection, uiChecks, reviewDetails) { }
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private MainWindow(PanelClient? client, TelemetryProjector projection, bool uiChecks, bool reviewDetails, string? sensorRoot = null, string? sensorDescriptorSha256 = null)
     {
+        this.projection = projection;
+        this.sensorRoot = sensorRoot;
+        this.sensorDescriptorSha256 = sensorDescriptorSha256;
+        residentClient = client;
+        uiReviewMode = uiChecks;
+        {
+            writeBrightness = SetResidentBrightnessAsync;
+            systemPreferences = new();
+            InitializeResidentState(client!);
+        }
+
+        bool initialMini = client?.Attached.WakeTarget switch
+        {
+            PanelWakeTarget.Mini => true,
+            PanelWakeTarget.Full or PanelWakeTarget.Settings or PanelWakeTarget.Updates => false,
+            _ => client?.Attached.Draft?.Compact ?? (systemPreferences.WakeMode == "mini" || systemPreferences.WakeMode == "remember" && systemPreferences.LastMini) && !reviewDetails
+        };
+#if NATIVE_RESIDENT_CORE
+        Title = "Open Revo";
+#else
+        Title = "Open-Revo";
+#endif
+        SystemBackdrop = null;
+        MotionDesign.Configure(systemPreferences.MotionSpeed);
+        root.RequestedTheme = (ElementTheme)selectedTheme;
+        // The target layout can be smaller than the moving HWND. Keep a full
+        // client-area backdrop behind it throughout the shape transition.
+        void PaintWindowSurface()
+        {
+            root.Background = Paint.Brush(Paint.Bg(root));
+            windowSurface.Background = root.Background;
+        }
+
+        NativePluginThemePalette.RegisterRoot(root, "main");
+        NativePluginThemePalette.Bind(root, PaintWindowSurface);
+        PaintWindowSurface();
+        root.ActualThemeChanged += (_, _) => PaintWindowSurface();
+        Content = windowSurface;
+        windowSurface.Children.Add(root);
+        ExtendsContentIntoTitleBar = true;
+        root.RowDefinitions.Add(new() { Height = new GridLength(32) });
+        root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        var caption = captionGrid = new Grid
+        {
+            Margin = new Thickness(12, 0, 138, 0),
+            ColumnSpacing = 0,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        caption.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        caption.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var drag = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
+        captionDragArea = drag;
+        captionLabel.VerticalAlignment = VerticalAlignment.Center;
+        // Use the original high-resolution brand source; ICO decoders can select its 16px first frame.
+        var captionLogo = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage
+        {
+            DecodePixelType = Microsoft.UI.Xaml.Media.Imaging.DecodePixelType.Logical,
+            DecodePixelWidth = 16,
+            DecodePixelHeight = 16,
+            UriSource = new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "OpenRevo.png"))
+        };
+        drag.Children.Add(new Image { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center, Source = captionLogo });
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        miniLabel.VerticalAlignment = VerticalAlignment.Center;
+        miniLabel.RenderTransform = new TranslateTransform
+        {
+            Y = 3
+        };
+        miniLabel.Visibility = Visibility.Collapsed;
+        brand.Children.Add(captionLabel);
+        brand.Children.Add(miniLabel);
+        drag.Children.Add(brand);
+        caption.Children.Add(drag);
+        themeToggle = Ui.Button("", async (_, _) =>
+        {
+            await ChangeApplicationTheme(root.ActualTheme == ElementTheme.Dark ? 1 : 2);
+        });
+        themeToggle.Width = 40;
+        themeToggle.Height = 32;
+        themeToggle.MinWidth = 0;
+        themeToggle.MinHeight = 0;
+        themeToggle.Padding = new Thickness(0);
+        themeToggle.BorderThickness = new Thickness(0);
+        themeToggle.CornerRadius = new CornerRadius(0);
+        themeToggle.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        themeToggle.VerticalAlignment = VerticalAlignment.Top;
+        themeToggle.AllowFocusOnInteraction = false;
+        UpdateThemeToggle();
+        root.ActualThemeChanged += (_, _) =>
+        {
+            if (!closed)
+                UpdateThemeToggle();
+        };
+        var captionActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal
+        };
+        captionActionArea = captionActions;
+        panelToggle = Ui.Button("", (_, _) => ToggleMini());
+        panelToggle.Width = 36;
+        panelToggle.Height = 32;
+        panelToggle.MinWidth = 0;
+        panelToggle.MinHeight = 0;
+        panelToggle.Padding = new Thickness(0);
+        panelToggle.BorderThickness = new Thickness(0);
+        panelToggle.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        panelToggle.AllowFocusOnInteraction = false;
+        captionActions.Children.Add(panelToggle);
+        captionActions.Children.Add(themeToggle);
+        Grid.SetColumn(captionActions, 1);
+        caption.Children.Add(captionActions);
+        root.Children.Add(caption);
+        SetTitleBar(drag);
+        drag.SizeChanged += (_, _) => UpdateMiniCaptionRegions();
+        captionActions.SizeChanged += (_, _) => UpdateMiniCaptionRegions();
+        AttachCaptionModeCommand();
+        if (!initialMini)
+            ResizeLogical(1180, 850);
+        var icon = Path.Combine(AppContext.BaseDirectory, "App.ico");
+        if (File.Exists(icon))
+        {
+            try
+            {
+                AppWindow.SetIcon(icon);
+            }
+            catch (Exception error)
+            {
+                DiagnosticLog.Failure("window.brand.appwindow", error);
+            }
+        }
+
+        windowBrandIcon = new(captionWindow, icon);
+        navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
+        navigation.OpenPaneLength = 174;
+        navigation.CompactPaneLength = 54;
+        navigation.IsPaneToggleButtonVisible = false;
+        navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
+        navigation.IsSettingsVisible = false;
+        navigation.PaneHeader = null;
+        AddNavigation("状态总览", "overview", Symbol.Home);
+        AddNavigation("显卡与屏幕", "display", Symbol.Video);
+        AddNavigation("电源与电池", "power", Symbol.Manage);
+        AddNavigation("灯光与设备", "devices", Symbol.Keyboard);
+        AddNavigation("插件兼容", "plugins", Symbol.Library);
+        AddNavigation("设置与诊断", "settings", Symbol.Setting);
+        var footer = Ui.Text("原生版 0.9.84", 12, muted: true);
+        footer.Margin = new Thickness(16, 8, 8, 16);
+        navigation.PaneFooter = null;
+        scroll.Content = page;
+        navigation.Content = scroll;
+        scroll.SizeChanged += (_, _) => QueueDesktopViewport();
+        navigation.SelectionChanged += (_, e) =>
+        {
+            if (!syncingNavigation && e.SelectedItem is PaintNavItem item && item.Tag is string id)
+                PaintNavigate(id);
+        };
+        Grid.SetRow(navigation, 1);
+        root.Children.Add(navigation);
+        if (!initialMini)
+            BuildDesktopNavigation();
+        timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(interval);
+        timer.Tick += (_, _) => Tick();
+        AppWindow.Changed += (_, e) =>
+        {
+#if VISUAL_BOUNDARY_CANDIDATE
+            if(ObserveVisualWindowChange(e.DidSizeChange||e.DidPresenterChange))return;
+#endif
+            if ((e.DidSizeChange || e.DidPresenterChange) && !panelShapeChanging)
+            {
+                AlignCaption();
+                QueueDesktopViewport();
+            }
+
+            if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+                QueuePanelMinimize();
+            UpdatePolling();
+        };
+        AttachResidentPanel();
+        AppWindow.Closing += (sender, args) =>
+        {
+            {
+                args.Cancel = !residentAllowClose;
+                if (args.Cancel)
+                    HideToTray();
+                return;
+            }
+        };
+        Activated += (_, _) =>
+        {
+            windowBrandIcon?.Apply();
+            if (!panelShapeChanging)
+            {
+                AlignCaption();
+                ResetCaptionHover();
+            }
+        };
+        Closed += (_, _) =>
+        {
+            ReleaseOverviewDrag();
+            ReleaseMiniPreview();
+            HidePanelHandoff();
+            panelCompositionGuard?.Dispose();
+            windowBrandIcon?.Dispose();
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            timer.Stop();
+            projection.Dispose();
+            {
+                residentNotices?.Dispose();
+                residentSensors?.Dispose();
+                residentClient!.Dispose();
+                Application.Current.Exit();
+                return;
+            }
+        };
+        root.Loaded += async (_, _) =>
+        {
+            if (initialized)
+                return;
+            initialized = true;
+            {
+                await InitializeResidentPresentationAsync();
+                return;
+            }
+        };
+        if (initialMini)
+        {
+            var size = LogicalWindowSize(1180, 850);
+            normalBounds = new(AppWindow.Position.X, AppWindow.Position.Y, size.Width, size.Height);
+            panelGoalMini = true;
+            ConfigurePanelMode(true, render: false);
+        }
+        else if (initialMini)
+            ToggleMini();
+        else
+            UpdatePanelToggle();
+    }
+#else
+private MainWindow(ApplicationHardwareRuntime? local, PanelClient? client, TelemetryProjector projection, bool uiChecks, bool reviewDetails,
+        string? sensorRoot = null, string? sensorDescriptorSha256 = null)
+    {
+        this.projection = projection;
+        this.sensorRoot = sensorRoot;
+        this.sensorDescriptorSha256 = sensorDescriptorSha256;
         localRuntime = local;
         residentClient = client;
         uiReviewMode=uiChecks;
@@ -115,7 +434,14 @@ public sealed partial class MainWindow : Window
         var drag = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         captionDragArea = drag;
         captionLabel.VerticalAlignment = VerticalAlignment.Center;
-        drag.Children.Add(new Image { Width = 16, Height = 16, VerticalAlignment=VerticalAlignment.Center, Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "App.ico"))) });
+        // Use the original high-resolution brand source; ICO decoders can select its 16px first frame.
+        var captionLogo = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage
+        {
+            DecodePixelType = Microsoft.UI.Xaml.Media.Imaging.DecodePixelType.Logical,
+            DecodePixelWidth = 16, DecodePixelHeight = 16,
+            UriSource = new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Branding", "OpenRevo.png"))
+        };
+        drag.Children.Add(new Image { Width = 16, Height = 16, VerticalAlignment=VerticalAlignment.Center, Source = captionLogo });
         var brand=new StackPanel{Orientation=Orientation.Horizontal,Spacing=4,VerticalAlignment=VerticalAlignment.Center};
         miniLabel.VerticalAlignment=VerticalAlignment.Center;miniLabel.RenderTransform=new TranslateTransform{Y=3};miniLabel.Visibility=Visibility.Collapsed;
         brand.Children.Add(captionLabel);brand.Children.Add(miniLabel);
@@ -145,7 +471,12 @@ public sealed partial class MainWindow : Window
         AttachCaptionModeCommand();
         if (client == null || !initialMini) ResizeLogical(1180, 850);
         var icon = Path.Combine(AppContext.BaseDirectory, "App.ico");
-        if (File.Exists(icon)) { AppWindow.SetIcon(icon); windowBrandIcon = new(captionWindow, icon); }
+        if (File.Exists(icon))
+        {
+            try{AppWindow.SetIcon(icon);}
+            catch(Exception error){DiagnosticLog.Failure("window.brand.appwindow",error);}
+        }
+        windowBrandIcon=new(captionWindow,icon);
         navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.Left;
         navigation.OpenPaneLength = 174;navigation.CompactPaneLength=54;navigation.IsPaneToggleButtonVisible=false;
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
@@ -191,6 +522,7 @@ public sealed partial class MainWindow : Window
         {
             closed = true;
             timer.Stop();
+            projection.Dispose();
             if (residentClient != null) { residentNotices?.Dispose(); residentSensors?.Dispose(); residentClient.Dispose(); Application.Current.Exit(); return; }
             operationQueue.StopAccepting();DisposeTray(); DetachDesktopPowerEvents();powerTimer?.Stop();capsLockObserver?.Dispose(); nativeOsd?.Dispose();lightingDebounce?.Cancel(); _ = hardwareRuntime.ReleaseAsync();
         };
@@ -232,6 +564,8 @@ public sealed partial class MainWindow : Window
         else if (initialMini) ToggleMini();
         else UpdatePanelToggle();
     }
+#endif
+
     private void BuildDesktopNavigation()
     {
         if (navigationBuilt) return;
@@ -244,7 +578,18 @@ public sealed partial class MainWindow : Window
 
     }
     private bool IsVisibleNow() => !closed && AppWindow.IsVisible && (AppWindow.Presenter is not OverlappedPresenter p || p.State != OverlappedPresenterState.Minimized);
-    private void UpdatePolling()
+    
+#if RESIDENT_PANEL_HOST
+private void UpdatePolling()
+    {
+        {
+            PublishResidentDemand();
+            SyncResidentPluginPage();
+            return;
+        }
+    }
+#else
+private void UpdatePolling()
     {
         if (residentClient != null) { PublishResidentDemand(); SyncResidentPluginPage(); return; }
         if(App.IsPanelShapeReview||Environment.GetCommandLineArgs().Any(a=>a is "--approved-ui-review" or "--painted-ui-review"))return;
@@ -262,7 +607,16 @@ public sealed partial class MainWindow : Window
             UpdateGpuTemperatureDemand();
         }
     }
-    private void Tick()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private void Tick()
+    {
+        return;
+    }
+#else
+private void Tick()
     {
         if (residentClient != null) return;
         if (!IsVisibleNow()) return;
@@ -287,12 +641,20 @@ public sealed partial class MainWindow : Window
         SampleQuickActions();
         SampleOverviewIntegration();EnforceDeveloperPreviewReadOnly();
     }
-    private TextBlock Value(string key, double size = 30)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock Value(string key, double size = 30)
     {
         var block = Ui.Text("—", size, true); live[key] = block; return block;
     }
+#endif
+
     private void Put(string key, string value) { if (live.TryGetValue(key, out var block)) block.Text = value; }
-    private void UpdateValues()
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateValues()
     {
         RefreshPaintedState();
         if (latest is not { } s) return;
@@ -318,8 +680,63 @@ public sealed partial class MainWindow : Window
             SyncDesktopLighting();
         }
     }
-    private void Render()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private void Render()
     {
+        if(DeferRenderForActiveEdit())return;
+        if (!mini)
+            BuildDesktopNavigation();
+        captureResidentDeclaredDraft = null;
+        NativePluginThemePalette.RegisterRoot(root, mini ? "mini" : "main");
+        ReleaseOverviewDrag();
+        ReleaseMiniPreview();
+        renderCount++;
+        live.Clear();
+        performanceButtons.Clear();
+        compactChargeButtons.Clear();
+        refreshButtons.Clear();
+        miniRefreshHost = null;
+        refreshMoreButton = null;
+        refreshMenuItems.Clear();
+        miniRatesSignature = "";
+        brightnessButtons.Clear();
+        brightnessSlider = null;
+        brightnessEditing = false;
+        tuningPanel = null;
+        tuningNumbers.Clear();
+        desktopBatteryChoices.Clear();
+        detailSectionTitles.Clear();
+        ResetOverviewBindings();
+        desktopEffects.Clear();
+        desktopColors.Clear();
+        unavailablePowerSwitches.Clear();
+        unavailableLightingTabs.Clear();
+        desktopPowerSwitches.Clear();
+        desktopPowerHints.Clear();
+        lightingZoneTabs.Clear();
+        ResetColorServiceBindings();
+        gpuButtons.Clear();
+        quickButtons.Clear();
+        approvedBrightnessNumber = null;
+        approvedRefreshChoice = null;
+        panelMotionAnchors.Clear();
+        page.Children.Clear();
+        scroll.ChangeView(0, 0, null, true);
+        ArrangeDesktopViewport();
+        RenderPaintedPage();
+        AttachPaintGestureOwners();
+        {
+            PublishResidentDemand();
+            SyncResidentPluginPage();
+        }
+    }
+#else
+private void Render()
+    {
+        if(DeferRenderForActiveEdit())return;
         if (!mini) BuildDesktopNavigation();
         captureResidentDeclaredDraft=null;
         NativePluginThemePalette.RegisterRoot(root,mini?"mini":"main");
@@ -341,11 +758,20 @@ public sealed partial class MainWindow : Window
         scroll.ChangeView(0, 0, null, true);
         ArrangeDesktopViewport();
         RenderPaintedPage();
+        AttachPaintGestureOwners();
         if (residentClient == null) UpdateGpuTemperatureDemand();
         else { PublishResidentDemand(); SyncResidentPluginPage(); }
     }
-    private Border Metric(string title, string key, UIElement detail) => Ui.Card(Ui.Stack(Ui.Text(title, 13, muted: true), Value(key), detail));
-    private ToggleSwitch EcToggle()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Border Metric(string title, string key, UIElement detail) => Ui.Card(Ui.Stack(Ui.Text(title, 13, muted: true), Value(key), detail));
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ToggleSwitch EcToggle()
     {
         var toggle = new ToggleSwitch { IsOn = ecEnabled, OnContent = "读取中", OffContent = "已关闭", IsEnabled = EcReader.IsAllowed(identity), VerticalAlignment = VerticalAlignment.Center };
         toggle.Toggled += (_, _) =>
@@ -356,16 +782,39 @@ public sealed partial class MainWindow : Window
         };
         return toggle;
     }
-    private void ToggleMini()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private void ToggleMini()
+    {
+        if (closed)
+            return;
+        if (initialized && !mini && PaintRoute == "minicustomization" && (miniDraft != null || miniSaving))
+        {
+            _ = ToggleMiniFromEditor();
+            return;
+        }
+
+        {
+            _ = RequestFrontendSwitchAsync(residentClient!.Presentation.Phase == PanelFrontendPhase.Yielding ? PanelWakeTarget.Full : PanelWakeTarget.Mini);
+            return;
+        }
+    }
+#else
+private void ToggleMini()
     {
         if (closed) return;
         if (initialized && !mini && PaintRoute=="minicustomization" && (miniDraft!=null||miniSaving)) { _=ToggleMiniFromEditor(); return; }
+        if (residentClient != null) { _ = RequestFrontendSwitchAsync(residentClient.Presentation.Phase==PanelFrontendPhase.Yielding?PanelWakeTarget.Full:PanelWakeTarget.Mini); return; }
         if (panelShapeChanging) { SetPanelGoal(!panelGoalMini); return; }
         CloseCaptionExpandTip();
         panelGoalMini = !mini;
         panelShapeChanging = true;
-        panelShapeCompletion = RunPanelHandoff(AppWindow.IsVisible && initialized && Design.MotionEnabled);
+        panelShapeCompletion = RunPanelHandoff(AppWindow.IsVisible && initialized && MotionDesign.Enabled);
     }
+#endif
+
     private void UpdatePanelToggle()
     {
         if (panelToggle == null) return;
@@ -399,20 +848,42 @@ public sealed partial class MainWindow : Window
         try { if (!await Windows.System.Launcher.LaunchUriAsync(new Uri(uri))) await ShowMessage("未能打开", "请从 Windows 开始菜单打开设置。"); }
         catch (Exception e) { await ShowMessage("未能打开", e.Message); }
     }
-    private Task Export()=>ExportDiagnosticReport();
-    private async Task ChangeApplicationTheme(int theme)
+    
+#if !RESIDENT_PANEL_HOST
+private Task Export()=>ExportDiagnosticReport();
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task ChangeApplicationTheme(int theme)
+    {
+        if (theme is < 0 or > 2)
+            return;
+        {
+            await SetResidentPreferenceAsync(new(PanelPreferenceKind.Theme, Number: theme));
+            return;
+        }
+    }
+#else
+private async Task ChangeApplicationTheme(int theme)
     {
         if(theme is <0 or >2)return;
         if (residentClient != null) { await SetResidentPreferenceAsync(new(PanelPreferenceKind.Theme, Number: theme)); return; }
         selectedTheme=theme;root.RequestedTheme=(ElementTheme)theme;UpdateThemeToggle();await SavePreferences(true);
     }
-    private async Task SavePreferences(bool themeChanged=false)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task SavePreferences(bool themeChanged=false)
     {
         if (residentClient != null) throw new InvalidOperationException("候选面板的设置须由后台保存。");
         if(uiReviewMode&&!AppData.IsIsolatedReviewData)return;
         try {AppData.Update(previous=>previous with{Theme=themeChanged?selectedTheme:previous.Theme,SampleSeconds=interval,LowRefreshOnBattery=lowRefreshOnBattery,OsdEnabled=osdEnabled});}
         catch (Exception e) { await ShowMessage("设置未保存", e.Message); }
     }
+#endif
+
     private void ResizeLogical(int width, int height) => AppWindow.Resize(LogicalWindowSize(width, height));
 
     private SizeInt32 LogicalWindowSize(int width, int height)

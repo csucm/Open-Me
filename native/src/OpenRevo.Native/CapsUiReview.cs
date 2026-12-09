@@ -6,7 +6,9 @@ using OpenRevo.Core;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunCapsUiReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunCapsUiReview()
     {
         var checks=new List<object>();var samples=new List<object>();bool passed=true;
         void Check(string name,bool ok){checks.Add(new{name,passed=ok});passed&=ok;}
@@ -76,4 +78,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"caps-ui-review.json"),JsonSerializer.Serialize(new{allPassed=passed,hardwareSettersInvoked=false,fullUiSuiteRun=false,checks,samples},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

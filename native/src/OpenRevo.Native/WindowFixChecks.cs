@@ -6,8 +6,14 @@ using System.Runtime.InteropServices;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    [DllImport("user32.dll",EntryPoint="SendMessageW")]private static extern nint WindowReviewMessage(nint window,uint message,nuint wParam,nint lParam);
-    private async Task RunWindowFixChecks()
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="SendMessageW")]private static extern nint WindowReviewMessage(nint window,uint message,nuint wParam,nint lParam);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunWindowFixChecks()
     {
         var tests=new List<object>();var sizes=new List<object>();var rows=new List<object>();bool passed=true;
         void Check(string name,bool ok){tests.Add(new{name,passed=ok});passed&=ok;}
@@ -98,4 +104,6 @@ public sealed partial class MainWindow
             Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

@@ -71,11 +71,8 @@ public static partial class StartupRegistration
     public static string PrepareResidentUpdateCache(string directory)
     {
         ValidateResidentInstallation(directory);
-        var cache = ProtectedInstallDirectory.CheckLocation(
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + ".openrevo-updates");
-        if (!cache.Exists) ProtectedInstallDirectory.CreateProtected(cache);
-        ProtectedInstallDirectory.Check(cache);
-        return cache.FullName;
+        InstalledStorage.PrepareMaintenance(directory);
+        return InstalledStorage.PrepareProtected(InstalledStorage.Updates(directory));
     }
 
     public static void ValidateResidentUpdatePayload(string directory, string payload)

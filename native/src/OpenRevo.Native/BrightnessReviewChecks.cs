@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunBrightnessInteractionChecks(Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunBrightnessInteractionChecks(Action<string,bool> check)
     {
         int? before=screenBrightness;var writer=writeBrightness;
         var writes=new List<int>();var release=new TaskCompletionSource<bool>();
@@ -37,7 +39,11 @@ public sealed partial class MainWindow
             writeBrightness=writer;screenBrightness=before;requestedBrightness=null;brightnessEditing=false;UpdateBrightnessValues();
         }
     }
-    private async Task RunLiveBrightnessChecks(Action<string,bool> check)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunLiveBrightnessChecks(Action<string,bool> check)
     {
         if(displayState?.Active!=true||!screenBrightness.HasValue)throw new IOException("Physical BOE panel is not available; live brightness test was not run.");
         int before=await Task.Run(OpenRevo.Core.ScreenBrightness.Read);
@@ -51,4 +57,6 @@ public sealed partial class MainWindow
         finally{await SetCompactBrightness(before);}
         check("Live brightness test restores the user's original brightness",await Task.Run(OpenRevo.Core.ScreenBrightness.Read)==before);
     }
+#endif
+
 }

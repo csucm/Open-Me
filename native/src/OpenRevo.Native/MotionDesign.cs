@@ -12,7 +12,9 @@ internal static class MotionDesign
     private static readonly UISettings Settings=new();
     private static string speed="normal";
     internal static void Configure(string choice)=>speed=choice;
-    internal static bool Enabled=>speed!="off"&&Settings.AnimationsEnabled;
+    internal static bool SystemEnabled => Settings.AnimationsEnabled;
+    internal static bool Enabled => speed != "off" && SystemEnabled;
+    internal static int ControlDuration(int milliseconds) => (int)Math.Round(milliseconds * .5);
     internal static int Duration(int milliseconds)=>(int)Math.Round(milliseconds*(speed switch
     {
         "fast"=>.325, "slow"=>.75, _=>.5
@@ -25,7 +27,7 @@ internal static class MotionDesign
     internal static void Scale(Visual visual,Vector3 target,int milliseconds)
     {
         var animation=visual.Compositor.CreateVector3KeyFrameAnimation();
-        animation.Duration=TimeSpan.FromMilliseconds(Duration(milliseconds));animation.StopBehavior=AnimationStopBehavior.LeaveCurrentValue;
+        animation.Duration=TimeSpan.FromMilliseconds(ControlDuration(milliseconds));animation.StopBehavior=AnimationStopBehavior.LeaveCurrentValue;
         animation.InsertKeyFrame(1,target,Easing(visual.Compositor));visual.StartAnimation("Scale",animation);
     }
     internal static void Surface(FrameworkElement element,bool leaving,float distance=6,bool fresh=true,int? milliseconds=null)
@@ -33,9 +35,9 @@ internal static class MotionDesign
         if(!element.IsLoaded)return;
         ElementCompositionPreview.SetIsTranslationEnabled(element,true);
         var visual=ElementCompositionPreview.GetElementVisual(element);
-        if(!Enabled){Reset(element);visual.Opacity=leaving?0:1;return;}
+        if(!SystemEnabled){Reset(element);visual.Opacity=leaving?0:1;return;}
         if(!leaving&&fresh){visual.Opacity=0;visual.Properties.InsertVector3("Translation",new(0,distance,0));}
-        var easing=Easing(visual.Compositor,leaving);var duration=TimeSpan.FromMilliseconds(Duration(milliseconds??(leaving?Exit:Enter)));
+        var easing=Easing(visual.Compositor,leaving);var duration=TimeSpan.FromMilliseconds(ControlDuration(milliseconds??(leaving?Exit:Enter)));
         var fade=visual.Compositor.CreateScalarKeyFrameAnimation();fade.Duration=duration;fade.StopBehavior=AnimationStopBehavior.LeaveCurrentValue;
         fade.InsertKeyFrame(1,leaving?0:1,easing);visual.StartAnimation("Opacity",fade);
         var move=visual.Compositor.CreateVector3KeyFrameAnimation();move.Duration=duration;move.StopBehavior=AnimationStopBehavior.LeaveCurrentValue;

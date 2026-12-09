@@ -1,0 +1,676 @@
+{
+  "format_version": 1,
+  "component": "contract",
+  "input_id": "v15-visual-boundary1-a85f2d6d52d2264e7fc666faad9df668585f6046ce62219d23eacf9e699fcf3a",
+  "usage": "compilation-input",
+  "identity": {
+    "assembly_name": "OpenRevo.ResidentContracts",
+    "namespace": "OpenRevo.ResidentProtocol",
+    "profile": "V15VisualBoundary1",
+    "device_protocol": 15,
+    "frontend_contract": 2,
+    "schema_sha256": "00b2b67206c8a68e29617abc2aa836e62ecf9f8b5d46beb8055bf90899123d93",
+    "generator_sha256": "b0db3070e9d238bb484a9c937050b6eb4ffbab3d7f707209fa5a63dcecf37d2f",
+    "artifact_sha256": "a85f2d6d52d2264e7fc666faad9df668585f6046ce62219d23eacf9e699fcf3a",
+    "target_framework": "net10.0"
+  },
+  "visual_contract": 1,
+  "files": [
+    {
+      "path": "CONSUMPTION.md",
+      "bytes": 2660,
+      "sha256": "de17b1215445ecadba0e9e6584977f76ad2b02827d13cd4e95e39bca9b57eaaa",
+      "role": "usage-specification"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 33083,
+      "sha256": "65e89552427bf418c4ca1e87feb295784566a92535c01eae23c49b33cbb1f5e4",
+      "role": "license"
+    },
+    {
+      "path": "OpenRevo.ResidentContracts.deps.json",
+      "bytes": 472,
+      "sha256": "05098c4ac8c87656f2ad43db52ef022f57599b21500b2e1b89035843706face2",
+      "role": "assembly-dependency-description"
+    },
+    {
+      "path": "OpenRevo.ResidentContracts.dll",
+      "bytes": 1177088,
+      "sha256": "a85f2d6d52d2264e7fc666faad9df668585f6046ce62219d23eacf9e699fcf3a",
+      "role": "contracts-assembly"
+    },
+    {
+      "path": "VisualContractsInput.props",
+      "bytes": 358,
+      "sha256": "87559f33cb2499f236a2c97b8f1e6bf4f7a822aa8f021e9d4fb8d5f278003896",
+      "role": "explicit-compilation-reference"
+    },
+    {
+      "path": "proof/AG_C1_FOUNDATION_VERIFY.json",
+      "bytes": 12845,
+      "sha256": "8c42426b2f142342b0d8ada246f0127abd880d450697577ddb362af072d42380",
+      "role": "verification-attestation"
+    },
+    {
+      "path": "proof/CODEX_VERIFICATION_READBACK.json",
+      "bytes": 28578,
+      "sha256": "3dffae1e91232ac45630a8b58003e2452e4a589146e97cb24801436f9d3b2fe7",
+      "role": "owner-readback"
+    },
+    {
+      "path": "proof/SOURCE_HANDOFF.json",
+      "bytes": 13843,
+      "sha256": "f01b731c52476f0f69c81c59af1b450ac757a5bc03629062b24720285443c0b5",
+      "role": "source-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-01-GEN-TRANSPORT.meta.json",
+      "bytes": 541,
+      "sha256": "7b3e9f497353084cd16cee49268f90e9ba72d67139a74e8108beca2827af7177",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-01-GEN-TRANSPORT.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-01-GEN-TRANSPORT.stdout.log",
+      "bytes": 102,
+      "sha256": "28fe79fef68882a51d4ead84bb80233d0d93df809629777aa875a05ee73a532c",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-02-CS-CONTRACT-RESTORE.meta.json",
+      "bytes": 784,
+      "sha256": "d38c257cdc26f7c9126ff3cd194e3c16ab59987634388b21edbad0c7b923eef0",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-02-CS-CONTRACT-RESTORE.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-02-CS-CONTRACT-RESTORE.stdout.log",
+      "bytes": 172,
+      "sha256": "403c8f8cd2653ac162349ba58bd2d01ce64bcb0dd2b9877b86924b1546d79b22",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-03-CS-CONTRACT-BUILD.binlog",
+      "bytes": 368807,
+      "sha256": "8883f90cd2a104125c5157a9c76dbb9e9dd9802f587aefcddb653a354193d79b",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-03-CS-CONTRACT-BUILD.meta.json",
+      "bytes": 981,
+      "sha256": "116a205c083485f780a67b78a1ade5969db9a6551ba9f26af115efe3ef90da62",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-03-CS-CONTRACT-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-03-CS-CONTRACT-BUILD.stdout.log",
+      "bytes": 414,
+      "sha256": "84f60e3ba9be8bb6fa36812fb9e7e3b3f1a50899df426a8b7849781383a51f64",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04-CS-HARNESS-BUILD.binlog",
+      "bytes": 406314,
+      "sha256": "3595906e13cfc605c2122c32931d13e0caf170e15c3efde553bbd36e5f328efd",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04-CS-HARNESS-BUILD.meta.json",
+      "bytes": 575,
+      "sha256": "485f125f93d8f3c80fd0ce695020181a1c1e1229e2fbb5e272d5f901da7fce4f",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04-CS-HARNESS-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04-CS-HARNESS-BUILD.stdout.log",
+      "bytes": 1079,
+      "sha256": "bc8d78085806cfee040b5a94091e506dce0139a66f207c844859bbc0a406a569",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04B-CS-HARNESS-BUILD.binlog",
+      "bytes": 406004,
+      "sha256": "e6eac4d23b68acd06922752e12d41ef4d27b3d6b5bba6892f2f8388f4cd934b0",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04B-CS-HARNESS-BUILD.meta.json",
+      "bytes": 576,
+      "sha256": "541ca2370d7162b61cb2d41da3ed3dfffb06e2348f07a94bed4c8d6f7046eea5",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04B-CS-HARNESS-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04B-CS-HARNESS-BUILD.stdout.log",
+      "bytes": 2330,
+      "sha256": "7287c1822c0e3f6a1bba4be9e9b6ead332dec52d28e38a309ae7589616c19387",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04C-CS-HARNESS-BUILD.binlog",
+      "bytes": 412053,
+      "sha256": "a0a33feb35a0a06c76c73f02dd5f64026ab56a3511212536cd6f96f0ad5808e6",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04C-CS-HARNESS-BUILD.meta.json",
+      "bytes": 576,
+      "sha256": "138fc9bdea33526f9a6ee9414b040c5ec775113b86f4c73684bd961ef335b59b",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04C-CS-HARNESS-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-04C-CS-HARNESS-BUILD.stdout.log",
+      "bytes": 471,
+      "sha256": "774e7bbcc66404ba2860495b7257ad473691c5e4f1039d2dd5aadc0942c9b3cf",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-05C-CS-HARNESS-RUN.meta.json",
+      "bytes": 519,
+      "sha256": "0d228a72acb082ba9a04f3c784f540767493b43d056f182afc0c01a7c0451912",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-05C-CS-HARNESS-RUN.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-05C-CS-HARNESS-RUN.stdout.log",
+      "bytes": 87,
+      "sha256": "f1d0d8b789dcd6b519a579cf568a91e30a4148df110ade808d9c876b15072a4f",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06-RS-MODELS-COMPILE.meta.json",
+      "bytes": 831,
+      "sha256": "6c3afacbe862827f8234d73a7aa7d093e28344d2a46d96863865bbf5383553df",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06-RS-MODELS-COMPILE.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06-RS-MODELS-COMPILE.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06B-RS-MODELS-COMPILE.meta.json",
+      "bytes": 834,
+      "sha256": "5d430aff8e26ecec482a1768be63bf59359e9b38ff860001e63ecb3bcf67f5e9",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06B-RS-MODELS-COMPILE.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-06B-RS-MODELS-COMPILE.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07-RS-MODELS-RUN.meta.json",
+      "bytes": 347,
+      "sha256": "4397685061db1af80d329a55b6a939a1395fd87523e181ecb51688821a92238d",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07-RS-MODELS-RUN.stderr.log",
+      "bytes": 78,
+      "sha256": "8d94af58c251afd37fe7a89b111f5d782cc5a15ae69ab8ce244ca6c2940af89b",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07-RS-MODELS-RUN.stdout.log",
+      "bytes": 85,
+      "sha256": "c93b0031abe92dce6ce7dd9c84ac352ce54a1365e3e1ba78fb52505a27652183",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07B-RS-MODELS-RUN.meta.json",
+      "bytes": 349,
+      "sha256": "e5a8740043efb2bf34e959b3b96526495a475f0b039f86016ec7b0de4d2931ca",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07B-RS-MODELS-RUN.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/A2-CMD-07B-RS-MODELS-RUN.stdout.log",
+      "bytes": 85,
+      "sha256": "95460e1fe232b425e498cb7043888105273ca266cf3fdc102ac10158e2858a7d",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/AG_C1_FOUNDATION_VERIFY.v1.json",
+      "bytes": 14294,
+      "sha256": "331e35b98499ba554e5e531677b1fc8e6ead3c85e94e91476c4dd5cc646157e2",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/AG_C1_VERIFICATION_PLAN.attempt2.v1.json",
+      "bytes": 6442,
+      "sha256": "2bf4bf2b728c69389bb03ba47b45c0f25b64f341a47095acaa28bbea77c53639",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/AG_C1_VERIFICATION_PLAN.v1.json",
+      "bytes": 8523,
+      "sha256": "7f12e913bacd0b3b4b99ca54de9ec183e6b42f39310596c1d175367bdab74bd3",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-01-GEN-TRANSPORT.meta.json",
+      "bytes": 499,
+      "sha256": "b89b2ee8313522cf2c30cb40eecfafe2425e02764799e46f749228510ff4ba54",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-01-GEN-TRANSPORT.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-01-GEN-TRANSPORT.stdout.log",
+      "bytes": 102,
+      "sha256": "28fe79fef68882a51d4ead84bb80233d0d93df809629777aa875a05ee73a532c",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-02-GEN-MATH.meta.json",
+      "bytes": 408,
+      "sha256": "2e9eb25b0248c45ba362fe89e25fd86a334fd87042e9c147906c8b22f4aedb39",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-02-GEN-MATH.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-02-GEN-MATH.stdout.log",
+      "bytes": 92,
+      "sha256": "2744376d105ba2ecafb9b2edff126c2affb0a109f1b0acdc6e3c31d0a70ad6f4",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03-CS-CONTRACT-RESTORE.meta.json",
+      "bytes": 529,
+      "sha256": "39002d0751fd3f12d5a0b413ca537e7bf8af50273156022846ef62f83edbdd73",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03-CS-CONTRACT-RESTORE.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03-CS-CONTRACT-RESTORE.stdout.log",
+      "bytes": 574,
+      "sha256": "fc5f1e814d35782d037f928ed797fa73a48a33ea42305f99a64f1599207527a4",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03B-CS-CONTRACT-RESTORE.meta.json",
+      "bytes": 655,
+      "sha256": "cd68000aead5fc8f576d55cdbb30e308345a5b621a8a56e5687a02808275fb6a",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03B-CS-CONTRACT-RESTORE.stderr.log",
+      "bytes": 96,
+      "sha256": "4217a523c4ce36df54299c1d04a2fb58dff8996569595b9f2e059fde0fee4f9b",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03B-CS-CONTRACT-RESTORE.stdout.log",
+      "bytes": 741,
+      "sha256": "5aa6a5148172493bbc2f384785d09a21405451081fa3cbd0b7583b8b7f690fe1",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03C-CS-CONTRACT-RESTORE.meta.json",
+      "bytes": 764,
+      "sha256": "d0c9e42a1b92c156dbebb7ea45ee82fc98c68e9c866831fb61df6e5ef826e9ae",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03C-CS-CONTRACT-RESTORE.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-03C-CS-CONTRACT-RESTORE.stdout.log",
+      "bytes": 172,
+      "sha256": "b2626200a70e080646f662caff48e41176790d4d927e2722b93a2fb78aab5af6",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-04-CS-CONTRACT-BUILD.binlog",
+      "bytes": 365083,
+      "sha256": "dd82171439f2389329b07ebbef8bfbe22cc0229900cbb3678ce83f099a441090",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-04-CS-CONTRACT-BUILD.meta.json",
+      "bytes": 949,
+      "sha256": "edf2fafc54ede2dcc68096515dfc956e0300410be9239e6aee1c85fac16ad749",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-04-CS-CONTRACT-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-04-CS-CONTRACT-BUILD.stdout.log",
+      "bytes": 1901,
+      "sha256": "868cb81e4b4e0dd2247675cbda544a69ac6ac9732daade6855ccc0bbe4c02658",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-05M-CS-MATH-BUILD.meta.json",
+      "bytes": 416,
+      "sha256": "2c9543180f867cb7af3b41b0a9b2ce747d99342d7a3d9fd0c02de5a870fafa11",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-05M-CS-MATH-BUILD.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-05M-CS-MATH-BUILD.stdout.log",
+      "bytes": 372,
+      "sha256": "ba11122260c7a581f577253cfc7615fb6496959fe21310b4270070c118e57481",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-06M-CS-MATH-RUN.meta.json",
+      "bytes": 445,
+      "sha256": "4be633d3be1eff2b7d75bb523a6209fe7737cb481988617ea9350de82ec43183",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-06M-CS-MATH-RUN.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-06M-CS-MATH-RUN.stdout.log",
+      "bytes": 199,
+      "sha256": "bf524531fd8e451a31d1a8587ce9562cd84d7ceba2ac8fe2e81454e7cf8156b2",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-07-RS-MATH-COMPILE.meta.json",
+      "bytes": 469,
+      "sha256": "39626888cc7a3a6e15ad8b82df0238b8ccbc47ccc51ae900abd58b73b2e1bb25",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-07-RS-MATH-COMPILE.stderr.log",
+      "bytes": 3059,
+      "sha256": "fa7a42138469019cda21a50de3e3a83c272b61d8cc9c720904ca350f4e6d764e",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-07-RS-MATH-COMPILE.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-08-RS-MATH-RUN.meta.json",
+      "bytes": 328,
+      "sha256": "103f2562890f090e799e8f209713e9669707771943cc48b0d096b89b53f41994",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-08-RS-MATH-RUN.stderr.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-08-RS-MATH-RUN.stdout.log",
+      "bytes": 187,
+      "sha256": "1c870b9fa1648e654a90fec81a1427c1acfbaaaf34e25558d9f64acc79ef0c97",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-09-RS-MODELS-COMPILE.meta.json",
+      "bytes": 837,
+      "sha256": "b1b661d7dca6aa24a0df9b15e4265c1f5eb98db385d842e72236a8fb3dfb56e4",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-09-RS-MODELS-COMPILE.stderr.log",
+      "bytes": 28789,
+      "sha256": "a2786e259170dc6a463f70f399dfa73681a49a1f36e52b4ce676e614dac16b34",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/CMD-09-RS-MODELS-COMPILE.stdout.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/cs-contract.packages.lock.json",
+      "bytes": 66,
+      "sha256": "a4364d81a6de2707d66fbced18fbbc926c882ab96e1d1aebbb17e871285b9d75",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/cs-contract.project.assets.json",
+      "bytes": 21187,
+      "sha256": "388affc70c778af455af1423bb2526d715f35035a2ce0ac2a34f393ce48d2747",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/final-cs-harness.Program.cs",
+      "bytes": 27934,
+      "sha256": "dfda2ac90a8d5b50005955f661c45e5a765d36c9f2fdc38d97b38e28c79b0cb7",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/final-rs-harness.main.rs",
+      "bytes": 17948,
+      "sha256": "9a27734b087677f0a722505be6b0de38af51d888864d9be216fae99cee4c8698",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/reference-ui/PanelTransition.cs",
+      "bytes": 7427,
+      "sha256": "2a3fb493abd832cfba54125434491fd6f5ef920bc35a2fdabfada192b18dafc3",
+      "role": "readonly-math-source-reference"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/generate.py",
+      "bytes": 61542,
+      "sha256": "5e3de070d9a4d41943a34ebb2c366d93451d65212d956f199381e7ec56ca28f5",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/generate_visual_math.py",
+      "bytes": 8336,
+      "sha256": "7fc36d43f76482f6b02487448063e2b7a94e76ee275b30246d2dbecc534aa62c",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_boundary.py",
+      "bytes": 10106,
+      "sha256": "1eef1036d405a1b3d85a2f3754116319cc89bb55f1872ca64ba674c5c73dcf4d",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_codec.cs.in",
+      "bytes": 9128,
+      "sha256": "d9ddd3baabdc41ae0a354e35cdc9b3593b540de22b95fe6218947fd09adf35c7",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_codec.rs.in",
+      "bytes": 7538,
+      "sha256": "d749adc076326540561d073b776709609c2ef968a0a1faa25d7016b078ba951b",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/csharp/PanelDesktop.Display.cs",
+      "bytes": 1254,
+      "sha256": "3dd4d3ed063fd12de3acce48cc1d65c08e29d67dddf1e88511ccd4df8546fd20",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/csharp/PanelPlugin.Display.cs",
+      "bytes": 377,
+      "sha256": "1c474e8929a8832bee2abf7811a0fe7752c1a7d88f71be1c077681bf87c37f03",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/PanelDtos.g.cs",
+      "bytes": 49821,
+      "sha256": "26ec6e89f0a585d9c378f4a47c11bf6909bd9c04dd6037bc204e4462b399b574",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/TransportIdentity.g.cs",
+      "bytes": 797,
+      "sha256": "0de5239552de102473c5e93ad5dade95761b3ebd842d17794b85dc6691222470",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/VisualBoundary.g.cs",
+      "bytes": 25418,
+      "sha256": "682955f0c2275b610402ce4eb94ae95d8d58947d50befcff6323ae65a38e4db0",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/VisualTimelineMath.g.cs",
+      "bytes": 1355,
+      "sha256": "7d2790ca8bf92f5924de6041792618822520c7ecabd858f491b0ed329ff6d6aa",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/generation-manifest.json",
+      "bytes": 1134,
+      "sha256": "e8858169c7f1e7ea8736a4fcadf110b70644a2b8333a5899098b2732e5a4ef67",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/rust/panel_models.rs",
+      "bytes": 81800,
+      "sha256": "b293f7cb68e72ae7b3deed353fcd183e29188bbaeaa2ab3536e2560afe0190b8",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/rust/visual_models.rs",
+      "bytes": 27384,
+      "sha256": "212ad4da0893d0969a812cbc1009a57e5a51890dbaa52b270ceb72e2d3e27274",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/v15_visual_boundary1.schema.json",
+      "bytes": 222996,
+      "sha256": "00b2b67206c8a68e29617abc2aa836e62ecf9f8b5d46beb8055bf90899123d93",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/visual/visual-timeline-golden.v1.json",
+      "bytes": 6004,
+      "sha256": "45d67260b51c125bdf6a13d48ba21881d0463aee734958cda2a79e8f56c266d6",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/visual/visual-timeline.rules.json",
+      "bytes": 4442,
+      "sha256": "c34a5ce402c31150b295306090bf2f2078d682347d3606c88a6c9a31bcc12f0b",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.CoreBridge/src/resident/visual_transition_math.g.rs",
+      "bytes": 1292,
+      "sha256": "5a8fd50aa0ce4c78bdcf8b08e21fc1a8e1c6336fd02a55efc1ca344b323cdc30",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/OpenRevo.ResidentContracts.VisualBoundary1.csproj",
+      "bytes": 1234,
+      "sha256": "9876eb2b563a37f050af32bdf433ad612656efd0d1c351ec71a338eb0db24022",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/PanelProtocol.cs",
+      "bytes": 261,
+      "sha256": "4e9a255b4b666599ddfd68ed1684280e9fd14071a5d1e369191b227d40e8c2dc",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/PanelTransportCodec.cs",
+      "bytes": 4696,
+      "sha256": "99fd4736ed02f57926479a568469cece57327c3d815392ce7f51f702b1def6c6",
+      "role": "source-attestation"
+    }
+  ],
+  "runtime_linked": false,
+  "verification": {
+    "executor": "boundCoreAG",
+    "reportSha256": "8c42426b2f142342b0d8ada246f0127abd880d450697577ddb362af072d42380",
+    "ownerReadbackSha256": "3dffae1e91232ac45630a8b58003e2452e4a589146e97cb24801436f9d3b2fe7"
+  },
+  "generatorDigestDefinition": "SHA256(sorted compactJSON of the5 profilecompiler fileSHA256 entries), canonical source file set recorded in sourcehandoff/proof.",
+  "scope": "C1 accepted isolated compilation input only, not S4/P3/runtime acceptance"
+}

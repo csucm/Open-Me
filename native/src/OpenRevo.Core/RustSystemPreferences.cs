@@ -17,15 +17,15 @@ internal static class RustSystemPreferences
 
     internal static void Save(string directory, SystemPreferences preferences)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(preferences);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(preferences,PreferenceJsonContext.Default.SystemPreferences);
         int result = SaveNative(directory, (nuint)directory.Length, bytes, (nuint)bytes.Length);
         if (result == unchecked((int)0x80070057)) throw new ArgumentException("系统设置无效。");
         if (result < 0) throw new IOException($"无法保存系统设置 (0x{result:X8})。");
     }
 
-    internal static SystemPreferences Edit<T>(string directory, T edit)
+    internal static SystemPreferences Edit(string directory, System.Text.Json.Nodes.JsonObject edit)
     {
-        byte[] input = JsonSerializer.SerializeToUtf8Bytes(edit);
+        byte[] input = JsonSerializer.SerializeToUtf8Bytes(edit,PreferenceJsonContext.Default.JsonObject);
         var snapshot = new byte[MaxBytes];
         int size = EditNative(directory, (nuint)directory.Length, input, (nuint)input.Length,
             snapshot, (nuint)snapshot.Length);
@@ -37,7 +37,7 @@ internal static class RustSystemPreferences
     {
         if (size <= 0 || size > bytes.Length)
             throw new IOException($"无法{action}系统设置 (0x{size:X8})。");
-        return JsonSerializer.Deserialize<SystemPreferences>(bytes.AsSpan(0, size))
+        return JsonSerializer.Deserialize(bytes.AsSpan(0, size),PreferenceJsonContext.Default.SystemPreferences)
             ?? throw new IOException("原生系统设置快照无效。");
     }
 

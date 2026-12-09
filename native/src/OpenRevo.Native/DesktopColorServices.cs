@@ -1,30 +1,53 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Text.Json;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private sealed record ServiceChoice(string Id,string Name){public override string ToString()=>Name;}
+#if RESIDENT_PANEL_HOST
+    private ToggleSwitch? colorServiceToggle;
+#else
     private ComboBox? iccProfileChoice;
     private ToggleSwitch? colorServiceToggle,iccServiceToggle;
     private TextBlock? colorServiceStatus,iccServiceStatus;
     private Button? iccImport,colorEditorButton;
+#endif
     private readonly Dictionary<ColorParameter,NumberBox> colorNumbers=[];
     private readonly Dictionary<ColorParameter,Slider> colorSliders=[];
     private readonly Dictionary<string,Button> colorPresetButtons=[];
     private ColorPreset? colorDraft;
+#if RESIDENT_PANEL_HOST
+    private bool colorTuningOpen,colorPending;
+#else
     private bool syncingColorServices,colorTuningOpen,colorPending;
+#endif
     private CancellationTokenSource? colorDebounce;
-    private string lastIccProfile="std_srgb";
+    private Task colorEditWork=Task.CompletedTask;
+    
+#if !RESIDENT_PANEL_HOST
+private string lastIccProfile="std_srgb";
+#endif
+
     private void ResetColorServiceBindings()
     {
+#if RESIDENT_PANEL_HOST
+        colorServiceToggle=null;colorNumbers.Clear();colorSliders.Clear();colorPresetButtons.Clear();
+#else
         approvedColorPresetChoice=null;iccProfileChoice=null;colorServiceToggle=null;iccServiceToggle=null;colorServiceStatus=null;iccServiceStatus=null;iccImport=null;colorEditorButton=null;colorNumbers.Clear();colorSliders.Clear();colorPresetButtons.Clear();
+#endif
     }
-    private void RenderDesktopColorServices()
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopColorServices()
     {
-        colorServiceToggle=ServiceToggle("屏幕色彩增强",false,async(_,_)=>{if(!syncingColorServices)await SubmitColor();});
+        colorServiceToggle=ServiceToggle("屏幕色彩增强",false,async(_,_)=>{if(!syncingColorServices)await SubmitColor(enabledOverride:colorServiceToggle?.IsOn);});
         colorEditorButton=Ui.Button("调色控制",(_,_)=>{colorTuningOpen=true;customTuningOpen=false;Render();});
         var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=12};actions.Children.Add(colorEditorButton);actions.Children.Add(colorServiceToggle);
         colorServiceStatus=Ui.Text("读取中",11,muted:true);
@@ -38,8 +61,14 @@ public sealed partial class MainWindow
         var iccBody=Ui.Stack(DesktopAlignedRow(ReplicaLeading("display",Ui.Text("ICC 色彩校准",14,true),"配置文件 · 物理内屏"),iccActions),iccServiceStatus);iccBody.Spacing=5;
         var iccCard=Ui.Card(iccBody);iccCard.Padding=new Thickness(16);page.Children.Add(iccCard);SyncColorServices();
     }
+#endif
+
+#if !RESIDENT_PANEL_HOST
     private ComboBox? approvedColorPresetChoice;
-    private void RenderColorTuningPage()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderColorTuningPage()
     {
         if(colorDraft==null&&serviceColor!=null)colorDraft=serviceColor!.ActivePreset.Copy();
         var presets=serviceColor?.Presets??[];
@@ -47,7 +76,7 @@ public sealed partial class MainWindow
         approvedColorPresetChoice.SelectionChanged+=async(_,_)=>{if(syncingColorServices||approvedColorPresetChoice.SelectedItem is not ServiceChoice choice)return;var selected=presets.First(p=>p.Id==choice.Id);colorDraft=selected.Copy();SyncColorDraft();await SubmitColor(enabledOverride:true);};
         var tools=new SuiteWrapPanel();tools.Children.Add(Ui.Button("导入",async(_,_)=>await ImportColorDraft()));tools.Children.Add(Ui.Button("导出",async(_,_)=>{try{if(colorDraft!=null)await SaveJsonFile("色彩方案.json",colorDraft.Export());}catch(Exception error){await ShowMessage("导出未完成",error.Message);}}));
         tools.Children.Add(Ui.Button("重置",async(_,_)=>{if(colorDraft==null||serviceColor==null)return;string? id=colorDraft.Id;var factory=serviceColor.FactoryPresets.FirstOrDefault(p=>p.Id==id);if(factory==null)return;colorDraft=factory.Copy();SyncColorDraft();await SubmitColor();}));
-        colorServiceToggle=ServiceToggle("全局滤镜",serviceColor?.RuntimeEnabled==true,async(_,_)=>{if(!syncingColorServices)await SubmitColor();});
+        colorServiceToggle=ServiceToggle("全局滤镜",serviceColor?.RuntimeEnabled==true,async(_,_)=>{if(!syncingColorServices)await SubmitColor(enabledOverride:colorServiceToggle?.IsOn);});
         page.Children.Add(DetailSection("色彩预设",SuiteVisuals.Stack(0,SuiteSettingRow("预设方案","选择后实时更新。",approvedColorPresetChoice),SuiteVisuals.Rule(tools),SuiteSettingRow("全局滤镜","影响所有显示器。",colorServiceToggle))));
         FrameworkElement Adjust(ColorParameter key,string title,double step,string unit="")
         {
@@ -56,7 +85,7 @@ public sealed partial class MainWindow
             var number=new NumberBox{Minimum=min,Maximum=max,SmallChange=step,LargeChange=step*10,Width=84,Value=known??double.NaN,FontSize=14,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Hidden};colorNumbers[key]=number;
             var slider=new Slider{Minimum=min,Maximum=max,StepFrequency=step,Value=known??min,MinHeight=32};colorSliders[key]=slider;bool linking=false;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(number,title+"数值");Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(slider,title);
-            number.ValueChanged+=async(_,args)=>{if(syncingColorServices||double.IsNaN(args.NewValue))return;linking=true;slider.Value=args.NewValue;linking=false;if(colorDraft==null)return;colorDraft.Set(key,args.NewValue);await SubmitColor(true);};
+            number.ValueChanged+=async(_,args)=>{if(syncingColorServices||double.IsNaN(args.NewValue))return;linking=true;slider.Value=args.NewValue;linking=false;if(colorDraft==null)return;colorDraft.Set(key,args.NewValue);await SubmitColor(true,parameter:key);};
             slider.ValueChanged+=(_,_)=>{if(!linking&&!syncingColorServices)number.Value=slider.Value;};
             var header=Ui.Row(Ui.Text(title),SettingsControls(number,Ui.Text(unit,12,muted:true)));
             return SuiteVisuals.Rule(SuiteVisuals.Stack(8,header,slider,Ui.Row(Ui.Text(min.ToString("0.##")+" "+unit,12,muted:true),Ui.Text(max.ToString("0.##")+" "+unit,12,muted:true))),14);
@@ -66,7 +95,11 @@ public sealed partial class MainWindow
         var expand=Ui.Button("展开微调",(_,_)=>gains.Visibility=gains.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible);SuiteVisuals.Flat(expand,34);page.Children.Add(DetailSection("RGB 独立增益",SuiteVisuals.Stack(0,expand,gains)));
         colorServiceStatus=Ui.Text("状态待读取",12,muted:true);page.Children.Add(DetailSection("生效状态",SuiteSettingRow("滤镜回读","矩阵和 Gamma 分别确认。",colorServiceStatus)));SyncColorServices();SyncColorDraft();
     }
-    private async Task ImportColorDraft()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ImportColorDraft()
     {
         try
         {
@@ -77,13 +110,26 @@ public sealed partial class MainWindow
         }
         catch(Exception error){await ShowMessage("导入未完成",error.Message);}
     }
-    private void SyncColorDraft()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncColorDraft()
     {
         if(colorDraft==null)return;syncingColorServices=true;
         try{if(approvedColorPresetChoice!=null)approvedColorPresetChoice.SelectedItem=approvedColorPresetChoice.Items.OfType<ServiceChoice>().FirstOrDefault(p=>p.Id==colorDraft.Id);foreach(var(key,box)in colorNumbers)if(colorDraft.Get(key) is double value){box.Value=value;if(colorSliders.TryGetValue(key,out var slider))slider.Value=value;}foreach(var(id,button)in colorPresetButtons)SetChoiceVisual(button,colorDraft.Id==id);}
         finally{syncingColorServices=false;}
     }
-    private void SyncColorServices()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private void SyncColorServices()
+    {
+        RefreshPaintedState();
+    }
+#else
+private void SyncColorServices()
     {
         RefreshPaintedState();
         syncingColorServices=true;
@@ -115,9 +161,19 @@ public sealed partial class MainWindow
         }
         finally{syncingColorServices=false;}
     }
-    private async Task SubmitColor(bool debounce=false,bool? enabledOverride=null)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private Task SubmitColor(bool debounce=false,bool? enabledOverride=null,ColorParameter? parameter=null)
+    =>QueueResidentColor(debounce,enabledOverride,parameter);
+#else
+private Task SubmitColor(bool debounce=false,bool? enabledOverride=null,ColorParameter? parameter=null)
+    =>residentClient!=null?QueueResidentColor(debounce,enabledOverride,parameter):colorEditWork=SubmitColorCore(debounce,enabledOverride);
+
+private async Task SubmitColorCore(bool debounce,bool? enabledOverride)
     {
-        if(colorDraft==null||(residentClient==null?upstream==null:closed||residentDetaching))return;
+        if(colorDraft==null||(residentClient==null?upstream==null:closed||residentDetaching&&!residentFlushingColor))return;
         bool enabled=enabledOverride??colorServiceToggle?.IsOn??residentColorEdit?.Enabled??PaintColorEnabled==true;
         var preset=colorDraft.Copy();
         var intent=residentClient==null?null:ResidentColorIntent(preset,enabled);
@@ -131,14 +187,27 @@ public sealed partial class MainWindow
             if(closed)return;
             if(intent!=null)
             {
-                if(!residentDetaching)await SendResidentColorAsync(intent);
+                if(!residentDetaching||residentFlushingColor)await SendResidentColorAsync(intent);
             }
             else await DesktopServiceAction("display-color",()=>hardwareRuntime.Desktop.ApplyColor(enabled,preset));
         }
         catch(OperationCanceledException){}
         finally{if(ReferenceEquals(requestToken,colorDebounce)){colorPending=false;if(!closed)SyncColorServices();}}
     }
-    private async Task ApplyIcc(string profile)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task ApplyIcc(string profile)
+    {
+        {
+            if (ResidentIccAvailable && residentColor?.Icc is { } icc)
+                await RunResidentActionAsync(PanelOperation.Desktop, desktop: new PanelApplyIcc(icc.Device, profile));
+            return;
+        }
+    }
+#else
+private async Task ApplyIcc(string profile)
     {
         if(residentClient!=null)
         {
@@ -150,7 +219,43 @@ public sealed partial class MainWindow
         string? expectedDevice=displayState?.DeviceName;
         await DesktopServiceAction("icc-profile",()=>hardwareRuntime.Desktop.ApplyIcc(profile,expectedDevice));
     }
-    private async Task ImportIcc()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task ImportIcc()
+    {
+        if (PanelActionBusy(PanelOperation.Desktop, typeof(PanelApplyIcc)) || residentSnapshot?.Ready != true)
+            return;
+        try
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            picker.FileTypeFilter.Add(".icc");
+            picker.FileTypeFilter.Add(".icm");
+            var file = await picker.PickSingleFileAsync();
+            if (file == null)
+                return;
+            await using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+            if (stream.Length is < 1 or > PanelProtocol.MaximumIccBytes)
+                throw new IOException("ICC 文件不能为空且不能超过 4 MiB。");
+            byte[] bytes = new byte[(int)stream.Length];
+            await stream.ReadExactlyAsync(bytes);
+            string name = Path.GetFileName(file.Path);
+            {
+                var result = await SendResidentAsync(PanelOperation.Desktop, desktop: new PanelImportIcc(name, bytes.Length), icc: bytes);
+                RequireResidentResult(result, PanelOutcome.ConfigurationSaved);
+                if (!closed)
+                    await ShowMessage("ICC 已导入", result.Message ?? "请选择配置文件以应用。");
+            }
+        }
+        catch (Exception error)
+        {
+            if (!closed)
+                await ShowMessage("导入未完成", error.Message);
+        }
+    }
+#else
+private async Task ImportIcc()
     {
         if(residentClient==null?upstream==null||colorServicesBusy:PanelActionBusy(PanelOperation.Desktop,typeof(PanelApplyIcc))||residentSnapshot?.Ready!=true)return;
         try
@@ -172,4 +277,6 @@ public sealed partial class MainWindow
         }
         catch(Exception error){if(!closed)await ShowMessage("导入未完成",error.Message);}
     }
+#endif
+
 }

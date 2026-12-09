@@ -5,7 +5,9 @@ using Windows.Foundation;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunReplicaLayoutReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunReplicaLayoutReview()
     {
         var samples=new List<object>();bool passed=true;
         try
@@ -50,4 +52,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"replica-layout-review.json"),JsonSerializer.Serialize(new{allPassed=passed,fullUiSuiteRun=false,hardwareSettersInvoked=false,samples},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

@@ -4,10 +4,44 @@
     <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier><SelfContained>false</SelfContained><Version>$(PublicReleaseVersion)</Version>
+    <ContractsInputDirectory Condition="'$(VisualBoundaryCandidate)'!='true'">$(MSBuildThisFileDirectory)../../contracts/transport/artifacts/v15-contract2-6263f1a11374bf66dea363c687fe420cb412ce85cdfa8464e78f88acceb434b9/</ContractsInputDirectory>
+    <ContractsInputDirectory Condition="'$(VisualBoundaryCandidate)'=='true'">$(MSBuildThisFileDirectory)../../release-inputs/contracts/</ContractsInputDirectory>
+    <_ContractsManifestExpected Condition="'$(VisualBoundaryCandidate)'!='true'">bb473c2cb10c9cebd1fcef7803fb267e1eab911a873f31701e9b4cb4275fd667</_ContractsManifestExpected>
+    <_ContractsAssemblyExpected Condition="'$(VisualBoundaryCandidate)'!='true'">6263f1a11374bf66dea363c687fe420cb412ce85cdfa8464e78f88acceb434b9</_ContractsAssemblyExpected>
+    <_ContractsManifestExpected Condition="'$(VisualBoundaryCandidate)'=='true'">3bdf51dc9b7a7409dcaccbee19e65aac4046a73c0e64a5cf667e015035ee91da</_ContractsManifestExpected>
+    <_ContractsAssemblyExpected Condition="'$(VisualBoundaryCandidate)'=='true'">09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43</_ContractsAssemblyExpected>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../OpenRevo.Core/OpenRevo.Core.csproj" />
-    <ProjectReference Include="../OpenRevo.ResidentProtocol/OpenRevo.ResidentProtocol.csproj" />
+    <ProjectReference Include="../OpenRevo.Core/OpenRevo.Core.csproj" GlobalPropertiesToRemove="AssemblyVersion;FileVersion;InformationalVersion;Version;PublicReleaseVersion;InternalBuildVersion;IncludeSourceRevisionInInformationalVersion;OutputPath" />
+    <Reference Include="OpenRevo.ResidentContracts" Condition="'$(VisualBoundaryCandidate)'!='true'">
+      <HintPath>$(ContractsInputDirectory)OpenRevo.ResidentContracts.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)../../release-inputs/contracts/VisualContractsInput.props" Condition="'$(VisualBoundaryCandidate)'=='true'" />
+  <Target Name="CheckContractsInput" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ContractsInputDirectory)contract-manifest.json') Or !Exists('$(ContractsInputDirectory)OpenRevo.ResidentContracts.dll')"
+           Text="The pinned Contract2 compilation input is missing." />
+    <GetFileHash Files="$(ContractsInputDirectory)contract-manifest.json" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ContractsManifestActualHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(ContractsInputDirectory)OpenRevo.ResidentContracts.dll" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ContractsAssemblyActualHash" />
+    </GetFileHash>
+    <Error Condition="'$(_ContractsManifestActualHash)' != '$(_ContractsManifestExpected)' Or '$(_ContractsAssemblyActualHash)' != '$(_ContractsAssemblyExpected)'"
+           Text="The Contracts manifest or assembly differs from the pinned compilation input." />
+  </Target>
+  <Target Name="VerifyResolvedResidentContracts" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_ResolvedResidentContracts Remove="@(_ResolvedResidentContracts)" />
+      <_ResolvedResidentContracts Include="@(ReferencePath)" Condition="'%(ReferencePath.Filename)'=='OpenRevo.ResidentContracts'" />
+    </ItemGroup>
+    <Error Condition="'@(_ResolvedResidentContracts->Count())'!='1'" Text="Exactly one pinned ResidentContracts reference is required." />
+    <GetFileHash Files="@(_ResolvedResidentContracts)" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ResolvedResidentContractsHash" />
+    </GetFileHash>
+    <Error Condition="'$(_ResolvedResidentContractsHash)'!='$(_ContractsAssemblyExpected)'" Text="Resolved ResidentContracts differs from the selected pinned profile." />
+    <Message Importance="High" Text="B3 ResidentContracts resolved: @(_ResolvedResidentContracts); SHA256=$(_ResolvedResidentContractsHash); VisualBoundaryCandidate=$(VisualBoundaryCandidate)" />
+  </Target>
 </Project>

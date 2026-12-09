@@ -17,7 +17,13 @@ internal static class Paint
 {
     private static ControlTemplate? presenterTemplate;
     private static readonly Dictionary<(string Path,double Pixels),SvgImageSource> iconSources=[];
-    internal static ControlTemplate PresenterTemplate()=>presenterTemplate??=(ControlTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContentControl'><ContentPresenter Content='{TemplateBinding Content}' HorizontalAlignment='Stretch' VerticalAlignment='Stretch'/></ControlTemplate>");
+    internal static ControlTemplate PresenterTemplate()
+    {
+        if(presenterTemplate!=null)return presenterTemplate;
+        var value=Application.Current.Resources["PaintPresenterTemplate"];
+        return presenterTemplate=ProjectTemplate(value);
+    }
+    internal static ControlTemplate ProjectTemplate(object value)=>XamlProjection.Project<ControlTemplate>(value);
     internal static bool Dark(FrameworkElement e)=>e.ActualTheme==ElementTheme.Dark;
     internal static string Bg(FrameworkElement e)=>NativePluginThemePalette.Resolve(e,"background");
     internal static string Surface(FrameworkElement e)=>NativePluginThemePalette.Resolve(e,"surface");
@@ -88,7 +94,7 @@ internal static class Paint
     internal static Image Utility(string id,double size=18)=>Icon("utility-"+id,size,true,false);
 }
 
-internal class PaintButton:ContentControl
+internal partial class PaintButton:ContentControl
 {
     private readonly Border chrome=new();
     private readonly ContentPresenter presenter=new();
@@ -126,7 +132,7 @@ internal class PaintButton:ContentControl
         void Color(DependencyObject item){if(item is TextBlock t&&Equals(t.Tag,"paint-label"))t.Foreground=Paint.Brush(variant=="primary"?(Paint.Dark(this)?"171B24":"FFFFFF"):selected&&variant!="navigation"?Paint.Accent(this):Paint.Ink(this));for(int i=0;i<VisualTreeHelper.GetChildrenCount(item);i++)Color(VisualTreeHelper.GetChild(item,i));}if(presenter.Content is DependencyObject content)Color(content);
     }
     protected override AutomationPeer OnCreateAutomationPeer()=>new PaintButtonPeer(this);
-    private sealed class PaintButtonPeer(PaintButton owner):FrameworkElementAutomationPeer(owner),IInvokeProvider
+    private sealed partial class PaintButtonPeer(PaintButton owner):FrameworkElementAutomationPeer(owner),IInvokeProvider
     {protected override string GetClassNameCore()=>"OpenRevo.Button";protected override AutomationControlType GetAutomationControlTypeCore()=>AutomationControlType.Button;protected override object GetPatternCore(PatternInterface pattern)=>pattern==PatternInterface.Invoke?this:base.GetPatternCore(pattern);public void Invoke()=>owner.Invoke();}
 }
 
@@ -139,7 +145,7 @@ internal static class PaintSwitch
     {
         var toggle = new ToggleSwitch
         {
-            Template = (ControlTemplate)Application.Current.Resources["PaintSwitchTemplate"],
+            Template = Paint.ProjectTemplate(Application.Current.Resources["PaintSwitchTemplate"]),
             Width = 40, Height = 24, MinHeight = 24, MinWidth = 0, Padding = new(0),
             IsTabStop = true, UseSystemFocusVisuals = false, IsOn = value
         };
@@ -220,10 +226,23 @@ internal static class PaintSwitch
     }
 }
 
-internal sealed class PaintSlider : Slider
+internal sealed partial class PaintSlider : Slider
 {
     private bool applyingReadback;
     private Grid? surface;
+    internal bool IsEditing {get;private set;}
+    internal event Action<double>? EditCommitted;
+    internal event Action? EditStarted;
+    internal event Action? EditEnded;
+    private void BeginEdit(){if(IsEditing||!IsEnabled)return;IsEditing=true;EditStarted?.Invoke();}
+    internal void CommitEdit()
+    {
+        if(!IsEditing)return;
+        double target=base.Value;
+        IsEditing=false;
+        try {EditCommitted?.Invoke(target);}
+        finally {EditEnded?.Invoke();}
+    }
 
     internal new double Value
     {
@@ -231,14 +250,14 @@ internal sealed class PaintSlider : Slider
         set
         {
             applyingReadback = true;
-            try { base.Value = double.IsFinite(value) ? Math.Clamp(value, Minimum, Maximum) : Minimum; }
+            try { if(!IsEditing)base.Value = double.IsFinite(value) ? Math.Clamp(value, Minimum, Maximum) : Minimum; }
             finally { applyingReadback = false; }
         }
     }
 
     internal PaintSlider(string name, double min, double max, double initial, double step = 1, Action<double>? changed = null)
     {
-        Template = (ControlTemplate)Application.Current.Resources["PaintSliderTemplate"];
+        Template = Paint.ProjectTemplate(Application.Current.Resources["PaintSliderTemplate"]);
         Height = MinHeight = 28;
         IsTabStop = true;
         UseSystemFocusVisuals = false;
@@ -250,14 +269,22 @@ internal sealed class PaintSlider : Slider
         AutomationProperties.SetName(this, name);
         if (changed != null)
             ValueChanged += (_, args) => { if (!applyingReadback && IsEnabled) changed(args.NewValue); };
+        AddHandler(UIElement.PointerPressedEvent,new Microsoft.UI.Xaml.Input.PointerEventHandler((_,_)=>BeginEdit()),true);
+        AddHandler(UIElement.PointerReleasedEvent,new Microsoft.UI.Xaml.Input.PointerEventHandler((_,_)=>CommitEdit()),true);
+        AddHandler(UIElement.PointerCaptureLostEvent,new Microsoft.UI.Xaml.Input.PointerEventHandler((_,_)=>CommitEdit()),true);
+        KeyDown+=(_,e)=>{if(e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown)BeginEdit();};
+        KeyUp+=(_,_)=>CommitEdit();
+        LostFocus+=(_,_)=>CommitEdit();
+        Unloaded+=(_,_)=>CommitEdit();
         Loaded += (_, _) => Repaint();
         ActualThemeChanged += (_, _) => Repaint();
-        IsEnabledChanged += (_, _) => Repaint();
+        IsEnabledChanged += (_, _) => {if(!IsEnabled)CommitEdit();Repaint();};
         NativePluginThemePalette.Bind(this, Repaint);
     }
 
     internal void SetReadback(double minimum, double maximum, double value)
     {
+        if(IsEditing)return; // A bound change can also change Value during capture.
         maximum = Math.Max(minimum, maximum);
         applyingReadback = true;
         try
@@ -265,7 +292,7 @@ internal sealed class PaintSlider : Slider
             Maximum = Math.Max(maximum, Minimum);
             Minimum = minimum;
             Maximum = maximum;
-            base.Value = double.IsFinite(value) ? Math.Clamp(value, minimum, maximum) : minimum;
+            if(!IsEditing)base.Value = double.IsFinite(value) ? Math.Clamp(value, minimum, maximum) : minimum;
         }
         finally { applyingReadback = false; }
     }
@@ -284,7 +311,7 @@ internal sealed class PaintSlider : Slider
         if (surface != null) surface.Opacity = IsEnabled ? 1 : .6;
     }
 }
-internal sealed class PaintSelect:PaintButton
+internal sealed partial class PaintSelect:PaintButton
 {
     internal string[] Items{get;private set;}=[];
     private int index=-1;

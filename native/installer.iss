@@ -1,4 +1,4 @@
-#define AppName "Open-Revo"
+﻿#define AppName "Open-Revo"
 #define SetupId "{8626505B-AD8A-45AA-B1EB-8AB75B60524A}"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + SetupId + "_is1"
 #ifndef AppVersion
@@ -47,7 +47,6 @@ UninstallDisplayIcon={app}\OpenRevo.Native.exe
 #endif
 AppMutex=Local\OpenRevo.Native.InstalledPreview,Global\OpenRevo.RevoCore.HardwareOwner
 LicenseFile=LICENSE
-InfoBeforeFile=INSTALL-NOTES.txt
 #ifdef CompactPackage
 Compression=lzma2/ultra64
 #else
@@ -66,16 +65,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [Dirs]
 Name: "{app}\plugins"; Flags: uninsneveruninstall
+Name: "{app}\data"; Flags: uninsneveruninstall
+Name: "{app}\maintenance"; Flags: uninsneveruninstall
 [Files]
 Source: "{#InstallerFilterPath}"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.exe"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.dll"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.deps.json"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.runtimeconfig.json"; Flags: dontcopy
-Source: "{#AppPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "plugins\*,diagnostics\*,layout-review\*,\source\*,native-source*.zip,*.pdb,ui-review.json,ui-caption-steps.txt,caption-error.txt,overview-layout.json,overview-core-readings.json"
-Source: "LICENSE"; DestDir: "{app}"
-Source: "INSTALL-NOTES.txt"; DestDir: "{app}"
-Source: "RELEASE-{#AppVersion}.md"; DestDir: "{app}"
+Source: "{#AppPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "plugins\*,data\*,maintenance\*,resident-data\*,resident-storage\*,diagnostics\*,layout-review\*,\source\*,native-source*.zip,*.pdb,ui-review.json,ui-caption-steps.txt,caption-error.txt,overview-layout.json,overview-core-readings.json"
+Source: "INSTALL-NOTES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "RELEASE-{#AppVersion}.md"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\{#AppName}\{#AppName}"; Filename: "{app}\OpenRevo.Start.exe"; WorkingDir: "{app}"; IconFilename: "{app}\App.ico"; AppUserModelID: "OpenRevo.Native.ControlPanel"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
@@ -200,6 +200,8 @@ begin
     Result := '安装目录或当前登录账户未通过管理员启动授权检查。';
 end;
 
+#include "archive-072.iss"
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -215,6 +217,7 @@ begin
       (CompareText(RemoveBackslashUnlessRoot(PreviousUserInstall), ExpandConstant('{app}')) = 0);
     if UpgradeStarted and not RunLaunchMaintenance(ExpandConstant('{tmp}\OpenRevo.Start.exe'), '--begin-upgrade') then
       RaiseException('原位升级准备失败，旧版备份不会被覆盖。');
+    ArchiveFormerPayload();
   end;
   if CurStep = ssPostInstall then
   begin
@@ -249,6 +252,7 @@ end;
 
 procedure DeinitializeSetup();
 begin
+  if (FormerPayloadArchive <> '') and not LaunchAuthorized then FormerPayloadFiles(True);
   if UpgradeStarted then
     if not RunLaunchMaintenance(ExpandConstant('{tmp}\OpenRevo.Start.exe'), '--restore-upgrade') then
       Log('Open-Revo upgrade restore did not finish. The previous installation remains in the backup directory.');

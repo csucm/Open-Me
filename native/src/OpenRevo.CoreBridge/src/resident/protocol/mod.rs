@@ -7,6 +7,33 @@ use openrevo_core::system::{
 };
 use serde::Deserialize;
 
+pub(super) const SET_BATTERY_LIMIT: i32 = 4;
+
+/// Constructed only from the value accepted by the unchanged strict v15 gate.
+#[derive(Clone, Copy)]
+pub(super) struct BatteryLimitPercent(u8);
+impl BatteryLimitPercent {
+    pub(super) fn percent(self) -> u8 { self.0 }
+}
+#[derive(Clone, Copy)]
+pub(super) struct GpuSelection {
+    pub(super) target: i32,
+    pub(super) expected: i32,
+}
+#[derive(Clone, Copy)]
+pub(super) enum TypedAction {
+    Battery(BatteryLimitPercent),
+    ReadGpu,
+    SelectGpu(GpuSelection),
+    KeyboardWhite(u8),
+}
+pub(super) struct ValidatedRequest {
+    pub(super) admission: RequestAdmission,
+    pub(super) typed: Option<TypedAction>,
+    // Original validated generated root for the active frontend only.
+    pub(super) frontend: Option<crate::transport_contract::PanelRequest>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct Request {
@@ -52,6 +79,10 @@ impl Request {
 /// Pure decode. The caller has already authenticated the pipe/child. No state,
 /// file I/O, worker startup or hardware operation occurs on either code path.
 pub(crate) fn decode_after(bytes: &[u8], previous: i64) -> Option<RequestAdmission> {
+    // The C ABI still writes exactly RequestAdmission, without a Rust-only value.
+    decode_for_dispatch(bytes, previous).map(|request| request.admission)
+}
+pub(super) fn decode_for_dispatch(bytes: &[u8], previous: i64) -> Option<ValidatedRequest> {
     if !(1..=MAX_REQUEST_FRAME_BYTES).contains(&bytes.len()) || !bounded_depth(bytes, 12) {
         return None;
     }
@@ -59,9 +90,61 @@ pub(crate) fn decode_after(bytes: &[u8], previous: i64) -> Option<RequestAdmissi
     // Typed DTOs reject unknown/duplicate fields and require non-defaulted
     // constructor parameters, including required nullable values.
     let request: Request = serde_json::from_slice(bytes).ok()?;
-    request.valid_details().then_some(admission)
+    if !request.valid_details() { return None; }
+    let typed = match admission.operation {
+        SET_BATTERY_LIMIT => Some(TypedAction::Battery(BatteryLimitPercent(request._value? as u8))),
+        8 => Some(TypedAction::ReadGpu),
+        9 => Some(TypedAction::SelectGpu(GpuSelection {
+            target: request._value?, expected: request._expected?,
+        })),
+        27 => match request.desktop {
+            Some(Desktop::Monochrome { level }) => Some(TypedAction::KeyboardWhite(level as u8)),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(ValidatedRequest { admission, typed, frontend: None })
 }
-fn bounded_depth(bytes: &[u8], maximum: usize) -> bool {
+/// Active Contract2 admission uses the generated typed root. The separate
+/// Base-v15 C ABI above retains its frozen model and admission-only layout.
+/// No hardware or file operation occurs on this authenticated transport path.
+pub(super) fn decode_frontend_for_dispatch(bytes: &[u8], previous: i64) -> Option<ValidatedRequest> {
+    if !(1..=MAX_REQUEST_FRAME_BYTES).contains(&bytes.len()) || !bounded_depth(bytes, 12) {
+        return None;
+    }
+    let request: crate::transport_contract::PanelRequest = serde_json::from_slice(bytes).ok()?;
+    if request.id <= previous || !request.valid() { return None; }
+    // The generated root has passed the complete Contract2 gate. Derive the
+    // frozen envelope directly; rejected Contract2 input never retries Base.
+    use openrevo_core::system::resident_request::RequestRoute;
+    let admission = RequestAdmission {
+        id: request.id,
+        operation: request.operation.0,
+        route: match request.operation.0 {
+            7 => RequestRoute::Detach,
+            31 => RequestRoute::Exit,
+            1..=37 => RequestRoute::Dispatch,
+            _ => return None,
+        },
+    };
+    let typed = match admission.operation {
+        SET_BATTERY_LIMIT => Some(TypedAction::Battery(BatteryLimitPercent(request.value? as u8))),
+        8 => Some(TypedAction::ReadGpu),
+        9 => Some(TypedAction::SelectGpu(GpuSelection {
+            target: request.value?, expected: request.expected?,
+        })),
+        27 => match request.desktop.as_ref() {
+            Some(crate::transport_contract::PanelDesktopRequest::PanelSetMonochrome(value)) =>
+                Some(TypedAction::KeyboardWhite(value.level as u8)),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(ValidatedRequest { admission, typed, frontend: Some(request) })
+}
+
+
+pub(super) fn bounded_depth(bytes: &[u8], maximum: usize) -> bool {
     let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
     for byte in bytes {
         if quoted {

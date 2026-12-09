@@ -2,11 +2,15 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using Windows.Foundation;
 using Windows.System;
 namespace OpenRevo.Native;
-internal sealed class PaintFanEditor:StackPanel
+internal sealed partial class PaintFanEditor:StackPanel
 {
     private const double Left = 38, Right = 24, Top = 20, Bottom = 8;
     private const double MinFieldWidth = 34, MaxFieldWidth = 48, FieldGap = 4;

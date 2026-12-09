@@ -1,23 +1,67 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Text.Json;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private string selectedLightingZone="keyboard";
     private readonly Dictionary<string,Button> lightingZoneTabs=[];
+#if !RESIDENT_PANEL_HOST
     private Border? zoneEditor;
-    private ToggleSwitch? zoneEnabled;
-    private ComboBox? zoneEffect;
-    private Slider? zoneBrightness,zoneSpeed;
-    private ColorPicker? zoneColor;
-    private TextBlock? zoneStatus;
-    private bool syncingZone;
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private ToggleSwitch? zoneEnabled;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ComboBox? zoneEffect;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Slider? zoneBrightness,zoneSpeed;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ColorPicker? zoneColor;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock? zoneStatus;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool syncingZone;
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private CancellationTokenSource? zoneDebounce = null;
+#else
     private CancellationTokenSource? zoneDebounce;
-    private (string Name,int Id)[] zoneEffects=[];
-    private TextBlock? zoneBrightnessValue,zoneSpeedValue;
-    private void RenderDesktopZone()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private (string Name,int Id)[] zoneEffects=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock? zoneBrightnessValue,zoneSpeedValue;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopZone()
     {
         zoneEffects=selectedLightingZone=="logo"&&JsonBool(serviceLighting,"ec_logo")?[("单色常亮",1),("能量呼吸",2),("彩虹呼吸",20)]:[("单色常亮",1),("能量呼吸",2),("彩虹呼吸",20),("全彩波浪",3),("动态对撞",4),("极速流星",6),("跑马流水",9),("璀璨闪烁",10)];
         if(selectedLightingZone=="logo")zoneEffects=zoneEffects.Where(e=>e.Id!=10).ToArray();
@@ -46,7 +90,11 @@ public sealed partial class MainWindow
         zoneSpeed.ValueChanged+=async(_,_)=>{zoneSpeedValue.Text=((int)zoneSpeed.Value).ToString();if(!syncingZone)await ScheduleZone();};
         zoneColor.ColorChanged+=async(_,_)=>{if(!syncingZone)await ScheduleZone();};
     }
-    private void SyncZoneServices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncZoneServices()
     {
         RefreshPaintedState();
         foreach(var(key,button)in lightingZoneTabs)
@@ -78,7 +126,11 @@ public sealed partial class MainWindow
         }
         finally{syncingZone=false;}
     }
-    private async Task ScheduleZone()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ScheduleZone()
     {
         if(upstream==null||zoneEnabled==null||zoneEffect==null||zoneBrightness==null||zoneSpeed==null||zoneColor==null||zoneEffect.SelectedIndex<0)return;
         zoneDebounce?.Cancel();var debounce=zoneDebounce=new CancellationTokenSource();
@@ -93,4 +145,6 @@ public sealed partial class MainWindow
         }
         catch(OperationCanceledException){}
     }
+#endif
+
 }

@@ -25,7 +25,16 @@ public sealed class ColorPreset
     }
     internal static ColorPreset FromElement(JsonElement source) => source.ValueKind == JsonValueKind.Object ? new(source) : throw new IOException("色彩方案为空。");
     public ColorPreset Copy() => draft == null ? new(source) : new((JsonObject)draft.DeepClone());
-    public string Export() => JsonSerializer.Serialize(Payload, new JsonSerializerOptions { WriteIndented = true });
+    public string Export()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true }))
+        {
+            if (draft is { } value) value.WriteTo(writer);
+            else source.WriteTo(writer);
+        }
+        return System.Text.Encoding.UTF8.GetString(output.ToArray());
+    }
     internal object Payload => draft is {} value ? value : source;
 
     private static string Key(ColorParameter parameter) => parameter switch

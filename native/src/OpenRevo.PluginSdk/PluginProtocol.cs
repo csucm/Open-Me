@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace OpenRevo.PluginSdk;
 
@@ -25,7 +26,12 @@ public static class PluginProtocol
             AllowDuplicateProperties = false
         };
         options.Converters.Add(new JsonStringEnumConverter<PluginMessageKind>(allowIntegerValues: false));
-        options.MakeReadOnly(populateMissingResolver: true);
+        options.TypeInfoResolver = PluginJsonContext.Default;
+        // Third-party worker code retains the existing generic SDK API under
+        // ordinary JIT. Native AOT hosts use only the registered contract roots.
+        if (JsonSerializer.IsReflectionEnabledByDefault)
+            options.TypeInfoResolver = JsonTypeInfoResolver.Combine(options.TypeInfoResolver, new DefaultJsonTypeInfoResolver());
+        options.MakeReadOnly();
         return options;
     }
 }

@@ -1,0 +1,34 @@
+<Project>
+  <PropertyGroup>
+    <ManagedInputId>managed-v1-f18e1dab171fbbdd</ManagedInputId>
+    <ManagedInputDirectory>$(MSBuildThisFileDirectory)../../inputs/managed/$(ManagedInputId)/</ManagedInputDirectory>
+    <ManagedManifestSha256>e34e92268a6060f380154229bad254fa634ca3583ac223bfbd5958750f8b06f8</ManagedManifestSha256>
+    <ManagedCoreSha256>8062fe4fec5c1c373e571c89a122487748e5fe8ec84b8c1df54c4c0b4d167c81</ManagedCoreSha256>
+    <ManagedSdkSha256>14a6d2ee5073c36784db8ab1c5bfc0637ca705b9b53481c0f0c42043e4c2707a</ManagedSdkSha256>
+    <ManagedHostSha256>53cef84a87a03838e11e84fd976ff86104c27ba9f8f4b5fcd1b65015a7db3309</ManagedHostSha256>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="OpenRevo.Core;OpenRevo.PluginSdk;OpenRevo.PluginHost">
+      <HintPath>$(ManagedInputDirectory)lib/%(Identity).dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="CheckManagedInput" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ManagedInputDirectory)managed-input-manifest.json') Or !Exists('$(ManagedInputDirectory)lib/OpenRevo.Core.dll') Or !Exists('$(ManagedInputDirectory)lib/OpenRevo.PluginSdk.dll') Or !Exists('$(ManagedInputDirectory)lib/OpenRevo.PluginHost.dll')"
+           Text="The pinned managed input is missing. Complete the recorded local intake before building." />
+    <GetFileHash Files="$(ManagedInputDirectory)managed-input-manifest.json" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ManagedManifestHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(ManagedInputDirectory)lib/OpenRevo.Core.dll" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ManagedCoreHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(ManagedInputDirectory)lib/OpenRevo.PluginSdk.dll" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ManagedSdkHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(ManagedInputDirectory)lib/OpenRevo.PluginHost.dll" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ManagedHostHash" />
+    </GetFileHash>
+    <Error Condition="'$(_ManagedManifestHash)' != '$(ManagedManifestSha256)' Or '$(_ManagedCoreHash)' != '$(ManagedCoreSha256)' Or '$(_ManagedSdkHash)' != '$(ManagedSdkSha256)' Or '$(_ManagedHostHash)' != '$(ManagedHostSha256)'"
+           Text="The local managed manifest or assembly differs from the pinned input. Refusing to resolve a replacement." />
+  </Target>
+</Project>

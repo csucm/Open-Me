@@ -7,16 +7,26 @@ using System.Numerics;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
+#if !RESIDENT_PANEL_HOST
     private Border? desktopBatteryFill;
-    private float desktopBatteryRatio=-1;
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private float desktopBatteryRatio=-1;
+#endif
+
+#if !RESIDENT_PANEL_HOST
     private FrameworkElement? desktopBatteryAcIcon,desktopBatteryDcIcon;
-    private FrameworkElement BatteryGauge()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement BatteryGauge()
     {
         desktopBatteryRatio=-1;
         var picture=new Canvas{Width=160,Height=50};
-        var shell=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='150' Height='48' BorderBrush='{ThemeResource OverviewMuted}' BorderThickness='2' CornerRadius='6' Background='{ThemeResource DesignInsetFill}'/>");Canvas.SetLeft(shell,1);Canvas.SetTop(shell,1);picture.Children.Add(shell);
+        var shell=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='150' Height='48' BorderBrush='{ThemeResource OverviewMuted}' BorderThickness='2' CornerRadius='6' Background='{ThemeResource DesignInsetFill}'/>");Canvas.SetLeft(shell,1);Canvas.SetTop(shell,1);picture.Children.Add(shell);
         desktopBatteryFill=new Border{Width=140,Height=38,CornerRadius=new CornerRadius(3)};Canvas.SetLeft(desktopBatteryFill,6);Canvas.SetTop(desktopBatteryFill,6);picture.Children.Add(desktopBatteryFill);
-        var tip=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='5' Height='16' Background='{ThemeResource OverviewMuted}' CornerRadius='2'/>");Canvas.SetLeft(tip,154);Canvas.SetTop(tip,17);picture.Children.Add(tip);
+        var tip=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='5' Height='16' Background='{ThemeResource OverviewMuted}' CornerRadius='2'/>");Canvas.SetLeft(tip,154);Canvas.SetTop(tip,17);picture.Children.Add(tip);
         var amount=Value("approvedBatteryAmount",24);amount.FontWeight=Microsoft.UI.Text.FontWeights.Normal;
         var amountRow=SettingsControls(amount,Ui.Text("%",14));amountRow.Spacing=3;
         var status=Value("batteryDetail",12);status.FontWeight=Microsoft.UI.Text.FontWeights.Normal;
@@ -26,7 +36,11 @@ public sealed partial class MainWindow
         body.Children.Add(new Viewbox{Child=picture,MaxWidth=220,Stretch=Stretch.Uniform});Grid.SetColumn(text,1);body.Children.Add(text);
         desktopBatteryFill.Loaded+=(_,_)=>UpdateOriginalBatteryGauge();return body;
     }
-    private void UpdateOriginalBatteryGauge()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateOriginalBatteryGauge()
     {
         if(desktopBatteryFill==null||!desktopBatteryFill.IsLoaded)return;
         int? percent=latest?.BatteryPercent;
@@ -46,16 +60,18 @@ public sealed partial class MainWindow
         if(desktopBatteryAcIcon!=null)desktopBatteryAcIcon.Visibility=latest?.OnAc==true?Visibility.Visible:Visibility.Collapsed;
         if(desktopBatteryDcIcon!=null)desktopBatteryDcIcon.Visibility=latest?.OnAc==false?Visibility.Visible:Visibility.Collapsed;
     }
+#endif
+
 }
 
-internal sealed class ApprovedBatteryLayout:Panel
+internal sealed partial class ApprovedBatteryLayout:Panel
 {
     private readonly FrameworkElement presets,gauge;
     private readonly Border divider;
     internal ApprovedBatteryLayout(FrameworkElement presets,FrameworkElement gauge)
     {
         this.presets=presets;this.gauge=gauge;
-        divider=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignStroke}'/>");
+        divider=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource DesignStroke}'/>");
         Children.Add(presets);Children.Add(gauge);Children.Add(divider);
     }
     protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available)

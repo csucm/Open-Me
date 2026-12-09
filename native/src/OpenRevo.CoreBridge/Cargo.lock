@@ -241,6 +241,7 @@ name = "openrevo-core"
 version = "0.9.5"
 dependencies = [
  "libloading",
+ "openrevo-readonly",
  "parking_lot",
  "rhai",
  "serde",
@@ -255,6 +256,17 @@ version = "0.1.0"
 dependencies = [
  "libloading",
  "openrevo-core",
+ "openrevo-readonly",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "openrevo-readonly"
+version = "0.1.0"
+dependencies = [
+ "libloading",
  "serde",
  "serde_json",
  "windows",

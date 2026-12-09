@@ -8,7 +8,9 @@ using OpenRevo.Core;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunDesignReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunDesignReview()
     {
         var checks=new List<object>();var samples=new List<object>();bool passed=true;
         void Check(string name,bool ok){checks.Add(new{name,passed=ok});passed&=ok;}
@@ -70,4 +72,6 @@ public sealed partial class MainWindow
             Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

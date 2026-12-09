@@ -3,9 +3,19 @@ using OpenRevo.Core;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private bool automaticTakeoverPending=>devices.AutomaticTakeoverPending;
-    private bool startupAcquiring;
-    private async Task<bool> AcquireAtStartup(bool retryOnly=false)
+    
+#if !RESIDENT_PANEL_HOST
+private bool automaticTakeoverPending=>devices.AutomaticTakeoverPending;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool startupAcquiring;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task<bool> AcquireAtStartup(bool retryOnly=false)
     {
         var result=await devices.AutomaticTakeoverAsync(retryOnly);
         if(closed)return false;
@@ -31,11 +41,17 @@ public sealed partial class MainWindow
         }
         return false;
     }
-    private async Task RetryStartupTakeover()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RetryStartupTakeover()
     {
         if (!automaticTakeoverPending || startupAcquiring || closed || exitRequested) return;
         startupAcquiring = true;
         try { if(await AcquireAtStartup(retryOnly:true)&&!closed&&!exitRequested) { await LoadPanelHardware(); if(!closed)Render(); } }
         finally { startupAcquiring = false; }
     }
+#endif
+
 }

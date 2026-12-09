@@ -1,0 +1,12 @@
+{
+  "assembly_name": "OpenRevo.ResidentContracts",
+  "namespace": "OpenRevo.ResidentProtocol",
+  "profile": "V15VisualBoundary1",
+  "device_protocol": 15,
+  "frontend_contract": 2,
+  "schema_sha256": "00b2b67206c8a68e29617abc2aa836e62ecf9f8b5d46beb8055bf90899123d93",
+  "generator_sha256": "b0db3070e9d238bb484a9c937050b6eb4ffbab3d7f707209fa5a63dcecf37d2f",
+  "artifact_sha256": "a85f2d6d52d2264e7fc666faad9df668585f6046ce62219d23eacf9e699fcf3a",
+  "input_manifest_sha256": "ddccb993f453c5a180d407cc1afb398efb51cba4a19b295d8ee4db8ff9962e48",
+  "target_framework": "net10.0"
+}

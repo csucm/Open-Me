@@ -7,8 +7,14 @@ public sealed partial class MainWindow
 {
     private bool customTuningOpen;
     private readonly List<string> detailSectionTitles=[];
-    private static FontIcon DetailIcon(string glyph,double size=20)=>new(){FontFamily=new FontFamily("Segoe Fluent Icons"),Glyph=glyph,FontSize=size};
-    private static FrameworkElement DetailGlyph(string glyph,double size=20,bool accent=false)
+    
+#if !RESIDENT_PANEL_HOST
+private static FontIcon DetailIcon(string glyph,double size=20)=>new(){FontFamily=new FontFamily("Segoe Fluent Icons"),Glyph=glyph,FontSize=size};
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static FrameworkElement DetailGlyph(string glyph,double size=20,bool accent=false)
     {
         if(ApprovedIcons.Glyph(glyph) is string approved)return ApprovedIcons.Create(approved,size);
         string? geometry=glyph switch
@@ -20,10 +26,14 @@ public sealed partial class MainWindow
             _=>null
         };
         if(geometry==null)return Ui.Icon(glyph,size,accent);
-        var element=(FrameworkElement)Microsoft.UI.Xaml.Markup.XamlReader.Load($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Canvas Width='24' Height='24'><Path Data='{geometry}' Stroke='{{ThemeResource TextFillColorPrimaryBrush}}' StrokeThickness='1.6' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/></Canvas></Viewbox>");
+        var element=XamlProjection.Load<FrameworkElement>($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Canvas Width='24' Height='24'><Path Data='{geometry}' Stroke='{{ThemeResource TextFillColorPrimaryBrush}}' StrokeThickness='1.6' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/></Canvas></Viewbox>");
         element.Width=size;element.Height=size;return element;
     }
-    private FrameworkElement DetailHeader(string title,string description,string glyph)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DetailHeader(string title,string description,string glyph)
     {
         string route=customTuningOpen?"tuning":colorTuningOpen?"color":currentPage=="devices"&&selectedLightingZone!="keyboard"?"lightingzone":currentPage;
         string graphic=title switch{"状态总览"=>"home","灯光与设备"=>"lighting",_=>"settings"};
@@ -36,7 +46,11 @@ public sealed partial class MainWindow
         grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         grid.Children.Add(badge);Grid.SetColumn(labels,1);grid.Children.Add(labels);grid.Tag=new DesktopAlignment(badge,labels,"page-header");return grid;
     }
-    private Border DetailSection(string title,UIElement content,string? description=null,FrameworkElement? trailing=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Border DetailSection(string title,UIElement content,string? description=null,FrameworkElement? trailing=null)
     {
         detailSectionTitles.Add(title);
         var heading=SettingsControls(ApprovedIcons.Create(SectionIcon(title),34),Ui.Text(title,16,true));
@@ -48,19 +62,31 @@ public sealed partial class MainWindow
         string? key=title.Contains("显卡")?"gpu":title.Contains("亮度")?"brightness":title.Contains("电池")?"battery":title.Contains("灯光")||title.Contains("背光")?"lighting":null;
         return key==null?card:PanelAnchor(key,card);
     }
-    private static DesktopTiles DetailGrid(params FrameworkElement[] items)=>DetailGridWithColumns(2,items);
-    private static DesktopTiles DetailGridWithColumns(int preferredColumns,params FrameworkElement[] items)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static DesktopTiles DetailGrid(params FrameworkElement[] items)=>DetailGridWithColumns(2,items);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static DesktopTiles DetailGridWithColumns(int preferredColumns,params FrameworkElement[] items)
     {
         var grid=new DesktopTiles{PreferredColumns=preferredColumns,MinimumItemWidth=0,ViewportBreakpoint=960,ColumnSpacing=16,RowSpacing=16};
         foreach(var item in items){item.HorizontalAlignment=HorizontalAlignment.Stretch;item.VerticalAlignment=VerticalAlignment.Stretch;grid.Children.Add(item);}return grid;
     }
+#endif
+
     private static void SetChoiceVisual(Button button,bool selected)
     {
         var style=selected?(Style)Application.Current.Resources["SelectedChoiceStyle"]:Equals(button.Tag,"detail-choice")?(Style)Application.Current.Resources["DetailChoiceStyle"]:null;
         if(style!=null){if(!ReferenceEquals(button.Style,style))button.Style=style;}
         else if(button.Style!=null)button.ClearValue(FrameworkElement.StyleProperty);
     }
-    private static Button DetailChoice(string glyph,string title,string description,RoutedEventHandler action,bool navigate=false)
+    
+#if !RESIDENT_PANEL_HOST
+private static Button DetailChoice(string glyph,string title,string description,RoutedEventHandler action,bool navigate=false)
     {
         var labels=Ui.Stack(Ui.Text(title,14,true),Ui.Text(description,12,muted:true));labels.Spacing=4;labels.VerticalAlignment=VerticalAlignment.Center;
         var icon=DetailGlyph(glyph);icon.VerticalAlignment=VerticalAlignment.Center;icon.HorizontalAlignment=HorizontalAlignment.Center;
@@ -70,7 +96,11 @@ public sealed partial class MainWindow
         var button=new Button{Content=body,Tag="detail-choice",MinHeight=92,Padding=new Thickness(16),CornerRadius=new CornerRadius(10),HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center};
         button.Click+=action;SetChoiceVisual(button,false);return button;
     }
-    private static FrameworkElement DetailRow(string glyph,string title,string description,FrameworkElement control,double stackBelow=520,TextBlock? status=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static FrameworkElement DetailRow(string glyph,string title,string description,FrameworkElement control,double stackBelow=520,TextBlock? status=null)
     {
         var titleText=Ui.Text(title,14);
         var labels=SuiteVisuals.Stack(4,titleText);if(!string.IsNullOrWhiteSpace(description))labels.Children.Add(Ui.Text(description,12,muted:true));if(status!=null)labels.Children.Add(status);labels.VerticalAlignment=VerticalAlignment.Center;
@@ -92,6 +122,8 @@ public sealed partial class MainWindow
         };
         return row;
     }
+#endif
+
     private void BackFromTuning()
     {
         if(tuningApplying)return;

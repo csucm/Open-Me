@@ -7,7 +7,9 @@ using OpenRevo.Core.Hal;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunAdmissionReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunAdmissionReview()
     {
         var checks=new List<object>();bool passed=true;
         void Check(string name,bool ok){checks.Add(new{name,passed=ok});passed&=ok;}
@@ -41,4 +43,6 @@ public sealed partial class MainWindow
             exitRequested=true;await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"admission-ui-review.json"),JsonSerializer.Serialize(new{allPassed=passed,hardwareSettersInvoked=false,fullUiSuiteRun=false,checks},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

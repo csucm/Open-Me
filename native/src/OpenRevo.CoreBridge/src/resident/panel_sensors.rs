@@ -1,7 +1,15 @@
 //! Foreground-only read-only sensor state. Owned by one WinUI sampling thread.
-use super::{gpu::Capabilities, pdh::ThermalZones, windows_gpu::Gpu};
-use openrevo_core::system::native_metrics::{CpuReader, GpuFields, GpuReader};
+//! The paired open/read/close handle must stay on that owner. Core demand,
+//! generation and GPU permission constrain reads; this path never owns a write
+//! session or substitutes a fresh probe for an already supplied Core reading.
+#[cfg(test)]
+#[path = "telemetry_contract_checks.rs"]
+mod telemetry_contract_checks;
+use openrevo_readonly::{gpu_capabilities::Capabilities,pdh::ThermalZones,windows_gpu::Gpu};
+use crate::sensor_metrics::{CpuReader, GpuFields, GpuReader};
 use serde::Deserialize;
+#[path = "../../../../contracts/sensors/generated/rust/sensor_contract.g.rs"]
+mod sensor_contract;
 use serde_json::{json, Value};
 use std::{panic::catch_unwind, ptr, slice};
 
@@ -94,7 +102,7 @@ impl Sensors {
         let capabilities =
             (request.probe_caps && request.allow_gpu && request.discrete != Some(false))
                 .then(Capabilities::probe);
-        json!({"Sampled":true,"At":super::panel_wire::utc_iso(u64::try_from(super::platform::unix_ms()).unwrap_or(0)),"Cpu":cpu,"CpuTemperature":temperature,"GpuTemperature":temperature_gpu,"Gpu":gpu,"Capabilities":capabilities,"GpuDiagnostics":self.gpu.diagnostic})
+        json!({"Sampled":true,"At":openrevo_readonly::time::utc_iso(u64::try_from(openrevo_readonly::time::unix_ms()).unwrap_or(0)),"Cpu":cpu,"CpuTemperature":temperature,"GpuTemperature":temperature_gpu,"Gpu":gpu,"Capabilities":capabilities,"GpuDiagnostics":self.gpu.diagnostic})
     }
 }
 
@@ -116,8 +124,8 @@ pub unsafe extern "C" fn or_native_panel_sensor_read(
     if handle.is_null()
         || input.is_null()
         || output.is_null()
-        || !(1..=2048).contains(&length)
-        || !(1..=65536).contains(&capacity)
+        || !(sensor_contract::REQUEST_MIN..=sensor_contract::REQUEST_MAX).contains(&length)
+        || !(sensor_contract::OUTPUT_MIN..=sensor_contract::OUTPUT_MAX).contains(&capacity)
     {
         return -1;
     }

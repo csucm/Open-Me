@@ -6,7 +6,7 @@ namespace OpenRevo.Native;
 internal sealed record PaintNavItem(string Title,string Id,string Icon){internal object Tag=>Id;}
 internal sealed record PaintSelectionChanged(object? SelectedItem);
 
-internal sealed class PaintNavigation:ContentControl
+internal sealed partial class PaintNavigation:ContentControl
 {
     private readonly Grid layout=new(){ColumnSpacing=0};
     private readonly ColumnDefinition sidebarColumn=new(){Width=new(174)};

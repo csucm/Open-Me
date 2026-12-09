@@ -1,19 +1,18 @@
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
-using OpenRevo.PluginHost;
 
 namespace OpenRevo.Native;
 
 // UI-thread only. Weak bindings let unloaded pages and closed popups be collected.
-internal static class NativePluginThemePalette
+internal static partial class NativePluginThemePalette
 {
     private sealed class Binding(Action refresh) { internal readonly Action Refresh = refresh; }
     private sealed class Surface(string name) { internal string Name = name; }
     private static readonly ConditionalWeakTable<DependencyObject, Binding> bindings = new();
     private static readonly ConditionalWeakTable<DependencyObject, Surface> surfaces = new();
     private static readonly List<WeakReference<FrameworkElement>> roots = [];
-    private static PluginThemePalette current = PluginThemePalette.Empty;
+    private static IPluginPalette current = PanelPluginPalette.Empty;
 
     internal static void Bind(DependencyObject element, Action refresh)
     { bindings.Remove(element); bindings.Add(element, new(refresh)); }
@@ -29,7 +28,7 @@ internal static class NativePluginThemePalette
     }
     internal static string Resolve(FrameworkElement element, string token)
     {
-        if (current.IsEmpty) return PluginThemePalette.Default(token, Paint.Dark(element));
+        if (current.IsEmpty) return PanelPluginPalette.Default(token, Paint.Dark(element));
         return current.Resolve(FindSurface(element), Paint.Dark(element), token);
     }
     private static string FindSurface(FrameworkElement element)
@@ -41,7 +40,7 @@ internal static class NativePluginThemePalette
     }
     internal static string Hover(FrameworkElement element, string nativeColor)
         => current.HasSurface(FindSurface(element), Paint.Dark(element)) ? Resolve(element, "subtle") : nativeColor;
-    internal static void Apply(PluginThemePalette palette)
+    internal static void Apply(IPluginPalette palette)
     {
         var previous = current; current = palette;
         try { Refresh(); }

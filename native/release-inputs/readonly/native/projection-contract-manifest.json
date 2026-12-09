@@ -1,0 +1,9 @@
+{
+  "schema": "revocore.projection.native-candidate.v1",
+  "contractVersion": 1,
+  "sourceTableSha256": "ee866d9da8fd6725888a9a73cb0733e121ac526272d48d587423f225025030cc",
+  "export": "or_native_project_telemetry_v1",
+  "bridgePath": "openrevo_native_bridge.dll",
+  "bridgeBytes": 365056,
+  "bridgeSha256": "11b0ea06c435bbc1fe4b04d00f89554a30bb1c3e7b14e4062b047d18e88f6808"
+}

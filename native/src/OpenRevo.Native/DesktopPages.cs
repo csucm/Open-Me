@@ -1,17 +1,28 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
+#if !RESIDENT_PANEL_HOST
     private ProgressBar? desktopCpuBar;
+#endif
     private readonly Dictionary<int,TextBlock> desktopBatteryChoices=[];
-    private void RenderDesktopOverview()
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopOverview()
     {
         RenderReplicaOverview();
     }
-    private void RenderDesktopPower()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopPower()
     {
         if(currentPage=="sleep")
         {
@@ -40,7 +51,11 @@ public sealed partial class MainWindow
             DetailSection("睡眠与系统行为",SuiteVisuals.Stack(0,SubpageLink("sleep","智能睡眠守护","网络、应用与休眠策略"),SubpageLink("settings","Windows 基础电源方案","选择或修复系统电源方案"),QuickActionButton("awake"),QuickActionButton("screen")))));
         SyncDesktopServices();
     }
-    private FrameworkElement DesktopGpuChoices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DesktopGpuChoices()
     {
         gpuButtons.Clear();var controls=new List<FrameworkElement>();
         foreach(var(mode,title,icon,chip,description)in originalGpuModes.OrderBy(m=>m.Mode))
@@ -51,7 +66,11 @@ public sealed partial class MainWindow
         }
         var grid=new DesktopTiles{PreferredColumns=3,MinimumItemWidth=0,SingleColumnBelow=460,ColumnSpacing=10,RowSpacing=10};foreach(var item in controls)grid.Children.Add(item);return grid;
     }
-    private void RenderDesktopDisplay()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopDisplay()
     {
         gpuReadButton=Ui.Button("刷新状态",async(_,_)=>await RunGpuRequest(0));
         var status=Value("gpuTitle",13);
@@ -59,7 +78,11 @@ public sealed partial class MainWindow
         int first=page.Children.Count;RenderSuiteColorControls();var color=page.Children.Skip(first).ToArray();foreach(var item in color)page.Children.Remove(item);
         page.Children.Add(DetailGrid(DetailSection("内置显示器",SuiteDisplayOptions()),DetailSection("色彩与校准",SuiteVisuals.Stack(0,color))));
     }
-    private FrameworkElement DesktopBrightnessCard()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DesktopBrightnessCard()
     {
         var presets=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};
         foreach(var(label,value)in new[]{("25%",25),("60%",60),("100%",100)})
@@ -73,7 +96,11 @@ public sealed partial class MainWindow
         var content=Ui.Stack(DesktopAlignedRow(leading,presets),BrightnessTrack(brightnessSlider));content.Spacing=8;
         var card=Ui.Card(content);card.Padding=new Thickness(16);return card;
     }
-    private void RenderDesktopDevices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDesktopDevices()
     {
         if(DeveloperLayoutPreview){page.Children.Add(DeveloperLightingPreview());return;}
         if(selectedLightingZone=="keyboard")
@@ -83,5 +110,7 @@ public sealed partial class MainWindow
         else RenderDesktopZone();
         SyncZoneServices();
     }
+#endif
+
 }
 

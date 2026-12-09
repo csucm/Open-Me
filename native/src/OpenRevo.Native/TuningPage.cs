@@ -1,24 +1,63 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using System.Text.Json;
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private TuningSnapshot? tuningBaseline;
+    
+#if !RESIDENT_PANEL_HOST
+private TuningSnapshot? tuningBaseline;
+#endif
+
     private TuningProfile? tuningDraft;
     private bool tuningLoading,tuningApplying;
     private StackPanel? tuningPanel;
     private readonly List<NumberBox> tuningNumbers=[];
     private string tuningStatus="读取当前参数后开始编辑。";
-    private TextBlock? tuningStatusText;
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock? tuningStatusText;
+#endif
+
     private string tuningReturnPage="display";
     private bool tuningReturnMini;
     private string TuningReturnLabel=>tuningReturnMini?"Mini 面板":tuningReturnPage=="overview"?"状态总览":"显卡与屏幕";
     private void OpenTuning() => OpenTuning(readAutomatically: true);
-    private void OpenTuning(bool readAutomatically)
+    
+#if RESIDENT_PANEL_HOST
+private void OpenTuning(bool readAutomatically)
+    {
+        bool entering = !customTuningOpen;
+        if (entering)
+        {
+            tuningReturnPage = currentPage;
+            tuningReturnMini = mini;
+        }
+
+        currentPage = "display";
+        customTuningOpen = true;
+        colorTuningOpen = false;
+        if (mini)
+            ToggleMini();
+        else
+            Render();
+        tuningPanel?.StartBringIntoView();
+        if (readAutomatically && entering)
+            _ = PaintReadTuning(automatic: true);
+    }
+#else
+private void OpenTuning(bool readAutomatically)
     {
         bool entering=!customTuningOpen;
         if(entering){tuningReturnPage=currentPage;tuningReturnMini=mini;}
@@ -29,7 +68,11 @@ public sealed partial class MainWindow
             (tuningBaseline==null||rejectedTuningRegisters!=null)&&hardware.DeclaredCpuTuning==null))
             _=PaintReadTuning(automatic:true);
     }
-    private FrameworkElement TuningEditor()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement TuningEditor()
     {
         var host=tuningPanel=new StackPanel{Spacing=12};
         void Fill()=>FillTuningEditor(host);
@@ -38,7 +81,11 @@ public sealed partial class MainWindow
         else if(!tuningLoading)_=ReadTuningEditor(host);
         return host;
     }
-    private async Task ReadTuningEditor(StackPanel host)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ReadTuningEditor(StackPanel host)
     {
         if(tuningLoading||tuningApplying||closed)return;
         tuningLoading=true;
@@ -54,7 +101,11 @@ public sealed partial class MainWindow
         catch(Exception error){tuningStatus=error.Message;actions.Add("调校读取："+error.Message);}
         finally{tuningLoading=false;if(!closed&&tuningPanel is {} current)FillTuningEditor(current);}
     }
-    private void FillTuningEditor(StackPanel host)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void FillTuningEditor(StackPanel host)
     {
         host.Children.Clear();tuningNumbers.Clear();
         var status=tuningStatusText=Ui.Text(tuningStatus,12,muted:true);
@@ -141,8 +192,10 @@ public sealed partial class MainWindow
         host.Children.Add(dock);
         editors.IsEnabled=presetToolbar.IsEnabled=!tuningApplying;
     }
+#endif
+
 }
-internal sealed class TuningSection:ContentControl
+internal sealed partial class TuningSection:ContentControl
 {
     private readonly StackPanel panel=new();
     public TuningSection(){Content=panel;HorizontalContentAlignment=HorizontalAlignment.Stretch;}

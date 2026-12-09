@@ -3,7 +3,9 @@ using Microsoft.UI.Xaml;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunWinQueueChecks(Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunWinQueueChecks(Action<string,bool> check)
     {
         var original=quickState;var writer=winWriterOverride;
         var release=new TaskCompletionSource<OpenRevo.Core.Hal.DeviceSwitchState>();
@@ -24,7 +26,11 @@ public sealed partial class MainWindow
             winWriterOverride=writer;quickState=original;winUiTimings.Clear();winUiTimings.AddRange(savedTimings);UpdateQuickActions();
         }
     }
-    private async Task RunLiveWinQueueChecks(Action<string,bool> check)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunLiveWinQueueChecks(Action<string,bool> check)
     {
         bool before=hardware.ProbeSwitches().WinKeyLocked;
         quickState=quickState with{WinLocked=before};UpdateQuickActions();
@@ -43,4 +49,6 @@ public sealed partial class MainWindow
                 await Task.Run(()=>hardware.SetWinKeyLocked(before));
         }
     }
+#endif
+
 }

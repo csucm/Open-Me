@@ -1,20 +1,52 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using System.Text.Json;
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private bool hardwareOperationBusy,syncingTakeover,takeoverChanging;
-    private int managedHardwareActions;
-    private bool hardwareBusy=>hardwareOperationBusy||managedHardwareActions>0;
-    private string hardwareMessage="正在核验本机并自动接管…";
-    private DateTimeOffset? controlAt;
+    
+#if !RESIDENT_PANEL_HOST
+private bool hardwareOperationBusy,syncingTakeover,takeoverChanging;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private int managedHardwareActions;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool hardwareBusy=>hardwareOperationBusy||managedHardwareActions>0;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private string hardwareMessage="正在核验本机并自动接管…";
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset? controlAt;
+#endif
+
+#if !RESIDENT_PANEL_HOST
     private ToggleSwitch? takeoverSwitch;
-    private ToggleSwitch TakeoverSwitch()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private ToggleSwitch TakeoverSwitch()
     {
         var toggle=takeoverSwitch=ServiceToggle("硬件接管",hardware.Active,(_,_)=>{});
         toggle.IsEnabled=!hardwareBusy&&!quickBusy&&CoreMachine.Current.Supported;
@@ -37,8 +69,12 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(toggle,"关闭后停止本次控制；重新打开会重新读取设备状态");
         return toggle;
     }
+#endif
 
-    private async Task TakeoverHardware()
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task TakeoverHardware()
     {
         if(closed||exitRequested||settingsDataBusy||DeveloperLayoutPreview)return;
         managedHardwareActions++;
@@ -66,20 +102,34 @@ public sealed partial class MainWindow
         }
         finally{managedHardwareActions--;if(!closed){UpdateControlValues();Tick();}}
     }
+#endif
 
-    private async Task ReleaseHardwareControl()
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ReleaseHardwareControl()
     {
         if(!await hardwareRuntime.ReleaseControlAsync()||closed)return;
         tuningBaseline=null;tuningDraft=null;
         quickState=quickState with{Camera=null};
         hardwareMessage="已停止本次硬件控制。";
     }
+#endif
 
-    private async Task RunHardware(Func<object> operation,string success)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunHardware(Func<object> operation,string success)
     {
         if(closed||exitRequested||DeveloperLayoutPreview||!await operationQueue.EnterAsync())return;
         hardwareOperationBusy=true;InvalidateOverviewPowerTargets();
-        using var trace=OpenRevo.Core.DiagnosticLog.Begin("hardware.action",new{page=currentPage,mini,connected=hardware.Active});
+        using var trace=
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Begin("hardware.action",new{page=currentPage,mini,connected=hardware.Active});
         try
         {
             int? beforeLimit=hardware.State?.Upper;var result=await Task.Run(operation);actions.Add(JsonSerializer.Serialize(result));
@@ -101,17 +151,31 @@ public sealed partial class MainWindow
         }
         finally{hardwareOperationBusy=false;operationQueue.Release();if(!closed){UpdateControlValues();Tick();}}
     }
+#endif
 
-    private Task SetChargeLimit(int limit,bool explainDischarge=false) =>
+
+    
+#if RESIDENT_PANEL_HOST
+private Task SetChargeLimit(int limit, bool explainDischarge = false) => RunResidentActionAsync(PanelOperation.SetBatteryLimit, limit);
+#else
+private Task SetChargeLimit(int limit,bool explainDischarge=false) =>
         residentClient!=null?RunResidentActionAsync(PanelOperation.SetBatteryLimit,limit):RunDeviceCommand(()=>devices.SetChargeLimitAsync(limit),
             explainDischarge?"充电上限已回读确认；已有电量不会主动下降。":"充电上限已回读确认。",
             "Core 已发送充电上限命令。");
+#endif
 
-    private Task ToggleFanBoost(bool? observed) =>
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task ToggleFanBoost(bool? observed) =>
         residentClient!=null?RunResidentActionAsync(PanelOperation.ToggleFanBoost):
         RunDeviceCommand(()=>devices.ToggleFanBoostAsync(observed),"强冷状态已回读确认。","Core 已发送强冷命令。");
+#endif
 
-    private async Task RunDeviceCommand(Func<Task<DeviceCommandResult>> command,string confirmed,string sent)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunDeviceCommand(Func<Task<DeviceCommandResult>> command,string confirmed,string sent)
     {
         if(closed||exitRequested||sessionEnding||settingsDataBusy||dataStorageExitPending||DeveloperLayoutPreview)return;
         managedHardwareActions++;
@@ -139,8 +203,12 @@ public sealed partial class MainWindow
         }
         finally{managedHardwareActions--;if(!closed){UpdateControlValues();Tick();}}
     }
+#endif
 
-    private async Task<PerformanceResult> RunPerformance(Func<Task<PerformanceResult>> command, string success,
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task<PerformanceResult> RunPerformance(Func<Task<PerformanceResult>> command, string success,
         string? rejectionTitle=null)
     {
         if(closed||exitRequested||sessionEnding||settingsDataBusy||dataStorageExitPending||DeveloperLayoutPreview)
@@ -181,23 +249,35 @@ public sealed partial class MainWindow
         }
         finally{managedHardwareActions--;if(!closed){UpdateControlValues();Tick();}}
     }
+#endif
 
-    private void ShowHardwareSuccess(string message,string? warning=null)
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ShowHardwareSuccess(string message,string? warning=null)
     {
         hardwareMessage=warning==null?message:message+" "+warning;
         controlAt=DateTimeOffset.Now;ecEnabled=true;lastEc=DateTimeOffset.MinValue;
         if(hardware.State is {} state)ec=ec with{BatteryLimit=state.Upper,FanBoost=state.FanBoost};
         if(actions.Count>128)actions.RemoveRange(0,actions.Count-128);
     }
+#endif
 
-    private async Task ShowHardwareFailure(Exception error)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ShowHardwareFailure(Exception error)
     {
         bool active=hardware.Active;
         hardwareMessage=active?"本次设置未完成，硬件仍已接管。":"操作已停止，请重新读取并接管。";
         actions.Add($"{DateTimeOffset.Now:O} hardware operation stopped: {error.Message}");
         if(!closed&&!exitRequested)await ShowMessage("设置未完成",error.Message+"\n\n"+(active?"硬件仍已接管，可继续使用其他已支持功能。":"请在设置中关闭再打开硬件接管，重新读取当前状态。"));
     }
-    private void UpdateControlValues()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateControlValues()
     {
         SynchronizeModeKeyMonitor();
         RefreshPaintedState();
@@ -219,4 +299,6 @@ public sealed partial class MainWindow
         }
         UpdateQuickActions();UpdateCompactValues();UpdateExtraSwitchButtons();ObserveHardwareOsd();UpdateOverviewValues();
     }
+#endif
+
 }

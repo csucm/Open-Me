@@ -1,4 +1,7 @@
 //! SDK 1.2 transport. Untrusted code runs only in the verified AppContainer.
+//! Shared lease revocation may precede actor admission so queued work cannot
+//! outrun consent withdrawal. It never grants a hardware bypass: dispatch and
+//! the actor both check authorization, then reuse the single hardware session.
 use super::{
     models::*,
     package::Package,
@@ -226,23 +229,9 @@ impl Shared {
             .values()
             .any(|l| l.allows(SUMMARY) && l.summary.load(Ordering::Acquire))
     }
-    pub fn publish_summary(&self, v: &Value) {
-        if !v.is_object() {
-            return;
-        }
-        let fields = [
-            ("sampledAt", "SampledAt"),
-            ("cpuPercent", "CpuPercent"),
-            ("usedMemoryGiB", "UsedMemoryGiB"),
-            ("totalMemoryGiB", "TotalMemoryGiB"),
-            ("batteryPercent", "BatteryPercent"),
-            ("onAc", "OnAc"),
-            ("charging", "Charging"),
-        ];
-        let mut v2 = json!({});
-        for (a, b) in fields {
-            v2[a] = v[b].clone();
-        }
+    pub(in crate::resident) fn publish_summary(&self, summary: Option<&super::super::state_snapshot::SystemSummaryFact>) {
+        let Some(summary) = summary else { return; };
+        let v2 = super::super::projection::project_plugin_summary(summary);
         *self
             .latest_summary
             .lock()
@@ -281,16 +270,11 @@ impl Shared {
             }
         }
     }
-    pub fn project(&self, v: &mut Value) {
+    pub(in crate::resident) fn projection(&self) -> super::super::state_snapshot::PluginProjection {
         let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         let revision = self.revision.load(Ordering::Acquire);
-        v["RunningBackgroundPlugins"] = json!(leases
-            .values()
-            .filter(|l| l.background && l.active.load(Ordering::Acquire))
-            .count());
-        v["PluginRevision"] = json!(revision);
-        v["PluginCatalogRevision"] = json!(revision);
-        v["Revision"] = json!(v["Revision"].as_u64().unwrap_or(0).wrapping_add(revision));
+        super::super::state_snapshot::PluginProjection { running_background:leases.values()
+            .filter(|l| l.background && l.active.load(Ordering::Acquire)).count(), revision }
     }
     pub fn navigation(&self) -> Option<u32> {
         let (id, digest, page) = self
@@ -586,6 +570,17 @@ fn limited(last: &mut Option<Instant>, ms: u64) -> bool {
 fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
+pub(crate) fn navigation_destination(page: &str) -> Option<u32> {
+    match page {
+        "overview" => Some(1),
+        "display" => Some(2),
+        "power" => Some(3),
+        "devices" => Some(4),
+        "settings" => Some(5),
+        _ => None,
+    }
+}
+
 fn dispatch(
     l: &Arc<Lease>,
     client: &Client,
@@ -604,7 +599,7 @@ fn dispatch(
             json!({"api":{"major":1,"minor":2},"capabilities":l.requested.iter().map(|p|{let available=l.allows(p)&&super::capabilities::available(p,&client.raw_read());json!({"id":p,"available":available,"unavailableReason":if available{Value::Null}else{json!("not_granted_or_unavailable")}})}).collect::<Vec<_>>()})
         }
         "capabilities.catalog" => super::capabilities::catalog(&client.raw_read()),
-        "ui.theme.schema" => super::capabilities::theme_schema(client.raw_read()["Accepting"] == true),
+        "ui.theme.schema" => super::capabilities::theme_schema(client.raw_read().accepting),
         "state.subscribe" | "state.unsubscribe" => {
             let topic: Topic = decode(&m.payload)?;
             let (on, permission, flag, method) = match topic.topic.as_str() {
@@ -702,12 +697,8 @@ fn dispatch(
                 if !shared.foreground.load(Ordering::Acquire) {
                     return Ok(result(false, "navigation_unavailable"));
                 }
-                let page = match a.arguments["page"].as_str() {
-                    Some("overview") => 1,
-                    Some("display") => 2,
-                    Some("power") => 3,
-                    Some("devices") => 4,
-                    Some("settings") => 5,
+                let page = match a.arguments["page"].as_str().and_then(navigation_destination) {
+                    Some(page) => page,
                     _ => return Ok(result(false, "unsupported_action")),
                 };
                 *shared.navigation.lock().unwrap_or_else(|e| e.into_inner()) =

@@ -55,7 +55,7 @@ public sealed partial class ReleaseUpdater
         string encoded = content.RootElement.GetProperty("content").GetString() ?? "";
         if (encoded.Length > 2 * 1024 * 1024) throw new IOException("国内更新清单超过大小限制。");
         var result = ParseSignedCatalog(Encoding.UTF8.GetString(Convert.FromBase64String(encoded)), current);
-        DiagnosticLog.Record("update.catalog.domestic.verified", new { version = result?.Version.ToString() });
+        DiagnosticLog.Record("update.catalog.domestic.verified", new System.Text.Json.Nodes.JsonObject { ["version"] = result?.Version.ToString() });
         return result;
     }
 }

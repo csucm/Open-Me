@@ -1,46 +1,92 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using System.Diagnostics;
 using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private TuningPresetStore? localTuningPresetStore;
-    private TuningPresetStore tuningPresetStore => residentClient == null
+    
+#if !RESIDENT_PANEL_HOST
+private TuningPresetStore? localTuningPresetStore;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TuningPresetStore tuningPresetStore => residentClient == null
         ? localTuningPresetStore ??= new()
         : throw new InvalidOperationException("常驻后台负责调校预设文件。");
+#endif
+
     private readonly List<TuningPreset> tuningPresets=[];
-    private TuningPreset[] tuningBuiltinDefaults=[];
+    
+#if !RESIDENT_PANEL_HOST
+private TuningPreset[] tuningBuiltinDefaults=[];
+#endif
+
     private string? tuningPresetId;
     private TuningPreset? SelectedTuningPreset=>tuningPresets.FirstOrDefault(p=>p.Id==tuningPresetId);
-    private TuningPreset? FactoryBalancedTuningPreset=>tuningBuiltinDefaults.FirstOrDefault(p=>p.Id=="preset_balance");
+    
+#if !RESIDENT_PANEL_HOST
+private TuningPreset? FactoryBalancedTuningPreset=>tuningBuiltinDefaults.FirstOrDefault(p=>p.Id=="preset_balance");
+#endif
 
-    private TuningPreset CreateManualTuningSource(TuningSnapshot state)
+
+    
+#if !RESIDENT_PANEL_HOST
+private TuningPreset CreateManualTuningSource(TuningSnapshot state)
     {
         var balanced=FactoryBalancedTuningPreset??throw new InvalidOperationException("请先读取本机内置方案。");
         return TuningPresetStore.CreateManualSource(balanced,state);
     }
+#endif
 
-    private void InitializeTuningPresets(JsonElement originals,TuningSnapshot state)
+
+    
+#if !RESIDENT_PANEL_HOST
+private void InitializeTuningPresets(JsonElement originals,TuningSnapshot state)
     {
         var defaults=originals.EnumerateArray().Select(p=>TuningPresetStore.FromOriginal(p,state,true)).ToArray();
         tuningBuiltinDefaults=defaults;tuningPresets.Clear();tuningPresets.AddRange(tuningPresetStore.Load(defaults,state));tuningPresetId=AppData.Load().SelectedTuningPreset;
     }
-    private void RememberPresetDraft()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RememberPresetDraft()
     {
         int index=tuningPresets.FindIndex(p=>p.Id==tuningPresetId);
         if(index>=0&&tuningDraft!=null)tuningPresets[index]=tuningPresets[index] with{Profile=tuningDraft.Copy()};
     }
-    private void RefreshTuningPanel(){if(!uiReviewMode)AppData.Update(p=>p with{SelectedTuningPreset=tuningPresetId});if(!closed&&tuningPanel!=null)FillTuningEditor(tuningPanel);}
-    private async Task<string?> AskPresetName(string title,string initial)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RefreshTuningPanel(){if(!uiReviewMode)AppData.Update(p=>p with{SelectedTuningPreset=tuningPresetId});if(!closed&&tuningPanel!=null)FillTuningEditor(tuningPanel);}
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task<string?> AskPresetName(string title,string initial)
     {
         var input=new TextBox{Text=initial,MaxLength=12,PlaceholderText="1–12个字符"};
         var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title=title,Content=input,PrimaryButtonText="保存",CloseButtonText="取消",DefaultButton=ContentDialogButton.Primary};
         return await dialog.ShowAsync()==ContentDialogResult.Primary?TuningPresetStore.ValidName(input.Text):null;
     }
-    private ContentControl TuningPresetToolbar(StackPanel host,TuningSnapshot state)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private ContentControl TuningPresetToolbar(StackPanel host,TuningSnapshot state)
     {
         var choice=new ComboBox{MinWidth=180,HorizontalAlignment=HorizontalAlignment.Stretch,ItemsSource=tuningPresets.ToArray(),SelectedItem=SelectedTuningPreset,PlaceholderText="当前硬件参数（未选方案）"};
         choice.SelectionChanged+=(_,_)=>
@@ -95,6 +141,8 @@ public sealed partial class MainWindow
         },SelectedTuningPreset?.BuiltIn==false);
         var body=SuiteVisuals.Stack(0,SuiteSettingRow("当前方案","选择方案仅载入草稿。",choice),SuiteVisuals.Rule(tools));return new ContentControl{Content=DetailSection("方案与草稿",body),HorizontalContentAlignment=HorizontalAlignment.Stretch};
     }
+#endif
+
     private async Task SaveJsonFile(string name,string content)
     {
         var picker=new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id){SuggestedFileName=Path.GetFileNameWithoutExtension(name)};

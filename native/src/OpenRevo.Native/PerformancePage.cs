@@ -1,12 +1,45 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private string PerformanceName=>PanelMode switch{1=>"办公",2=>"均衡",3=>"狂暴",4=>"自定义",_=>"待读取"};
-    private async Task ApplySavedPerformance(int mode)
+    
+#if RESIDENT_PANEL_HOST
+private async Task ApplySavedPerformance(int mode)
+    {
+        {
+            if (PanelTuningBusy)
+                return;
+            if (mode != (int)PerformanceMode.Custom)
+            {
+                await RunResidentActionAsync(PanelOperation.SelectMode, mode);
+                return;
+            }
+
+            var reply = await SendResidentAsync(PanelOperation.SelectMode, mode);
+            if (closed || residentDetaching)
+                return;
+            if (reply.Outcome == PanelOutcome.Rejected && reply.Tuning is { Declared: { Saved: null } } available)
+            {
+                LoadResidentCatalog(available);
+                tuningDraft = null;
+                tuningStatus = "已读取设备声明的调校范围。";
+                OpenTuning(readAutomatically: false);
+            }
+            else if (reply.Outcome is PanelOutcome.Rejected or PanelOutcome.Busy or PanelOutcome.Unknown or PanelOutcome.ConfigurationSaveFailed)
+                await ShowMessage("自定义模式未应用", reply.Message ?? "请刷新设备状态后重试。");
+            return;
+        }
+    }
+#else
+private async Task ApplySavedPerformance(int mode)
     {
         if (residentClient != null)
         {
@@ -37,7 +70,11 @@ public sealed partial class MainWindow
             custom?"自定义模式未应用":null);
         if(!closed&&result.Outcome==PerformanceOutcome.NeedsPreset)OpenTuning();
     }
-    private FrameworkElement PerformanceChoices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement PerformanceChoices()
     {
         string[] labels=["办公","均衡","狂暴","自定义"],icons=["mode-office","mode-balanced","mode-performance","mode-custom"];
         var grid=new Grid{ColumnSpacing=6};performanceButtons.Clear();
@@ -57,4 +94,6 @@ public sealed partial class MainWindow
         }
         return grid;
     }
+#endif
+
 }

@@ -1,8 +1,12 @@
 //! On-demand updates reuse the existing verifier/downloader in the brief Tools process.
+//! Updates owns worker state and verified payload intent; the actor coordinates
+//! admission shutdown and resource settlement before finish may install. A UI
+//! progress projection is not proof of verified payload or completed installation.
 use super::{
     hardware::{Outcome, Receipt},
     tools,
 };
+use crate::transport_contract::PanelApplicationRequest;
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -12,6 +16,96 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+// Per-value budgets for the published display text, including JSON quotes.
+const RELEASE_NOTES_JSON_BYTES: usize = 8 * 1024;
+const UPDATE_MESSAGE_JSON_BYTES: usize = 2 * 1024;
+
+fn bound_update_text(value: &mut Value, json_budget: usize) {
+    let Some(text) = value.as_str() else { return; };
+    const ELLIPSIS: char = '…';
+    let mut remaining = json_budget - 2;
+    let mut prefix_end = 0;
+    for (offset, ch) in text.char_indices() {
+        let escaped_len = match ch {
+            '"' | '\\' | '\u{0008}' | '\u{000c}' | '\n' | '\r' | '\t' => 2,
+            '\u{0000}'..='\u{001f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if escaped_len > remaining {
+            let mut bounded = text[..prefix_end].to_owned();
+            bounded.push(ELLIPSIS);
+            *value = Value::String(bounded);
+            return;
+        }
+        remaining -= escaped_len;
+        if remaining >= ELLIPSIS.len_utf8() {
+            prefix_end = offset + ch.len_utf8();
+        }
+    }
+}
+
+// The actor receives only named application actions; Tools JSON is built at its boundary.
+pub(crate) enum ApplicationCommand {
+    CheckUpdate,
+    DownloadUpdate,
+    CancelUpdate,
+    OpenUpdateDirectory,
+    ReadStartup,
+    SetStartup { enabled: bool },
+    ShowTrayMenu,
+    ReadUpdatePreferences,
+    SetUpdateAutoCheck { enabled: bool },
+    MarkUpdateShown { release_tag: String },
+}
+impl ApplicationCommand {
+    pub(super) fn code(&self) -> i32 {
+        match self {
+            Self::CheckUpdate => 1,
+            Self::DownloadUpdate => 2,
+            Self::CancelUpdate => 3,
+            Self::OpenUpdateDirectory => 4,
+            Self::ReadStartup => 5,
+            Self::SetStartup { .. } => 6,
+            Self::ShowTrayMenu => 7,
+            Self::ReadUpdatePreferences => 8,
+            Self::SetUpdateAutoCheck { .. } => 9,
+            Self::MarkUpdateShown { .. } => 10,
+        }
+    }
+    fn tools_request(&self) -> Option<(&'static str, Value)> {
+        let (operation, enabled, release_tag) = match self {
+            Self::OpenUpdateDirectory => ("update-directory", None, None),
+            Self::ReadStartup => ("startup", None, None),
+            Self::SetStartup { enabled } => ("startup", Some(*enabled), None),
+            Self::ReadUpdatePreferences => ("update-preferences", None, None),
+            Self::SetUpdateAutoCheck { enabled } => ("update-preferences", Some(*enabled), None),
+            Self::MarkUpdateShown { release_tag } =>
+                ("update-preferences", None, Some(release_tag.as_str())),
+            Self::CheckUpdate | Self::DownloadUpdate | Self::CancelUpdate | Self::ShowTrayMenu =>
+                return None,
+        };
+        Some((operation, json!({
+            "Action": self.code(), "Enabled": enabled, "ReleaseTag": release_tag,
+        })))
+    }
+}
+pub(super) fn application_command(request: &PanelApplicationRequest) -> Option<ApplicationCommand> {
+    if !request.valid() { return None; }
+    Some(match request.action.0 {
+        1 => ApplicationCommand::CheckUpdate,
+        2 => ApplicationCommand::DownloadUpdate,
+        3 => ApplicationCommand::CancelUpdate,
+        4 => ApplicationCommand::OpenUpdateDirectory,
+        5 => ApplicationCommand::ReadStartup,
+        6 => ApplicationCommand::SetStartup { enabled: request.enabled? },
+        7 => ApplicationCommand::ShowTrayMenu,
+        8 => ApplicationCommand::ReadUpdatePreferences,
+        9 => ApplicationCommand::SetUpdateAutoCheck { enabled: request.enabled? },
+        10 => ApplicationCommand::MarkUpdateShown { release_tag: request.release_tag.as_ref()?.clone() },
+        _ => return None,
+    })
+}
 pub struct Shared {
     pub state: Mutex<Value>,
     release: Mutex<Value>,
@@ -35,7 +129,13 @@ impl Shared {
         self.revision.fetch_add(1, Ordering::AcqRel);
         (self.changed)();
     }
-    fn publish(&self, v: Value) {
+    fn publish(&self, mut v: Value) {
+        if let Some(notes) = v.get_mut("ReleaseNotes") {
+            bound_update_text(notes, RELEASE_NOTES_JSON_BYTES);
+        }
+        if let Some(message) = v.get_mut("Message") {
+            bound_update_text(message, UPDATE_MESSAGE_JSON_BYTES);
+        }
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = v;
         self.signal();
     }
@@ -111,10 +211,9 @@ impl Updates {
             }
         }
     }
-    pub fn execute(&mut self, request: Value) -> Receipt {
+    pub fn execute(&mut self, command: ApplicationCommand) -> Receipt {
         self.reap();
-        let action = request["Action"].as_u64().unwrap_or(0);
-        if action == 3 {
+        if matches!(command, ApplicationCommand::CancelUpdate) {
             self.cancel();
             if self.worker.is_none() {
                 if let Err(error) = self.clean_cache() {
@@ -129,14 +228,7 @@ impl Updates {
         if !self.installed {
             return Receipt::error(Outcome::Rejected, "当前没有有效安装登记");
         }
-        if matches!(action, 4..=6 | 8..=10) {
-            let operation = if action == 4 {
-                "update-directory"
-            } else if action >= 8 {
-                "update-preferences"
-            } else {
-                "startup"
-            };
+        if let Some((operation, request)) = command.tools_request() {
             return match tools::call(
                 operation,
                 request,
@@ -145,7 +237,7 @@ impl Updates {
                 |_| {},
             ) {
                 Ok(v) => {
-                    let mut r = Receipt::new(if action == 6 {
+                    let mut r = Receipt::new(if matches!(command, ApplicationCommand::SetStartup { .. }) {
                         Outcome::ReadbackConfirmed
                     } else {
                         Outcome::Applied
@@ -156,13 +248,19 @@ impl Updates {
                 Err(e) => Receipt::error(Outcome::Rejected, e),
             };
         }
-        if !matches!(action, 1 | 2) {
-            return Receipt::new(Outcome::Rejected);
-        }
+        let checking = match command {
+            ApplicationCommand::CheckUpdate => true,
+            ApplicationCommand::DownloadUpdate => false,
+            ApplicationCommand::CancelUpdate | ApplicationCommand::OpenUpdateDirectory
+            | ApplicationCommand::ReadStartup | ApplicationCommand::SetStartup { .. }
+            | ApplicationCommand::ShowTrayMenu | ApplicationCommand::ReadUpdatePreferences
+            | ApplicationCommand::SetUpdateAutoCheck { .. } | ApplicationCommand::MarkUpdateShown { .. } =>
+                return Receipt::new(Outcome::Rejected),
+        };
         if self.worker.is_some() || self.shared.verified() {
             return Receipt::new(Outcome::Busy);
         }
-        let payload = if action == 2 {
+        let payload = if !checking {
             self.cache_dirty = true;
             let release = self
                 .shared
@@ -181,21 +279,21 @@ impl Updates {
         let cancel = Arc::new(AtomicBool::new(false));
         let child_cancel = cancel.clone();
         let mut state = self.shared.snapshot();
-        state["Phase"] = json!(if action == 1 { 1 } else { 4 });
-        state["Percent"] = if action == 2 { json!(0) } else { Value::Null };
+        state["Phase"] = json!(if checking { 1 } else { 4 });
+        state["Percent"] = if !checking { json!(0) } else { Value::Null };
         state["Message"] = Value::Null;
         self.shared.publish(state);
         let spawn = thread::Builder::new()
             .name("OpenRevo.Update.Tool".into())
             .spawn(move || {
                 let result = tools::call(
-                    if action == 1 {
+                    if checking {
                         "update-check"
                     } else {
                         "update-download"
                     },
                     payload,
-                    Some(Duration::from_secs(if action == 1 { 30 } else { 1250 })),
+                    Some(Duration::from_secs(if checking { 30 } else { 1250 })),
                     Some(&child_cancel),
                     |v| {
                         if v["Update"].is_object() && !child_cancel.load(Ordering::Acquire) {
@@ -211,7 +309,7 @@ impl Updates {
                 }
                 match result {
                     Ok(v) => {
-                        if action == 1 {
+                        if checking {
                             *shared.release.lock().unwrap_or_else(|e| e.into_inner()) =
                                 v["Release"].clone();
                         } else {

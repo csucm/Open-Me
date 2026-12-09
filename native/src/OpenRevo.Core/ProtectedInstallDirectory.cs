@@ -18,7 +18,9 @@ internal static class ProtectedInstallDirectory
         Check(directory);
         if (preflight && !InstalledLaunchTasks.HasInstallation(directory.FullName) &&
             directory.EnumerateFileSystemInfos().Any(item => item is not DirectoryInfo ||
-                !string.Equals(item.Name, "plugins", StringComparison.OrdinalIgnoreCase)))
+                !(string.Equals(item.Name, "plugins", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(item.Name, "data", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(item.Name, "maintenance", StringComparison.OrdinalIgnoreCase))))
             throw new IOException("该目录存在未登记的文件。请使用 Open-Revo 已登记的安装目录。");
         CheckTree(directory, top: true);
         InstalledLaunchTasks.RequireOwner(directory.FullName, allowNew: create);
@@ -52,6 +54,15 @@ internal static class ProtectedInstallDirectory
         directory.Create(security);
     }
 
+    internal static void ProtectLegacyRoot(string path)
+    {
+        CheckLocation(path);
+        var security = new DirectorySecurity();
+        security.SetSecurityDescriptorSddlForm(ProtectedAcl);
+        new DirectoryInfo(path).SetAccessControl(security);
+        Check(new DirectoryInfo(path));
+    }
+
     internal static void EnableDataFolder(string path, string name)
     {
         var folder = new DirectoryInfo(Path.Combine(path, name));
@@ -73,6 +84,19 @@ internal static class ProtectedInstallDirectory
         Check(directory);
         foreach (var item in directory.EnumerateFileSystemInfos())
         {
+            // Archives are never executable payload. Check their protected root,
+            // as for data/plugins, without treating user data as trusted code.
+            bool maintenance = directory.Name.Equals("maintenance", StringComparison.OrdinalIgnoreCase);
+            bool dataArchive = directory.Name.Equals("data-backups", StringComparison.OrdinalIgnoreCase) &&
+                directory.Parent?.Name.Equals("maintenance", StringComparison.OrdinalIgnoreCase) == true;
+            bool legacyArchive = directory.Name.Equals("previous", StringComparison.OrdinalIgnoreCase) &&
+                directory.Parent?.Name.Equals("maintenance", StringComparison.OrdinalIgnoreCase) == true;
+            if (item is DirectoryInfo && (dataArchive || legacyArchive ||
+                maintenance && item.Name.StartsWith("data-import-", StringComparison.OrdinalIgnoreCase)))
+            {
+                Check(item, writableContents: true);
+                continue;
+            }
             if (top && item is DirectoryInfo &&
                 (string.Equals(item.Name, "plugins", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(item.Name, "data", StringComparison.OrdinalIgnoreCase)))

@@ -6,8 +6,14 @@ using Windows.Foundation;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private readonly List<object> desktopAlignmentSamples=[];
-    private void AuditDesktopAlignment(string name,Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private readonly List<object> desktopAlignmentSamples=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void AuditDesktopAlignment(string name,Action<string,bool> check)
     {
         var pairs=DetailDescendants(page).OfType<FrameworkElement>().SelectMany(element=>element.Tag switch
         {DesktopAlignment pair=>new[]{pair},DesktopAlignment[] group=>group,_=>Array.Empty<DesktopAlignment>()})
@@ -26,5 +32,7 @@ public sealed partial class MainWindow
         check(name+" icon/text and row controls share their intended centers",pairs.All(pair=>pair.delta<=1.5));
         desktopAlignmentSamples.Add(new{name,currentPage,customTuningOpen,colorTuningOpen,width=page.ActualWidth,pairCount=pairs.Length,pairs});
     }
+#endif
+
 }
 

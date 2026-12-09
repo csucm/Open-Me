@@ -315,37 +315,27 @@ impl MechrevoHardwareHAL for DeclarativeHardwareDriver {
     }
 
     fn set_monochrome_backlight(&self, level: u8) -> Result<(), HalError> {
-        for channel in self.manifest.channels.values() {
-            match channel {
-                ChannelDef::WmiIp3 => {
-                    let ok = crate::driver::wmi_ip3::ip3_set_keyboard_backlight_level(level);
-                    return if ok {
-                        Ok(())
-                    } else {
-                        Err(HalError::RegisterAccessFailed("WmiIp3 backlight write failed".into()))
-                    };
-                }
-                ChannelDef::WmiMailbox { .. } => {
-                    if let Some(ActionDef::BufferInvoke { input, channel, .. }) =
-                        self.manifest.actions.get("set_keyboard_backlight")
-                    {
-                        let u8_bytes: Vec<u8> = input
-                            .iter()
-                            .map(|v| {
-                                if v.as_str() == Some("{val}") {
-                                    level
-                                } else {
-                                    v.as_u64().unwrap_or(0) as u8
-                                }
-                            })
-                            .collect();
-                        let _ = self.execute_channel_action(channel.as_deref(), &u8_bytes)?;
-                        crate::log_info!("DECLARATIVE_HAL", "Set monochrome backlight to level {} via manifest action", level);
-                        return Ok(());
-                    }
-                }
-                _ => {}
-            }
+        if !self.manifest.capabilities.rgb_keyboard.as_ref()
+            .is_some_and(|keyboard| keyboard.monochrome_levels().contains(&level)) {
+            return Err(HalError::UnsupportedModel("Unsupported monochrome level".into()));
+        }
+        // Read and write select the same explicit action first. A mixed-channel
+        // manifest must not pick IP3 according to HashMap iteration order.
+        if let Some(ActionDef::BufferInvoke { input, channel, .. }) =
+            self.manifest.actions.get("set_keyboard_backlight")
+        {
+            let bytes: Vec<u8> = input.iter().map(|value| {
+                if value.as_str() == Some("{val}") { level } else { value.as_u64().unwrap_or(0) as u8 }
+            }).collect();
+            self.execute_channel_action(channel.as_deref(), &bytes)?;
+            return Ok(());
+        }
+        if self.manifest.channels.values().any(|channel| matches!(channel, ChannelDef::WmiIp3)) {
+            return if crate::driver::wmi_ip3::ip3_set_keyboard_backlight_level(level) {
+                Ok(())
+            } else {
+                Err(HalError::RegisterAccessFailed("WmiIp3 backlight write failed".into()))
+            };
         }
 
         Err(HalError::UnsupportedModel(
@@ -386,10 +376,12 @@ impl MechrevoHardwareHAL for DeclarativeHardwareDriver {
         if self.manifest.actions.contains_key("get_keyboard_backlight") {
             let level = self.read_declared_byte("get_keyboard_backlight", "level")?;
             let keyboard = self.manifest.capabilities.rgb_keyboard.as_ref()?;
-            return (level == 0 || keyboard.steps.contains(&level)).then_some(level);
+            return keyboard.monochrome_levels().contains(&level).then_some(level);
         }
         if self.manifest.channels.values().any(|channel| matches!(channel, ChannelDef::WmiIp3)) {
-            return crate::driver::wmi_ip3::ip3_get_keyboard_backlight_level();
+            let level = crate::driver::wmi_ip3::ip3_get_keyboard_backlight_level()?;
+            return self.manifest.capabilities.rgb_keyboard.as_ref()?
+                .monochrome_levels().contains(&level).then_some(level);
         }
         None
     }

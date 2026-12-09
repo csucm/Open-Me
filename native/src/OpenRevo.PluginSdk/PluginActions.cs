@@ -12,15 +12,17 @@ public static class PluginActions
         CancellationToken cancellationToken = default)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-        return context.ExecuteAsync("performance.set", JsonSerializer.SerializeToElement(new { mode = (int)mode }), cancellationToken);
+        return context.ExecuteAsync("performance.set", JsonSerializer.SerializeToElement(
+            new System.Text.Json.Nodes.JsonObject { ["mode"] = (int)mode }, PluginJsonContext.Default.JsonObject), cancellationToken);
     }
     public static Task<PluginResult> SetFanBoostAsync(this IPluginContext context, bool enabled,
         CancellationToken cancellationToken = default) => context.ExecuteAsync("fanBoost.set",
-            JsonSerializer.SerializeToElement(new { enabled }), cancellationToken);
+            JsonSerializer.SerializeToElement(new System.Text.Json.Nodes.JsonObject { ["enabled"] = enabled }, PluginJsonContext.Default.JsonObject), cancellationToken);
     public static Task<PluginResult> SetBatteryLimitAsync(this IPluginContext context, PluginBatteryLimit limit,
         CancellationToken cancellationToken = default)
     {
         if (!Enum.IsDefined(limit)) throw new ArgumentOutOfRangeException(nameof(limit));
-        return context.ExecuteAsync("battery.limit.set", JsonSerializer.SerializeToElement(new { percent = (int)limit }), cancellationToken);
+        return context.ExecuteAsync("battery.limit.set", JsonSerializer.SerializeToElement(
+            new System.Text.Json.Nodes.JsonObject { ["percent"] = (int)limit }, PluginJsonContext.Default.JsonObject), cancellationToken);
     }
 }

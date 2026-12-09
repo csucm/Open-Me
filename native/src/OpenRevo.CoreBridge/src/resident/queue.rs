@@ -16,6 +16,8 @@ pub struct Ticket {
     generation: u64,
     cancelled: Arc<AtomicBool>,
 }
+// Dropping this guard ends ownership of the admitted transaction, not just a wait.
+#[must_use = "hold the admission guard until the entire transaction settles"]
 pub struct Accepted(Admission);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Denied {

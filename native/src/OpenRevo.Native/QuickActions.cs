@@ -1,42 +1,91 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private bool keepAwakeEnabled=>residentClient!=null?residentSnapshot?.KeepAwake==true:hardwareRuntime.SessionPower.KeepAwakeEnabled;
-    private void RestoreScreenRequestOnInput()
+    
+#if RESIDENT_PANEL_HOST
+private bool keepAwakeEnabled => residentSnapshot?.KeepAwake == true;
+#else
+private bool keepAwakeEnabled=>residentClient!=null?residentSnapshot?.KeepAwake==true:hardwareRuntime.SessionPower.KeepAwakeEnabled;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RestoreScreenRequestOnInput()
     {
         try{hardwareRuntime.SessionPower.RestoreOnInput();}
         catch(Exception error){actions.Add("屏幕唤醒："+error.Message);}
     }
+#endif
+
     private readonly Dictionary<string,Button> quickButtons=[];
     private sealed record QuickState(bool? Camera,bool CameraAvailable,bool? Microphone,bool? WinLocked)
     {
-        internal CameraState? WindowsDevice { get; init; }
+        #if !RESIDENT_PANEL_HOST
+internal CameraState? WindowsDevice { get; init; }
+#endif
         internal int WinGeneration { get; init; }
     }
     private QuickState quickState=new(null,false,null,null);
-    private Task<QuickState>? quickRead;
-    private int quickGeneration,quickReadGeneration;
-    private DateTimeOffset lastQuickRead;
-    private bool quickBusy;
-    private object? cameraWindowsDiagnostics;
-    private QuickState ReadQuickState()
+    
+#if !RESIDENT_PANEL_HOST
+private Task<QuickState>? quickRead;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private int quickGeneration,quickReadGeneration;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset lastQuickRead;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool quickBusy;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private object? cameraWindowsDiagnostics;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private QuickState ReadQuickState()
     {
         int winGeneration=winStateGeneration;
         return ToQuickState(hardwareRuntime.Switches.ReadShortcuts(),winGeneration);
     }
-    private QuickState ToQuickState(DeviceShortcutRead result,int winGeneration)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private QuickState ToQuickState(DeviceShortcutRead result,int winGeneration)
     {
         cameraWindowsDiagnostics=result.CameraDiagnostics;
         return new(result.Camera,result.CameraAvailable,result.Microphone,result.WinLocked)
             {WindowsDevice=result.WindowsDevice,WinGeneration=winGeneration};
     }
-    private void ApplyQuickRead(QuickState value)=>quickState=value with
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ApplyQuickRead(QuickState value)=>quickState=value with
     {WinLocked=value.WinGeneration==winStateGeneration&&requestedWinLocked==null?value.WinLocked:quickState.WinLocked};
-    private void SampleQuickActions()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SampleQuickActions()
     {
         if(quickRead is {IsCompleted:true})
         {
@@ -46,7 +95,11 @@ public sealed partial class MainWindow
         if(!quickBusy && requestedWinLocked==null && !hardwareBusy && !gpuChanging && quickRead==null && DateTimeOffset.Now-lastQuickRead>TimeSpan.FromSeconds(6))
         {lastQuickRead=DateTimeOffset.Now;quickReadGeneration=quickGeneration;quickRead=Task.Run(ReadQuickState);}
     }
-    private Button QuickActionButton(string key)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Button QuickActionButton(string key)
     {
         var button=Ui.Button("",async(_,_)=>await RunQuickAction(key));
         ToolTipService.SetToolTip(button,key switch
@@ -59,7 +112,11 @@ public sealed partial class MainWindow
         });
         quickButtons[key]=button;UpdateQuickActions();return button;
     }
-    private void UpdateQuickActions()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateQuickActions()
     {
         foreach(var(key,button)in quickButtons)
         {
@@ -83,7 +140,19 @@ public sealed partial class MainWindow
             if(selected)button.Style=(Style)Application.Current.Resources["SelectedChoiceStyle"];else button.ClearValue(FrameworkElement.StyleProperty);
         }
     }
-    private async Task RunQuickAction(string key)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task RunQuickAction(string key)
+    {
+        {
+            await RunResidentQuickActionAsync(key);
+            return;
+        }
+    }
+#else
+private async Task RunQuickAction(string key)
     {
         if(residentClient!=null){await RunResidentQuickActionAsync(key);return;}
         if(key=="win"){await RequestWinToggle();return;}
@@ -116,12 +185,18 @@ public sealed partial class MainWindow
         catch(Exception error){actions.Add(error.ToString());if(!closed)await ShowMessage("设置未完成",error.Message);}
         finally{quickBusy=false;lastQuickRead=DateTimeOffset.Now;if(needsQueue)operationQueue.Release();if(!closed){UpdateQuickActions();UpdateControlValues();}}
     }
-    private async Task<QuickState> ToggleCameraThroughCore()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task<QuickState> ToggleCameraThroughCore()
     {
         int generation=winStateGeneration;
         var result=await hardwareRuntime.Switches.ToggleCameraAsync(quickState.WindowsDevice);
         return ToQuickState(result,generation);
     }
+#endif
+
 }
 
 

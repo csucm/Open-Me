@@ -1,8 +1,12 @@
+//! Central scheduling owns admission, ordering and shutdown, not each business rule.
+//! The actor exclusively holds mutable owners; HAL locks still protect protocol
+//! transactions. See native/OWNERSHIP.md (RC-110) for producers and failure semantics.
 use super::{
-    hardware::{HardwareSession, Outcome, Receipt},
-    policy::Policies,
+    hardware::{DeviceExecution, HardwareSession, Outcome, Receipt, RequestSettlement, SettlementFacts},
+    policy::{DeclaredRestore, Policies},
     queue::{Admission, Denied, Ticket},
 };
+use crate::transport_contract::{PanelDesktopRequest, PanelMaintenanceAction, PanelMaintenanceRequest};
 use openrevo_core::{
     driver::wmi_event_listener::{listen_mode_keys, ModeKeyEvent},
     system::{
@@ -12,6 +16,7 @@ use openrevo_core::{
     },
 };
 use serde_json::{json, Value};
+use super::state_snapshot::*;
 use std::{
     path::PathBuf,
     sync::{
@@ -23,14 +28,89 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Maintenance stays with the actor that owns its storage-exit transaction.
+pub(crate) enum MaintenanceCommand {
+    Read,
+    OpenData,
+    OpenDiagnostics,
+    PrepareMigration,
+    Migrate { destination: String, compact: bool },
+    Reset,
+    ReadReport,
+    SetLogging { level: i32, filter: String },
+}
+impl MaintenanceCommand {
+    fn code(&self) -> i32 {
+        match self {
+            Self::Read => 1,
+            Self::OpenData => 2,
+            Self::OpenDiagnostics => 3,
+            Self::PrepareMigration => 4,
+            Self::Migrate { .. } => 5,
+            Self::Reset => 6,
+            Self::ReadReport => 7,
+            Self::SetLogging { .. } => 8,
+        }
+    }
+    fn to_tools_request(&self) -> PanelMaintenanceRequest {
+        let mut request = PanelMaintenanceRequest {
+            action: PanelMaintenanceAction(self.code()),
+            destination: None, confirmed: false, compact: None,
+            log_level: None, log_filter: None,
+        };
+        match self {
+            Self::Migrate { destination, compact } => {
+                request.destination = Some(destination.clone());
+                request.confirmed = true;
+                request.compact = Some(*compact);
+            }
+            Self::Reset => request.confirmed = true,
+            Self::SetLogging { level, filter } => {
+                request.log_level = Some(*level);
+                request.log_filter = Some(filter.clone());
+            }
+            Self::Read | Self::OpenData | Self::OpenDiagnostics
+            | Self::PrepareMigration | Self::ReadReport => {}
+        }
+        request
+    }
+}
+
+// Tools owns the reply until this boundary; the actor retains only Maintenance.
+// Transfer its potentially large report without serializing another Value copy.
+fn maintenance_payload(mut response: Value) -> Value {
+    let maintenance = response.get_mut("Maintenance").map(Value::take).unwrap_or(Value::Null);
+    let mut payload = serde_json::Map::new();
+    payload.insert("Maintenance".into(), maintenance);
+    Value::Object(payload)
+}
+pub(super) fn maintenance_command(request: &PanelMaintenanceRequest) -> Option<MaintenanceCommand> {
+    if !request.valid() { return None; }
+    Some(match request.action.0 {
+        1 => MaintenanceCommand::Read,
+        2 => MaintenanceCommand::OpenData,
+        3 => MaintenanceCommand::OpenDiagnostics,
+        4 => MaintenanceCommand::PrepareMigration,
+        5 => MaintenanceCommand::Migrate {
+            destination: request.destination.as_ref()?.clone(), compact: request.compact?,
+        },
+        6 => MaintenanceCommand::Reset,
+        7 => MaintenanceCommand::ReadReport,
+        8 => MaintenanceCommand::SetLogging {
+            level: request.log_level?, filter: request.log_filter.as_ref()?.clone(),
+        },
+        _ => return None,
+    })
+}
+
 pub enum Command {
     PluginAction {
         lease: Arc<super::plugins::Lease>,
         action: super::plugins::Action,
     },
-    Plugins(Value),
-    Maintenance(Value),
-    Application(Value),
+    Plugins(super::plugins::PluginCommand),
+    Maintenance(MaintenanceCommand),
+    Application(super::updates::ApplicationCommand),
     FinishPanelDetach(Option<bool>),
     LoadBackgroundPlugins,
     StopBackgroundPlugins,
@@ -41,30 +121,38 @@ pub enum Command {
         dc_confirmed: bool,
     },
     Battery(u8),
+    KeyboardWhite(u8),
+    #[expect(dead_code, reason = "Retained command branch; current producers use ToggleBoost")]
     Boost(bool),
     ToggleBoost,
     ToggleAwake,
     Suspension(bool),
     PowerStatusChanged,
     PhysicalKey(ModeKeyPress),
+    #[expect(dead_code, reason = "Retained command branch; current producers use Desktop policy actions")]
     DesktopPolicy {
         link: bool,
         enabled: bool,
     },
+    #[expect(dead_code, reason = "Retained command branch; current producers use TuningEditor")]
     DeclaredTuning(Value),
+    #[expect(dead_code, reason = "Retained command branch; current producers use TuningEditor")]
     ReadTuning,
     TuningEditor {
-        request: Value,
+        request: super::hardware::TuningCommand,
         upload: Option<Vec<u8>>,
     },
+    #[expect(dead_code, reason = "Retained command branch; current producers use TuningEditor")]
     ApplyTuning {
         baseline: String,
         profile: super::hardware::TuningProfile,
     },
+    #[expect(dead_code, reason = "Retained command branch; current producers use CommitPanelPreference")]
     BatteryPermission(bool),
+    #[expect(dead_code, reason = "Retained command branch; current readers use Client::raw_read")]
     ReadState,
     Desktop {
-        request: Value,
+        request: PanelDesktopRequest,
         upload: Option<Vec<u8>>,
     },
     ReadSwitches,
@@ -78,8 +166,8 @@ pub enum Command {
         target: i32,
         expected: i32,
     },
-    CommitPanelPreference(Value),
-    CommitPanelLayout(Value),
+    CommitPanelPreference(super::panel_settings::PreferenceEdit),
+    CommitPanelLayout(super::panel_settings::LayoutEdit),
     PresentationDemand(u8),
     SetOsdEnabled(bool),
     SetOsdAppearance {
@@ -98,10 +186,60 @@ pub enum Command {
         id: String,
         keep: bool,
     },
+    #[expect(dead_code, reason = "Retained command branch; current producers use Desktop low-refresh actions")]
     LowRefresh(bool),
     DisplayTopologyChanged,
 }
+impl Command {
+    fn diagnostic(&self) -> (&'static str, Value, bool) {
+        match self {
+            Self::KeyboardWhite(level) => ("desktop", json!({"command":"keyboard-white","level":level,"rgb":null,"zone":null,"key":null}), false),
+            Self::Desktop { request, .. } => {
+                let (details, read_only) = request.desktop_diagnostic();
+                ("desktop", details, read_only)
+            },
+            Self::Factory { mode, .. } => ("performance", json!({"mode":mode}), false),
+            Self::Battery(value) => ("battery", json!({"percent":value}), false),
+            Self::Boost(value) => ("fan-boost", json!({"enabled":value}), false),
+            Self::ToggleBoost => ("toggle-fan-boost", Value::Null, false),
+            Self::Takeover => ("takeover", Value::Null, false),
+            Self::Release => ("release", Value::Null, false),
+            Self::SelectGpu { target, expected } => ("gpu", json!({"target":target,"expected":expected}), false),
+            Self::Brightness(value) => ("brightness", json!({"value":value}), false),
+            Self::ToggleCamera => ("camera", Value::Null, false),
+            Self::ToggleMicrophone => ("microphone", Value::Null, false),
+            Self::ToggleWinLock => ("win-lock", Value::Null, false),
+            Self::ToggleOverviewSwitch(id) => ("switch", json!({"id":id}), false),
+            Self::DeclaredFnLock(value) => ("fn-lock", json!({"enabled":value}), false),
+            Self::ToggleAwake => ("keep-awake", Value::Null, false),
+            Self::DesktopPolicy { link, enabled } => ("desktop-policy", json!({"link":link,"enabled":enabled}), false),
+            Self::Suspension(value) => ("suspension", json!({"sleeping":value}), false),
+            Self::BeginRefresh { expected, target } => ("refresh-trial", json!({"target":target,"expected":expected}), false),
+            Self::FinishRefresh { keep, .. } => ("refresh-confirm", json!({"keep":keep}), false),
+            Self::LowRefresh(value) => ("low-refresh", json!({"enabled":value}), false),
+            Self::Maintenance(request) => ("maintenance", json!({"action":request.code()}), false),
+            Self::Application(action) => ("application", json!({"action":action.code()}), false),
+            Self::Plugins(_) => ("plugins", json!({"action":Value::Null}), false),
+            Self::TuningEditor { request, .. } => ("tuning-editor", json!({"action":request.action_code()}), false),
+            Self::ApplyTuning { .. } | Self::DeclaredTuning(_) => ("apply-tuning", Value::Null, false),
+            Self::PhysicalKey(_) => ("physical-key", Value::Null, false),
+            Self::PluginAction { .. } => ("plugin-action", Value::Null, false),
+            Self::CommitPanelPreference(_) => ("preference", Value::Null, false),
+            Self::CommitPanelLayout(_) => ("layout", Value::Null, false),
+            Self::BatteryPermission(value) => ("battery-permission", json!({"enabled":value}), false),
+            Self::SetOsdEnabled(value) => ("osd", json!({"enabled":value}), false),
+            Self::SetOsdAppearance { .. } => ("osd-appearance", Value::Null, false),
+            Self::FinishPanelDetach(_) => ("panel-detach", Value::Null, false),
+            Self::LoadBackgroundPlugins => ("plugins-load", Value::Null, false),
+            Self::StopBackgroundPlugins => ("plugins-stop", Value::Null, false),
+            Self::ReadState | Self::ReadSwitches | Self::ReadTuning | Self::ReadGpu | Self::ReadDisplay
+                | Self::PresentationDemand(_) | Self::DisplayTopologyChanged | Self::PowerStatusChanged => ("read-state", Value::Null, true),
+        }
+    }
+}
 struct Request {
+    id: u64,
+    queued_at: Instant,
     ticket: Ticket,
     command: Command,
     reply: Sender<Receipt>,
@@ -117,7 +255,7 @@ pub struct Client {
     directory: Arc<PathBuf>,
     sender: SyncSender<ActorMessage>,
     admission: Admission,
-    snapshot: Arc<Mutex<Arc<Value>>>,
+    snapshot: Arc<Mutex<Arc<PublishedCoreState>>>,
     stop: Arc<AtomicBool>,
     panel_sampling_stopped: Arc<AtomicBool>,
     tray_hover: Arc<AtomicBool>,
@@ -129,22 +267,53 @@ pub struct Pending {
     reply: Receiver<Receipt>,
     cancellation: Arc<AtomicBool>,
 }
+
+/// The actor supplies admitted capabilities and its cached identity. This pure
+/// projection neither discovers a device nor grants permission to issue commands.
+#[cfg(test)]
+pub(super) fn project_device_info(a: &Value, identity: (&str,&str,&str), declared: bool, supports_fn: bool, supports_custom_tuning: bool) -> Value {
+    json!(super::projection::build_device_info(a, identity, declared, supports_fn, supports_custom_tuning))
+}
+#[cfg(test)]
+pub(super) fn fixture_client(directory: PathBuf, state: Value) -> Client {
+    let changed: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    Client {
+        directory: Arc::new(directory),
+        sender: mpsc::sync_channel(64).0,
+        admission: Admission::default(),
+        snapshot: Arc::new(Mutex::new(Arc::new(PublishedCoreState::from_fixture_value(state)))),
+        stop: Arc::new(AtomicBool::new(false)),
+        panel_sampling_stopped: Arc::new(AtomicBool::new(true)),
+        tray_hover: Arc::new(AtomicBool::new(false)),
+        generation: Arc::new(AtomicU64::new(0)),
+        plugins: Arc::new(super::plugins::Shared::new(changed.clone())),
+        updates: Arc::new(super::updates::Shared::new(false, changed)),
+    }
+}
 impl Pending {
+    // Candidate reader may cancel only BEFORE the existing actor admission.
+    // Sharing this flag never shortens wait() or cancels an accepted transaction.
+    #[cfg(feature = "visual-boundary1")]
+    pub(super) fn cancellation_handle(&self) -> Arc<AtomicBool> {
+        self.cancellation.clone()
+    }
     pub fn wait(self) -> Receipt {
         self.reply
             .recv()
-            .unwrap_or_else(|_| Receipt::error(Outcome::Unknown, "原生运行线程已结束"))
+            .unwrap_or_else(|_| Receipt::from_facts_error(SettlementFacts::waiting(RequestSettlement::WaitChannelDisconnected), "原生运行线程已结束"))
     }
     pub fn wait_active(self, active: &AtomicBool, timeout: Duration) -> Receipt {
+        // This bounds the caller's wait. Once admitted, a transaction still settles
+        // even if this returns Cancelled; callers must not infer it is safe to replay.
         let started = Instant::now();
         loop {
             if !active.load(Ordering::Acquire) || started.elapsed() >= timeout {
                 self.cancel_before_admission();
-                return Receipt::new(Outcome::Cancelled);
+                return Receipt::from_facts(SettlementFacts::waiting(RequestSettlement::WaitCancelledOrTimedOut));
             }
             match self.reply.recv_timeout(Duration::from_millis(50)) {
                 Ok(r) => return r,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Receipt::new(Outcome::Closing),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Receipt::from_facts(SettlementFacts::waiting(RequestSettlement::WaitChannelClosing)),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
@@ -154,11 +323,11 @@ impl Pending {
     }
 }
 fn denied(reason: Denied) -> Receipt {
-    Receipt::new(match reason {
-        Denied::Busy => Outcome::Busy,
-        Denied::Closing => Outcome::Closing,
-        Denied::Cancelled => Outcome::Cancelled,
-    })
+    Receipt::from_facts(SettlementFacts::denied(match reason {
+        Denied::Busy => RequestSettlement::DeniedBusy,
+        Denied::Closing => RequestSettlement::DeniedClosing,
+        Denied::Cancelled => RequestSettlement::DeniedCancelled,
+    }))
 }
 impl Client {
     pub fn panel_event(&self, operation: &str, value: Value) {
@@ -168,7 +337,10 @@ impl Client {
         let ticket = self.admission.reserve(wait).map_err(denied)?;
         let cancellation = ticket.cancellation();
         let (reply, receiver) = mpsc::channel();
+        static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
         match self.sender.try_send(ActorMessage::Request(Request {
+            id: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
+            queued_at: Instant::now(),
             ticket,
             command,
             reply,
@@ -179,19 +351,16 @@ impl Client {
             }),
             Err(error) => {
                 self.admission.abandon();
-                Err(Receipt::error(Outcome::Busy, error.to_string()))
+                Err(Receipt::from_facts_error(SettlementFacts::denied(RequestSettlement::DeniedBusy), error.to_string()))
             }
         }
     }
     pub fn read(&self) -> Value {
-        let mut snapshot = (*self.raw_read()).clone();
-        self.plugins.project(&mut snapshot);
-        snapshot["Update"] = self.updates.snapshot();
-        snapshot["Revision"] = json!(snapshot["Revision"]
-            .as_u64()
-            .unwrap_or(0)
-            .wrapping_add(self.updates.revision.load(Ordering::Acquire)));
-        snapshot
+        let state = self.raw_read();
+        let plugins = self.plugins.projection();
+        let update = self.updates.snapshot();
+        let revision = self.updates.revision.load(Ordering::Acquire);
+        super::projection::project_diagnostic_snapshot(&state, plugins, revision, update)
     }
     pub fn update_revision(&self) -> u64 {
         self.updates.revision.load(Ordering::Acquire)
@@ -199,21 +368,23 @@ impl Client {
     pub fn update_snapshot(&self) -> Value {
         self.updates.snapshot()
     }
+    #[cfg(test)]
+    pub(super) fn set_fixture_update(&self, state: Value) {
+        *self.updates.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
     pub fn snapshot_revision(&self) -> u64 {
-        self.raw_read()["Revision"]
-            .as_u64()
-            .unwrap_or(0)
+        self.raw_read().revision
             .wrapping_add(self.plugins.revision.load(Ordering::Acquire))
             .wrapping_add(self.update_revision())
     }
-    pub fn raw_read(&self) -> Arc<Value> {
+    pub(super) fn raw_read(&self) -> Arc<PublishedCoreState> {
         self.snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
     pub fn request_tray_sample(&self) {
-        if self.raw_read()["PanelPreferences"]["TrayTelemetry"] == true
+        if self.raw_read().preferences.tray_telemetry == true
             && !self.tray_hover.swap(true, Ordering::AcqRel)
         {
             let _ = self.sender.try_send(ActorMessage::Wake);
@@ -245,17 +416,16 @@ impl Runtime {
         crate::or_native_abi_version();
         native_services::set_data_root(directory.to_str().ok_or("数据路径不是有效 Unicode")?)?;
         let sys = SystemPreferences::load(&directory);
+        openrevo_core::system::logger::set_log_filter(if sys.log_filter.is_empty() { None } else { Some(&sys.log_filter) });
+        openrevo_core::system::logger::set_log_level(sys.log_level as u8);
         let app = read_preferences(&directory)?;
         let layouts = super::panel_settings::layouts(&directory);
-        let initial_panel = json!({
-            "Revision": 0,
-            "Initialized": false,
-            "PanelPreferences": panel_preferences(&app, &sys),
-            "LastMini": sys.last_mini,
-            "Layouts": layouts,
-            "Osd": osd_preferences(&app, &sys),
-            "Display": { "LowRefreshOnBattery": app["LowRefreshOnBattery"] == true }
-        });
+        let initial_panel = PublishedCoreState {
+            preferences: panel_preferences(&app, &sys), last_mini: Some(sys.last_mini), layouts: layouts.clone(),
+            osd: osd_preferences(&app, &sys),
+            display: DisplayFacts { low_refresh_on_battery: app["LowRefreshOnBattery"] == true, ..DisplayFacts::default() },
+            ..PublishedCoreState::default()
+        };
         let changed: Arc<dyn Fn() + Send + Sync> = Arc::new(changed);
         let plugins = Arc::new(super::plugins::Shared::new(changed.clone()));
         let updates = Arc::new(super::updates::Shared::new(installed, changed.clone()));
@@ -341,25 +511,13 @@ impl Drop for Runtime {
         let _ = self.finish();
     }
 }
-fn panel_preferences(app: &Value, sys: &SystemPreferences) -> Value {
-    json!({
-        "Theme": app["Theme"],
-        "SampleSeconds": app["SampleSeconds"],
-        "WakeMode": sys.wake_mode,
-        "MiniAutoHide": sys.mini_auto_hide,
-        "BatteryOverride": sys.unlock_battery_limit,
-        "TrayTelemetry": sys.tray_telemetry
-    })
+fn panel_preferences(app: &Value, sys: &SystemPreferences) -> PanelPreferencesFacts {
+    PanelPreferencesFacts { theme:app["Theme"].clone(), sample_seconds:app["SampleSeconds"].clone(), wake_mode:json!(sys.wake_mode),
+        mini_auto_hide:json!(sys.mini_auto_hide), battery_override:json!(sys.unlock_battery_limit), tray_telemetry:json!(sys.tray_telemetry), tray_contents:json!(sys.tray_contents) }
 }
 
-fn osd_preferences(app: &Value, sys: &SystemPreferences) -> Value {
-    json!({
-        "Enabled": app["OsdEnabled"],
-        "Theme": sys.osd_theme,
-        "Scale": sys.osd_scale,
-        "Position": sys.osd_position,
-        "Motion": sys.motion_speed
-    })
+fn osd_preferences(app: &Value, sys: &SystemPreferences) -> OsdPreferencesFacts {
+    OsdPreferencesFacts { enabled:app["OsdEnabled"].clone(), theme:json!(sys.osd_theme), scale:json!(sys.osd_scale), position:json!(sys.osd_position), motion:json!(sys.motion_speed) }
 }
 
 fn read_preferences(directory: &std::path::Path) -> Result<Value, String> {
@@ -403,7 +561,7 @@ struct Actor {
     desktop: super::hardware::DesktopState,
     editor: super::hardware::TuningEditor,
     gpu: super::hardware::GpuControl,
-    osd_notice: Option<Value>,
+    osd_notice: Option<OsdNoticeFacts>,
     osd_sequence: u64,
     listener: Option<Listener>,
     key_recovery_used: bool,
@@ -477,14 +635,29 @@ impl Actor {
                         Ok(accepted) => {
                             // The mutable session is owned here until the entire transaction settles.
                             // Closing a UI or dropping a reply never cancels this branch midway.
-                            let result = self.execute(request.command);
+                            let (operation, target, quiet) = request.command.diagnostic();
+                            let queue_ms = request.queued_at.elapsed().as_millis();
+                            let executing = Instant::now();
+                            if !quiet {
+                                let _ = self.hardware.audit("resident.command.started", json!({"request":request.id,"operation":operation,"target":target,"queueMs":queue_ms}));
+                            }
+                            let result = self.execute(request.id, request.command);
+                            if !quiet || !matches!(result.outcome, Outcome::Applied | Outcome::ReadbackConfirmed | Outcome::Skipped) {
+                                let _ = self.hardware.audit("resident.command", json!({"request":request.id,"operation":operation,
+                                    "queueMs":queue_ms,"executeMs":executing.elapsed().as_millis(),"outcome":result.outcome,
+                                    "message":result.message,"warning":result.warning}));
+                            }
                             drop(accepted);
                             self.synchronize_keys();
                             self.publish();
                             let _ = request.reply.send(result);
                         }
                         Err(reason) => {
-                            let _ = request.reply.send(denied(reason));
+                            let result = denied(reason);
+                            let (operation, target, _) = request.command.diagnostic();
+                            let _ = self.hardware.audit("resident.command.rejected", json!({"request":request.id,
+                                "operation":operation,"target":target,"stage":"admission","outcome":result.outcome}));
+                            let _ = request.reply.send(result);
                         }
                     }
                 }
@@ -535,7 +708,7 @@ impl Actor {
                             }
                             self.client
                                 .plugins
-                                .publish_summary(&self.telemetry.latest_system);
+                                .publish_summary(self.telemetry.latest_system.as_ref());
                             if self.panel_needs_display(demand)
                                 && !self.client.panel_sampling_stopped.load(Ordering::Acquire)
                             {
@@ -591,7 +764,7 @@ impl Actor {
         while let Ok(message) = receiver.try_recv() {
             if let ActorMessage::Request(request) = message {
                 self.client.admission.abandon();
-                let _ = request.reply.send(Receipt::new(Outcome::Closing));
+                let _ = request.reply.send(Receipt::from_facts(SettlementFacts::denied(RequestSettlement::DeniedClosing)));
             }
         }
         self.telemetry.idle();
@@ -613,14 +786,15 @@ impl Actor {
             .finish(self.install_on_exit && settled.is_ok() && !self.storage_exit_required);
         settled.and(update)
     }
-    fn maintenance(&mut self, request: Value) -> Receipt {
-        if !self.installed {
+    fn maintenance(&mut self, request: MaintenanceCommand) -> Receipt {
+        if !self.installed && !matches!(&request, MaintenanceCommand::Read
+            | MaintenanceCommand::OpenDiagnostics | MaintenanceCommand::ReadReport
+            | MaintenanceCommand::SetLogging { .. }) {
             return Receipt::error(Outcome::Rejected, "存储维护须从有效安装入口运行");
         }
-        let action = request["Action"].as_u64().unwrap_or(0);
-        let mutation = matches!(action, 5 | 6);
+        let mutation = matches!(&request, MaintenanceCommand::Migrate { .. } | MaintenanceCommand::Reset);
         if mutation {
-            if self.display.snapshot()["Trial"].is_object()
+            if self.display.has_trial()
                 || matches!(
                     self.updates.shared.snapshot()["Phase"].as_u64(),
                     Some(1 | 4 | 5)
@@ -628,11 +802,11 @@ impl Actor {
             {
                 return Receipt::new(Outcome::Busy);
             }
-            if let Some(compact) = request["Compact"].as_bool() {
+            if let MaintenanceCommand::Migrate { compact, .. } = &request {
                 if let Err(_) = SystemPreferences::apply_edit(
                     &self.directory,
                     openrevo_core::system::system_preferences::SystemPreferenceEdit::LastMini {
-                        value: compact,
+                        value: *compact,
                     },
                 ) {
                     return Receipt::error(Outcome::ConfigurationSaveFailed, "关闭形态保存失败");
@@ -656,9 +830,19 @@ impl Actor {
             }
             self.hardware.release();
         }
+        let mut snapshot = self.client.read();
+        if matches!(&request, MaintenanceCommand::ReadReport) {
+            snapshot["Detection"] = json!({"Bios":super::platform::bios_string("BIOSVersion"),
+                "CapabilitySource":if self.hardware.classic(){"classic-EC-support-and-manifest"}else{"matched-manifest-actions-and-live-readback"},
+                "HardwareQueriesDuringExport":0});
+        }
         let response = super::tools::call(
-            "maintenance",
-            json!({"Request":request,"Snapshot":self.client.read()}),
+            if self.installed { "maintenance" } else { "candidate-maintenance" },
+            if self.installed {
+                json!({"Request":request.to_tools_request(),"Snapshot":snapshot})
+            } else {
+                json!({"Request":request.to_tools_request(),"Snapshot":snapshot,"CandidateDataDirectory":self.directory})
+            },
             if mutation {
                 None
             } else {
@@ -669,17 +853,22 @@ impl Actor {
         );
         let mut receipt = match response {
             Ok(v) => {
-                let mut r = Receipt::new(if mutation {
+                if matches!(&request, MaintenanceCommand::SetLogging { .. }) {
+                    self.settings = SystemPreferences::load(&self.directory);
+                    openrevo_core::system::logger::set_log_filter(if self.settings.log_filter.is_empty() { None } else { Some(&self.settings.log_filter) });
+                    openrevo_core::system::logger::set_log_level(self.settings.log_level as u8);
+                }
+                let mut r = Receipt::new(if mutation || matches!(&request, MaintenanceCommand::SetLogging { .. }) {
                     Outcome::ConfigurationSaved
                 } else {
                     Outcome::Applied
                 });
-                r.payload = Some(json!({"Maintenance":v["Maintenance"]}));
+                r.payload = Some(maintenance_payload(v));
                 r
             }
             Err(e) => {
                 let mut r = Receipt::error(
-                    if mutation {
+                    if mutation || matches!(&request, MaintenanceCommand::SetLogging { .. }) {
                         Outcome::ConfigurationSaveFailed
                     } else {
                         Outcome::Rejected
@@ -699,11 +888,11 @@ impl Actor {
         }
         receipt
     }
-    fn execute(&mut self, command: Command) -> Receipt {
+    fn execute(&mut self, request_id: u64, command: Command) -> Receipt {
         match command {
             Command::Application(request) => self.updates.execute(request),
             Command::FinishPanelDetach(compact) => {
-                self.execute(Command::PresentationDemand(0));
+                self.execute(request_id, Command::PresentationDemand(0));
                 self.updates.cancel();
                 let mut views = desktop_result(self.plugins.close_views(), Outcome::Applied);
                 if let Some(value) = compact.filter(|value| *value != self.settings.last_mini) {
@@ -772,6 +961,7 @@ impl Actor {
                 }
             }
             Command::Battery(percent) => self.hardware.battery(percent),
+            Command::KeyboardWhite(level) => self.keyboard_white_command(level),
             Command::Boost(enabled) => self.hardware.boost(enabled),
             Command::ToggleBoost => {
                 let enabled = self
@@ -869,7 +1059,7 @@ impl Actor {
             }
             Command::ReadState => Receipt::new(Outcome::Skipped),
             Command::Desktop { request, upload } => {
-                self.desktop_command(&request, upload.as_deref())
+                self.desktop_command(request_id, &request, upload.as_deref())
             }
             Command::ReadSwitches => {
                 self.read_switches();
@@ -970,7 +1160,7 @@ impl Actor {
                     &self.directory,
                     &mut self.preferences,
                     &mut self.settings,
-                    &edit,
+                    edit,
                 );
                 if matches!(outcome.outcome, Outcome::ConfigurationSaved) {
                     self.hardware.allow_battery = self.settings.unlock_battery_limit;
@@ -988,7 +1178,7 @@ impl Actor {
                 outcome
             }
             Command::CommitPanelLayout(edit) => {
-                match super::panel_settings::commit_layout(&self.directory, &edit) {
+                match super::panel_settings::commit_layout_edit(&self.directory, &edit) {
                     Ok(layouts) => {
                         self.layouts = layouts;
                         self.next_switch_poll = Instant::now();
@@ -1070,43 +1260,57 @@ impl Actor {
             }
         }
     }
-    fn desktop_command(&mut self, request: &Value, upload: Option<&[u8]>) -> Receipt {
-        let command = request["Command"].as_str().unwrap_or("");
-        let group = match command {
-            "read" => request["Group"].as_i64().unwrap_or(0) as i32,
-            "keyboard-rgb" | "keyboard-undo" | "keyboard-white" | "zone" => 1,
-            "color" | "icc-select" | "icc-import" => 2,
-            "power-policy" | "power-plan" | "power-recovery" | "display-auto-refresh" => 3,
-            _ => 0,
+    fn keyboard_white_command(&mut self, level: u8) -> Receipt {
+        self.desktop.clear_monochrome_observation();
+        let receipt = self.hardware.set_keyboard_white(&mut self.desktop, u64::from(level));
+        self.desktop.apply_monochrome_observation(&mut self.switches,
+            matches!(receipt.facts().map(|f| f.device), Some(DeviceExecution::Unknown)));
+        receipt
+    }
+    fn desktop_command(&mut self, request_id: u64, request: &PanelDesktopRequest, upload: Option<&[u8]>) -> Receipt {
+        self.desktop.clear_monochrome_observation();
+        use PanelDesktopRequest::*;
+        let group = match request {
+            PanelReadDesktop(value) => value.group.0,
+            PanelSetKeyboardRgb(_) | PanelUndoKeyboardRgb(_) | PanelSetMonochrome(_)
+            | PanelSetLightingZone(_) => 1,
+            PanelSetColor(_) | PanelApplyIcc(_) | PanelImportIcc(_) => 2,
+            PanelSetPowerPolicy(_) | PanelSelectPowerPlan(_) | PanelRecoverPowerPlans(_)
+            | PanelSetLowRefresh(_) => 3,
+            PanelScreenOff(_) => 0,
         };
-        let mut receipt = match command {
-            "power-policy" if matches!(request["Key"].as_str(), Some("office" | "link")) => {
+        let mut receipt = match request {
+            PanelSetPowerPolicy(value) if matches!(value.key.as_str(), "office" | "link") => {
                 self.policies.edit(
                     &mut self.hardware,
                     &self.directory,
-                    request["Key"] == "link",
-                    request["Enabled"] == true,
+                    value.key == "link",
+                    value.enabled,
                 )
             }
-            "display-auto-refresh" => desktop_result(
-                self.display
-                    .set_policy(&self.directory, request["Enabled"] == true),
+            PanelSetLowRefresh(value) => desktop_result(
+                self.display.set_policy(&self.directory, value.enabled),
                 Outcome::ConfigurationSaved,
             ),
-            "display-off" => self.screen_off(),
+            PanelScreenOff(_) => self.screen_off(),
             _ => self
                 .hardware
-                .execute_desktop(&mut self.desktop, request, upload, &self.directory),
+                .execute_desktop(&mut self.desktop, request_id, request, upload, &self.directory),
         };
         if group != 0 && receipt.payload.is_none() {
-            let low = self.display.snapshot()["LowRefreshOnBattery"] == true;
+            let low = self.display.low_on_battery();
             receipt.payload = Some(
-                json!({"Desktop":self.hardware.desktop_snapshot(&self.desktop,group,&self.policies.settings,low)}),
+                json!({"Desktop":self.hardware.desktop_snapshot(&mut self.desktop,group,&self.policies.settings,low)}),
             );
         }
+        self.desktop.apply_monochrome_observation(&mut self.switches,
+            matches!(request, PanelSetMonochrome(_)) && matches!(receipt.outcome, Outcome::Unknown));
         receipt
     }
     fn screen_off(&mut self) -> Receipt {
+        // SessionPower owns request/input restoration. Its existing 350ms delay
+        // remains inside this actor turn; queueMs and executeMs distinguish it
+        // from waiting for admission. CommandSent is not screen-state readback.
         let result = (|| -> Result<(), String> {
             let delay = self.power.begin_screen_off();
             if delay == 0 {
@@ -1139,10 +1343,7 @@ impl Actor {
         });
     }
     fn read_monochrome_switch(&mut self) {
-        self.switches["MonochromeLevel"] = json!(crate::native_overview::read_monochrome());
-        self.switches["MonochromeAt"] = json!(super::panel_wire::utc_iso(
-            u64::try_from(super::platform::unix_ms()).unwrap_or(0)
-        ));
+        self.desktop.read_monochrome_switch(&mut self.switches);
     }
     fn read_shortcut_switch(&mut self, shortcut: &str) {
         match shortcut {
@@ -1211,7 +1412,7 @@ impl Actor {
         self.osd_sequence = self.osd_sequence.wrapping_add(1);
         let value: Value = value.into();
         self.osd_notice =
-            Some(json!({"Sequence":self.osd_sequence,"Feature":feature,"Value":value}));
+            Some(OsdNoticeFacts { sequence:self.osd_sequence, feature:feature.into(), value });
     }
     fn automatic_takeover(&mut self) {
         self.last_automatic = Some(Instant::now());
@@ -1257,7 +1458,7 @@ impl Actor {
             }
         }
         self.policies
-            .evaluate(&mut self.hardware, &self.preferences);
+            .evaluate(&mut self.hardware, DeclaredRestore::from_preferences(&self.preferences));
     }
     fn synchronize_keys(&mut self) {
         if !self.hardware.active()
@@ -1353,17 +1554,34 @@ impl Actor {
     }
     fn publish(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        let mut snapshot = json!({"Revision":self.revision,
-            "Ready":self.hardware.admission["ready"],"Initialized":true,"PanelPreferences":panel_preferences(&self.preferences, &self.settings),"LastMini":self.settings.last_mini,"Layouts":self.layouts,"Active":self.hardware.active(),"Mode":self.hardware.mode,
-            "Osd":osd_preferences(&self.preferences, &self.settings),"Display":self.display.snapshot(),"Tuning":self.hardware.tuning_baseline,"PhysicalMode":self.listener.as_ref().map(|l|l.status.lock().unwrap_or_else(|e|e.into_inner()).clone()),"Control":self.hardware.state,"BatteryLimit":self.hardware.battery_limit(),"BatteryWritable":self.hardware.supports("battery"),"Admission":self.hardware.admission,"Faulted":self.hardware.faulted,
-            "RequestedFanBoost":self.hardware.requested_boost,"KeepAwake":self.power.keep_awake_enabled(),
-            "WaitingForTakeover":self.automatic_pending,"PhysicalModeAttempted":self.listener.is_some(),
-            "Switches":self.switches,"Gpu":self.gpu.snapshot(),"OsdNotice":self.osd_notice,"PresentationDemand":self.presentation_demand,"Accepting":self.client.admission.accepting()});
-        snapshot["SystemSummary"] = self.telemetry.summary.clone();
-        snapshot["Details"] = self.telemetry.details.clone();
-        snapshot["TraySample"] = self.telemetry.tray.clone();
+        // Capture at the original Actor publication points; no worker locks are merged.
+        let ready = self.hardware.admission["ready"].clone();
+        let preferences = panel_preferences(&self.preferences, &self.settings);
+        let last_mini = Some(self.settings.last_mini);
+        let layouts = self.layouts.clone();
+        let active = self.hardware.active();
+        let mode = json!(self.hardware.mode);
+        let osd = osd_preferences(&self.preferences, &self.settings);
+        let display = self.display.snapshot();
+        let tuning = json!(self.hardware.tuning_baseline);
+        let physical_mode = json!(self.listener.as_ref().map(|l|l.status.lock().unwrap_or_else(|e|e.into_inner()).clone()));
+        let control = json!(self.hardware.state);
+        let battery_limit = json!(self.hardware.battery_limit());
+        let battery_writable = self.hardware.supports("battery");
+        let admission = self.hardware.admission.clone();
+        let faulted = self.hardware.faulted;
+        let requested_fan_boost = json!(self.hardware.requested_boost);
+        let keep_awake = Some(self.power.keep_awake_enabled());
+        let waiting_for_takeover = self.automatic_pending;
+        let physical_mode_attempted = self.listener.is_some();
+        let switches = SwitchFacts::from_observed(&self.switches);
+        let gpu = self.gpu.snapshot();
+        let osd_notice = self.osd_notice.clone();
+        let presentation_demand = self.presentation_demand;
+        let accepting = self.client.admission.accepting();
+        let telemetry = TelemetryFacts { summary:self.telemetry.summary.clone(), details:self.telemetry.details.clone(), tray:self.telemetry.tray.clone() };
         let a = &self.hardware.admission;
-        snapshot["Device"] = if a["ready"] == true {
+        let device = if a["ready"] == true {
             let (board, product, processor) = self.device_identity.get_or_insert_with(|| {
                 (
                     super::platform::bios_string("BaseBoardProduct")
@@ -1375,22 +1593,21 @@ impl Actor {
             });
             let declared = !self.hardware.classic();
             let supports_fn = declared && self.hardware.supports("fn_lock");
-            json!({"Board":board,"Product":product,"Processor":processor,"Declared":declared,
-                "IntegratedOnly":a["discrete_gpu"]==false,
-                "SupportsCustomTuning":self.hardware.supports("custom_tuning")||a["declared_tuning"].is_object(),
-                "SupportsFnLock":supports_fn,
-                "CanSendFnLock":supports_fn&&a["fn_lock_via_ec"]!=true&&a["fn_lock_readback"]!=true,
-                "SupportsTouchpad":!declared||a["touchpad_control"]==true})
+            Some(super::projection::build_device_info(a, (board, product, processor), declared, supports_fn,
+                self.hardware.supports("custom_tuning")))
         } else {
             self.device_identity = None;
-            Value::Null
+            None
         };
-        snapshot["Theme"] = self.plugins.theme();
-        *self
-            .client
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Arc::new(snapshot);
+        let theme = self.plugins.theme();
+        let snapshot = PublishedCoreState {
+            published:true, revision:self.revision, initialized:true, preferences, last_mini, layouts, active, mode, osd, display,
+            capabilities:CapabilityFacts::from_admission(&admission), fan_boost:control["FanClamp"].as_u64().map(|v|v&64!=0),
+            battery_limit, battery_writable, faulted, requested_fan_boost, keep_awake, waiting_for_takeover,
+            switches, gpu, osd_notice, presentation_demand, accepting, telemetry, device, theme,
+            diagnostic:DiagnosticOpaque { ready, admission, tuning, physical_mode, control, physical_mode_attempted }
+        };
+        *self.client.snapshot.lock().unwrap_or_else(|e|e.into_inner()) = Arc::new(snapshot);
         (self.changed)();
     }
 }

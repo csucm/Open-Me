@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         var marks=new Canvas{IsHitTestVisible=false};
         host.Children.Add(marks);
         if(stepped)for(int i=1;i<4;i++)
-            marks.Children.Add((Rectangle)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Rectangle xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='1' Height='4' Fill='{ThemeResource DesignCardFill}' Opacity='0.8'/>"));
+            marks.Children.Add(XamlProjection.Load<Rectangle>("<Rectangle xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='1' Height='4' Fill='{ThemeResource DesignCardFill}' Opacity='0.8'/>"));
         FrameworkElement? Part(DependencyObject parent,string name)
         {
             for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++)

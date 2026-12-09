@@ -19,9 +19,11 @@ public sealed class PluginChannel(Stream stream) : IAsyncDisposable
     {
         ThrowIfClosed();
         var message = new PluginMessage(PluginProtocol.Major, kind, requestId, method,
-            JsonSerializer.SerializeToElement(payload, PluginProtocol.Json));
+            JsonSerializer.SerializeToElement(payload,
+                (System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>)PluginProtocol.Json.GetTypeInfo(typeof(T))));
         Validate(message);
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(message, PluginProtocol.Json);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(message,
+            (System.Text.Json.Serialization.Metadata.JsonTypeInfo<PluginMessage>)PluginProtocol.Json.GetTypeInfo(typeof(PluginMessage)));
         if (bytes.Length > PluginProtocol.MaximumFrameBytes)
             throw new InvalidDataException("Plugin frame exceeds its byte limit.");
         await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -52,7 +54,8 @@ public sealed class PluginChannel(Stream stream) : IAsyncDisposable
                 throw new InvalidDataException("Invalid plugin frame length.");
             byte[] bytes = new byte[length];
             await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-            var message = JsonSerializer.Deserialize<PluginMessage>(bytes, PluginProtocol.Json)
+            var message = JsonSerializer.Deserialize(bytes,
+                (System.Text.Json.Serialization.Metadata.JsonTypeInfo<PluginMessage>)PluginProtocol.Json.GetTypeInfo(typeof(PluginMessage)))
                 ?? throw new InvalidDataException("Missing plugin message.");
             Validate(message);
             return message;

@@ -6,19 +6,41 @@ using Microsoft.UI.Xaml.Shapes;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private CancellationTokenSource? lightingDebounce;
-    private Task? lightingWork;
-    private int lightingGeneration;
-    private bool syncingLighting;
+    
+#if !RESIDENT_PANEL_HOST
+private CancellationTokenSource? lightingDebounce;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task? lightingWork;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private int lightingGeneration;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool syncingLighting;
+#endif
+
     private bool lightingReadFresh;
+#if RESIDENT_PANEL_HOST
+    private string? lightingProbeError = null;
+#else
     private string? lightingProbeError;
+#endif
     private int lastLightingLevel = 3;
     private uint? customRgb;
+#if !RESIDENT_PANEL_HOST
     private ComboBox? lightingModeBox;
     private ComboBox? lightingColorBox;
     private Slider? lightingLevelBar;
     private TextBlock? lightingLevelLabel;
     private ColorPicker? lightingColorPicker;
+#endif
     private uint SelectedLightingColor => customRgb ?? colorPresets.FirstOrDefault(x=>x.Name==rgbColor).Hex;
     // A display classification only. Never replace the device's actual customRgb.
     private int LightingPresetIndex
@@ -38,7 +60,9 @@ public sealed partial class MainWindow
         }
     }
     private static Windows.UI.Color LightingColor(uint hex) => Windows.UI.Color.FromArgb(255,(byte)(hex>>16),(byte)(hex>>8),(byte)hex);
-    private void SyncLightingEditors()
+    
+#if !RESIDENT_PANEL_HOST
+private void SyncLightingEditors()
     {
         syncingLighting=true;
         try
@@ -52,10 +76,14 @@ public sealed partial class MainWindow
         }
         finally { syncingLighting=false; }
     }
+#endif
+
     private static readonly (string Name, uint Hex)[] colorPresets =
     [ ("冰晶蓝",0x29b6f2),("机械青",0x12c7bf),("电竞紫",0x9662ed),("极光绿",0x13af7d),
       ("烈焰红",0xf5436a),("暖阳金",0xffc83d),("幻影粉",0xed4ba0),("纯净白",0xe7ecf2) ];
-    private FrameworkElement AdaptiveLightingControls()
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement AdaptiveLightingControls()
     {
         bool unknown = !hardware.SupportsDeclaredRgb && keyboard.Kind is ("None" or "Unknown");
         bool supported = hardware.Active && (hardware.SupportsDeclaredRgb || keyboard.Kind == "SingleZone" && lightingReadFresh);
@@ -117,7 +145,11 @@ public sealed partial class MainWindow
         }
         return controls;
     }
-    private Task ScheduleLighting()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task ScheduleLighting()
     {
         if(!hardware.Active || (!hardware.SupportsDeclaredRgb&&(keyboard.Kind!="SingleZone" ||!lightingReadFresh))|| closed||exitRequested||desktopRuntimeClosed)return Task.CompletedTask;
         ++lightingGeneration;
@@ -125,7 +157,11 @@ public sealed partial class MainWindow
         lightingDebounce?.Dispose();lightingDebounce=new();
         return lightingWork=ApplyRequestedLighting(lightingDebounce.Token);
     }
-    private async Task ApplyRequestedLighting(CancellationToken token)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ApplyRequestedLighting(CancellationToken token)
     {
         try
         {
@@ -160,6 +196,8 @@ public sealed partial class MainWindow
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested){}
     }
+#endif
+
 }
 
 

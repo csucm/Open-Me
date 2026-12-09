@@ -1,0 +1,337 @@
+{
+  "format_version": 1,
+  "component": "contract",
+  "input_id": "v15-visual-boundary1-09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43",
+  "usage": "compilation-input",
+  "identity": {
+    "assembly_name": "OpenRevo.ResidentContracts",
+    "namespace": "OpenRevo.ResidentProtocol",
+    "profile": "V15VisualBoundary1",
+    "device_protocol": 15,
+    "frontend_contract": 2,
+    "schema_sha256": "d9815cbe6341b5508b3c4a946035f4639dcf93240d6312f6bba39004f16d81cd",
+    "generator_sha256": "c903c2a685d5724ef4d6f62cb969b3900d23f1c988e23e35b6cf8769e1e3eb5f",
+    "artifact_sha256": "09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43",
+    "target_framework": "net10.0"
+  },
+  "visual_contract": 1,
+  "files": [
+    {
+      "path": "CONSUMPTION.md",
+      "bytes": 661,
+      "sha256": "ab2c393ae689980fdfb22e4b45a31b003631d0f114231a1ba1026f46b4b0e828",
+      "role": "usage-specification"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 33083,
+      "sha256": "65e89552427bf418c4ca1e87feb295784566a92535c01eae23c49b33cbb1f5e4",
+      "role": "license"
+    },
+    {
+      "path": "OpenRevo.ResidentContracts.deps.json",
+      "bytes": 472,
+      "sha256": "05098c4ac8c87656f2ad43db52ef022f57599b21500b2e1b89035843706face2",
+      "role": "assembly-dependency-description"
+    },
+    {
+      "path": "OpenRevo.ResidentContracts.dll",
+      "bytes": 1177088,
+      "sha256": "09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43",
+      "role": "contracts-assembly"
+    },
+    {
+      "path": "VisualContractsInput.props",
+      "bytes": 358,
+      "sha256": "87559f33cb2499f236a2c97b8f1e6bf4f7a822aa8f021e9d4fb8d5f278003896",
+      "role": "explicit-compilation-reference"
+    },
+    {
+      "path": "proof/ContractVectors.cs",
+      "bytes": 2112,
+      "sha256": "70cfabbabf38c223df4a819da0391481248fd4675ce94fba054774d20df66b2d",
+      "role": "verification-input"
+    },
+    {
+      "path": "proof/MANAGED_INPUTS-2.json",
+      "bytes": 2832,
+      "sha256": "80e565dd68a841286e7e14cdb8e47cad5259f7446c6846fabd3de2c4659504b9",
+      "role": "verification-input"
+    },
+    {
+      "path": "proof/RUST_VECTOR_INPUTS.json",
+      "bytes": 3635,
+      "sha256": "c9ab6c83ff22a7f7db0a9b7320c9d8f29031b7787fb604da9411671f9a9b277b",
+      "role": "verification-input"
+    },
+    {
+      "path": "proof/contract_vectors.rs",
+      "bytes": 2905,
+      "sha256": "d9d5864e58834b62e44e3a5e2fd99fa74ca0beb14ae0b355de1b5a8b43c4b7d2",
+      "role": "verification-input"
+    },
+    {
+      "path": "proof/raw/contract-build-2/attempt.json",
+      "bytes": 2148,
+      "sha256": "8a5b3ff9cbebcd5bf93b099494db8874e2a287ab4e91143f56111510dd809499",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-build-2/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-build-2/stdout.txt",
+      "bytes": 252,
+      "sha256": "e26aa9d6f76339ec6ad8c969df5c0321d0a25220ea3b13a81b75fd4bfdcc9160",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore-2/attempt.json",
+      "bytes": 2225,
+      "sha256": "0de555c949c4009dc0344a966b7cb225a84615ad4f586e36544abcd4729d4207",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore-2/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore-2/stdout.txt",
+      "bytes": 173,
+      "sha256": "99a43a95f7a646cbc9b1af6975a6b2508145110c16251684e03f212f638cbffd",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore/attempt.json",
+      "bytes": 2212,
+      "sha256": "21f7749c8862f6f67eb98011da69c062c39e4f715e45aea4c0ace251768e22c8",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/contract-restore/stdout.txt",
+      "bytes": 500,
+      "sha256": "39bd50a4b30f6c196b1f7e71a3327bd1945cb082e8045e0e6449c6bb7fb9f761",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-build/attempt.json",
+      "bytes": 1752,
+      "sha256": "4b356f7fc1f836b5aa11a1050d651cc62384cd5197e6559e253a1c1826b5b31e",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-build/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-build/stdout.txt",
+      "bytes": 222,
+      "sha256": "11596cf45b147a5df74a6b22fc5d28b602fec5597c3cd975a13ecaf11bc8813f",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-run/attempt.json",
+      "bytes": 1647,
+      "sha256": "112162eff4bc18c052c04c393e6f97759f328be3e420f4bc42134991287123e6",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-run/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-csharp-run/stdout.txt",
+      "bytes": 63,
+      "sha256": "dc8cc9753caa1faabc52f7527d88288136166d99ccbe5d967ae1ac3d52048e98",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-build/attempt.json",
+      "bytes": 3693,
+      "sha256": "20e4f1f790b2ac42e98d68a9c0212138d4753b4ede47cca8615f12fd74f3c468",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-build/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-build/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-run/attempt.json",
+      "bytes": 1630,
+      "sha256": "205d8e4557c834dcdc8f6527d0204b0886693713525b5b44bca9466e1624e844",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-run/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "proof/raw/vectors-rust-run/stdout.txt",
+      "bytes": 64,
+      "sha256": "2399fe29cd7b1e89981e61b451dbce3015bb6cf0b00f93f3f73e5a8349820014",
+      "role": "build-or-verification-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/generate.py",
+      "bytes": 61542,
+      "sha256": "5e3de070d9a4d41943a34ebb2c366d93451d65212d956f199381e7ec56ca28f5",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/generate_visual_math.py",
+      "bytes": 10198,
+      "sha256": "2ec884dae42b506a1fb4bfb6f932534463cefdd11006743078a00a5b87a80ece",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_boundary.py",
+      "bytes": 10337,
+      "sha256": "6108e07da1a0ce1c4ad0aff61546905d63936223aa3db825b7fb1dead5400017",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_codec.cs.in",
+      "bytes": 9128,
+      "sha256": "d9ddd3baabdc41ae0a354e35cdc9b3593b540de22b95fe6218947fd09adf35c7",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/codegen/visual_codec.rs.in",
+      "bytes": 7538,
+      "sha256": "d749adc076326540561d073b776709609c2ef968a0a1faa25d7016b078ba951b",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/csharp/PanelDesktop.Display.cs",
+      "bytes": 1254,
+      "sha256": "3dd4d3ed063fd12de3acce48cc1d65c08e29d67dddf1e88511ccd4df8546fd20",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/csharp/PanelPlugin.Display.cs",
+      "bytes": 377,
+      "sha256": "1c474e8929a8832bee2abf7811a0fe7752c1a7d88f71be1c077681bf87c37f03",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/PanelDtos.g.cs",
+      "bytes": 49821,
+      "sha256": "839c4e3f86cdd85b396426e98e895324b98dccabe21e4fd17e7e48c4564171a8",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/TransportIdentity.g.cs",
+      "bytes": 797,
+      "sha256": "2d2ed96976fd10c90fbd1c9f7d45a456cb70a00b3c289097563177961578014f",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/VisualBoundary.g.cs",
+      "bytes": 25482,
+      "sha256": "52fc49ad188a96184667a56449453d70d0d678f5802b43367d2f63065f01d4bd",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/csharp/VisualTimelineMath.g.cs",
+      "bytes": 1411,
+      "sha256": "1fb6b8ff21e8a8e4c5618353d38177cbf296776469fbcaaaa98ccc48b1040d90",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/generation-manifest.json",
+      "bytes": 1134,
+      "sha256": "69aa95725362f9b56ec63157f7e8315794e9eda742b95719dc59fd66f944f9de",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/rust/panel_models.rs",
+      "bytes": 81800,
+      "sha256": "fde97837a50297d1db390a5da3ac1581918f322f8907a97a4d12f5a486fddc94",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/generated-visual-boundary1/rust/visual_models.rs",
+      "bytes": 27468,
+      "sha256": "5d60cfcca6968f24f64f1279fec2cdc58102a31dcc0ff304a4e1dc904538a811",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/transport/v15_visual_boundary1.schema.json",
+      "bytes": 223003,
+      "sha256": "d9815cbe6341b5508b3c4a946035f4639dcf93240d6312f6bba39004f16d81cd",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/visual/visual-timeline-golden.v1.json",
+      "bytes": 11236,
+      "sha256": "ed01469d3630e12b0fa045949db2a5eb0f592e1873c128a524befc4206293e7b",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/contracts/visual/visual-timeline.rules.json",
+      "bytes": 4608,
+      "sha256": "5814ebd03c0cad3173ac569c0cb2534b471950fd4a179a72aedd774e1bac37e0",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.CoreBridge/src/resident/visual_transition_math.g.rs",
+      "bytes": 1479,
+      "sha256": "dd1dbba5cdf4a8f4cf75cb0f459dacdce60f1bd038e12a0d31d279566c33d893",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/OpenRevo.ResidentContracts.VisualBoundary1.csproj",
+      "bytes": 1234,
+      "sha256": "9876eb2b563a37f050af32bdf433ad612656efd0d1c351ec71a338eb0db24022",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/PanelProtocol.cs",
+      "bytes": 261,
+      "sha256": "4e9a255b4b666599ddfd68ed1684280e9fd14071a5d1e369191b227d40e8c2dc",
+      "role": "source-attestation"
+    },
+    {
+      "path": "sources/native/src/OpenRevo.ResidentContracts/PanelTransportCodec.cs",
+      "bytes": 4696,
+      "sha256": "99fd4736ed02f57926479a568469cece57327c3d815392ce7f51f702b1def6c6",
+      "role": "source-attestation"
+    }
+  ],
+  "runtime_linked": false,
+  "verification": {
+    "transportGeneratedFilesMatched": 6,
+    "timelineRegeneratedFilesMatched": 4,
+    "csharpVectorsPassed": 28,
+    "rustVectorsPassed": 28,
+    "initialManagedRestoreFailurePreserved": true,
+    "productRuntimeVerified": false
+  },
+  "generatorDigestDefinition": "SHA256(sorted compactJSON of the5 profilecompiler fileSHA256 entries), canonical source file set recorded in sourcehandoff/proof.",
+  "scope": "Matched compilation input and isolated contract verification"
+}

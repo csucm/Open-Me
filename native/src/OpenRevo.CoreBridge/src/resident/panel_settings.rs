@@ -1,4 +1,5 @@
 use super::hardware::{Outcome, Receipt};
+use crate::transport_contract::{PanelLayoutEdit, PanelPreferenceRequest};
 use openrevo_core::system::{
     app_preferences::{AppPreferenceEdit, AppPreferences},
     config_io,
@@ -135,75 +136,155 @@ pub fn layouts(directory: &Path) -> Value {
     };
     json!({"Overview":overview,"Mini":mini,"MiniIssue":issue})
 }
-pub fn commit_layout(directory: &Path, edit: &Value) -> Result<Value, String> {
+// Only layout input is typed; legacy on-disk validation above remains independent.
+pub enum LayoutEdit {
+    Overview(Vec<String>),
+    Mini {
+        top: Vec<String>,
+        quick: Vec<Option<String>>,
+        replace_unrecognized: bool,
+    },
+}
+
+pub(super) fn layout_edit(request: &PanelLayoutEdit) -> Option<LayoutEdit> {
+    match (&request.overview, &request.mini) {
+        (Some(items), None) if !request.replace_unrecognized => {
+            Some(LayoutEdit::Overview(items.clone()))
+        }
+        (None, Some(mini)) => Some(LayoutEdit::Mini {
+            top: mini.top.clone(), quick: mini.quick.clone(),
+            replace_unrecognized: request.replace_unrecognized,
+        }),
+        _ => None,
+    }
+}
+
+fn valid_overview_items(items: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    items.iter().all(|id| OVERVIEW.contains(&id.as_str()) && seen.insert(id))
+}
+
+fn valid_mini_fields(top: &[String], quick: &[Option<String>]) -> bool {
+    if top.len() > 6 || quick.len() != 6 { return false; }
+    let mut seen = std::collections::HashSet::new();
+    if !top.iter().all(|id| TOP.contains(&id.as_str()) && seen.insert(id.as_str())) {
+        return false;
+    }
+    seen.clear();
+    quick.iter().all(|id| id.as_deref().is_none_or(|id| QUICK.contains(&id) && seen.insert(id)))
+}
+
+// Preserve the current Value map serializer's lexical key order as well as data.
+#[derive(serde::Serialize)]
+struct StoredMiniLayout<'a> {
+    #[serde(rename = "Quick")]
+    quick: &'a [Option<String>],
+    #[serde(rename = "Top")]
+    top: &'a [String],
+    #[serde(rename = "Version")]
+    version: u8,
+}
+
+pub fn commit_layout_edit(directory: &Path, edit: &LayoutEdit) -> Result<Value, String> {
     super::platform::validate_directory(directory)?;
-    if let Some(items) = edit["Overview"].as_array() {
-        let normalized = normalize_overview(&edit["Overview"]);
-        if normalized.len() != items.len()
-            || !edit["Mini"].is_null()
-            || edit["ReplaceUnrecognized"] == true
-        {
-            return Err("概览布局无效".into());
-        }
-        let path = directory.join("overview-layout.json");
-        config_io::atomic_write_with_retry(
-            &path,
-            &serde_json::to_vec(&normalized).map_err(|e| e.to_string())?,
-        )?;
-    } else {
-        let value = &edit["Mini"];
-        if !valid_mini(value) {
-            return Err("小面板布局无效".into());
-        }
-        let path = directory.join("mini-layout.json");
-        let prior = read_layout(&path);
-        let unreadable = match &prior {
-            Ok(Some((_, v))) => v["Version"] != 1 || !valid_mini(v),
-            Ok(None) => false,
-            Err(_) => true,
-        };
-        if unreadable {
-            if edit["ReplaceUnrecognized"] != true {
-                return Err("原布局无法识别，请先明确恢复默认".into());
+    match edit {
+        LayoutEdit::Overview(items) => {
+            if !valid_overview_items(items) {
+                return Err("概览布局无效".into());
             }
-            // Keep the original bytes, including unsupported encodings or formats.
-            // Never follow a reparse point while preserving a file.
-            let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-            if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
-                return Err("原布局不是普通文件".into());
-            }
-            let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }
-                .map_err(|e| e.to_string())?;
-            let backup = directory.join(format!("mini-layout.json.preserved-{id:?}"));
-            fs::copy(&path, backup).map_err(|e| e.to_string())?;
+            let path = directory.join("overview-layout.json");
+            config_io::atomic_write_with_retry(
+                &path,
+                &serde_json::to_vec(items).map_err(|e| e.to_string())?,
+            )?;
         }
-        config_io::atomic_write_with_retry(
-            &path,
-            &serde_json::to_vec(&json!({"Version":1,"Top":value["Top"],"Quick":value["Quick"]}))
-                .map_err(|e| e.to_string())?,
-        )?;
+        LayoutEdit::Mini { top, quick, replace_unrecognized } => {
+            if !valid_mini_fields(top, quick) {
+                return Err("小面板布局无效".into());
+            }
+            let path = directory.join("mini-layout.json");
+            let prior = read_layout(&path);
+            let unreadable = match &prior {
+                Ok(Some((_, v))) => v["Version"] != 1 || !valid_mini(v),
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if unreadable {
+                if !replace_unrecognized {
+                    return Err("原布局无法识别，请先明确恢复默认".into());
+                }
+                // Keep original bytes without following a reparse point.
+                let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+                if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+                    return Err("原布局不是普通文件".into());
+                }
+                let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }
+                    .map_err(|e| e.to_string())?;
+                let backup = directory.join(format!("mini-layout.json.preserved-{id:?}"));
+                fs::copy(&path, backup).map_err(|e| e.to_string())?;
+            }
+            config_io::atomic_write_with_retry(
+                &path,
+                &serde_json::to_vec(&StoredMiniLayout { version: 1, top, quick })
+                    .map_err(|e| e.to_string())?,
+            )?;
+        }
     }
     Ok(layouts(directory))
 }
+
+// Original offline export callers keep their single-payload compatibility seam.
+// Production never enters this Value adapter or retries a rejected frontend.
+#[cfg(test)]
+fn commit_layout(directory: &Path, edit: &Value) -> Result<Value, String> {
+    let error = if edit["Overview"].is_array() { "概览布局无效" } else { "小面板布局无效" };
+    let request: PanelLayoutEdit = serde_json::from_value(edit.clone()).map_err(|_| error.to_owned())?;
+    let typed = layout_edit(&request).ok_or_else(|| error.to_owned())?;
+    commit_layout_edit(directory, &typed)
+}
+// Each edit retains its existing store owner and goes through one Actor slot.
+pub enum PreferenceEdit {
+    Application(AppPreferenceEdit),
+    System(SystemPreferenceEdit),
+}
+
+// Both callers have passed their strict frontend or explicit Base gate. Keep
+// the original preference field/range/confirmation guards while constructing
+// the owner's edit; this conversion neither opens storage nor repeats decoding.
+pub(super) fn preference_edit(request: &PanelPreferenceRequest) -> Option<PreferenceEdit> {
+    let application = match (request.kind.0, request.number) {
+        (1, Some(value @ 0..=2)) => Some(AppPreferenceEdit::Theme { value }),
+        (2, Some(value @ (2 | 5 | 10))) => Some(AppPreferenceEdit::SampleSeconds { value }),
+        _ => None,
+    };
+    if let Some(edit) = application {
+        return Some(PreferenceEdit::Application(edit));
+    }
+    let system = match (request.kind.0, request.enabled) {
+        (3, None) => request.text.as_deref()
+            .filter(|s| matches!(*s, "remember" | "mini" | "full"))
+            .map(|value| SystemPreferenceEdit::WakeMode { value: value.into() }),
+        (4, Some(value)) => Some(SystemPreferenceEdit::MiniAutoHide { value }),
+        (5, Some(value)) if request.confirmed == value => {
+            Some(SystemPreferenceEdit::UnlockBatteryLimit { value })
+        }
+        (7, None) => request.text.as_deref()
+            .filter(|text| openrevo_core::system::system_preferences::valid_tray_contents(text))
+            .map(|value| SystemPreferenceEdit::TrayContents { value: value.into() }),
+        (6, Some(value)) => Some(SystemPreferenceEdit::TrayTelemetry { value }),
+        _ => None,
+    };
+    system.map(PreferenceEdit::System)
+}
+
 pub fn commit_preference(
     directory: &Path,
     app: &mut Value,
     system: &mut SystemPreferences,
-    edit: &Value,
+    edit: PreferenceEdit,
 ) -> Receipt {
-    let enabled = edit["Enabled"].as_bool();
-    let number = edit["Number"].as_i64();
-    let application = match (edit["Kind"].as_i64(), number) {
-        (Some(1), Some(value @ 0..=2)) => Some(AppPreferenceEdit::Theme {
-            value: value as i32,
-        }),
-        (Some(2), Some(value @ (2 | 5 | 10))) => Some(AppPreferenceEdit::SampleSeconds {
-            value: value as i32,
-        }),
-        _ => None,
-    };
-    if let Some(edit) = application {
-        return match AppPreferences::apply_edit(directory, edit) {
+    match edit {
+        PreferenceEdit::Application(edit) => match AppPreferences::apply_edit(directory, edit) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(saved) => {
                     *app = saved;
@@ -212,24 +293,9 @@ pub fn commit_preference(
                 Err(error) => Receipt::error(Outcome::ConfigurationSaveFailed, error.to_string()),
             },
             Err(_) => Receipt::error(Outcome::ConfigurationSaveFailed, "应用偏好保存失败"),
-        };
+        },
+        PreferenceEdit::System(edit) => commit_system(directory, system, edit),
     }
-    let system_edit = match (edit["Kind"].as_i64(), enabled) {
-        (Some(3), None) => edit["Text"]
-            .as_str()
-            .filter(|s| matches!(*s, "remember" | "mini" | "full"))
-            .map(|s| SystemPreferenceEdit::WakeMode { value: s.into() }),
-        (Some(4), Some(value)) => Some(SystemPreferenceEdit::MiniAutoHide { value }),
-        (Some(5), Some(value)) if edit["Confirmed"].as_bool().unwrap_or(false) == value => {
-            Some(SystemPreferenceEdit::UnlockBatteryLimit { value })
-        }
-        (Some(6), Some(value)) => Some(SystemPreferenceEdit::TrayTelemetry { value }),
-        _ => None,
-    };
-    let Some(edit) = system_edit else {
-        return Receipt::error(Outcome::Rejected, "设置值无效或缺少确认");
-    };
-    commit_system(directory, system, edit)
 }
 pub fn commit_system(
     directory: &Path,
@@ -244,3 +310,6 @@ pub fn commit_system(
         Err(_) => Receipt::error(Outcome::ConfigurationSaveFailed, "系统偏好保存失败"),
     }
 }
+#[cfg(test)]
+#[path = "lifecycle_contract_checks.rs"]
+mod lifecycle_contract_checks;

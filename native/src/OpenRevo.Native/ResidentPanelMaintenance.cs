@@ -1,4 +1,9 @@
 using System.Diagnostics;
+
+#if !RESIDENT_PANEL_HOST
+using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -7,14 +12,30 @@ public sealed partial class MainWindow
 {
     private PanelMaintenanceSnapshot? residentMaintenance;
     private bool residentMaintenanceReading;
-    private bool PaintDebugSettingsVisible => residentClient == null ? debugSettingsVisible : residentMaintenance?.DebugAvailable == true;
-    private int PaintLogLevel => residentClient == null ? systemPreferences.LogLevel : residentMaintenance?.LogLevel ?? 0;
-    private string PaintLogFilter => residentClient == null ? systemPreferences.LogFilter : residentMaintenance?.LogFilter ?? "";
+    private DiagnosticExportScope diagnosticExportScope=DiagnosticExportScope.Standard;
+    
+#if RESIDENT_PANEL_HOST
+private int PaintLogLevel => residentMaintenance?.LogLevel ?? 0;
+#else
+private int PaintLogLevel => residentClient == null ? systemPreferences.LogLevel : residentMaintenance?.LogLevel ?? 0;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private string PaintLogFilter => residentMaintenance?.LogFilter ?? "";
+#else
+private string PaintLogFilter => residentClient == null ? systemPreferences.LogFilter : residentMaintenance?.LogFilter ?? "";
+#endif
+
 
     private async Task<PanelFrame> SendMaintenanceAsync(PanelMaintenanceRequest request, bool backgroundRead = false)
     {
         var reply = await SendResidentAsync(PanelOperation.Maintenance, backgroundRead: backgroundRead, maintenance: request);
-        if (reply.Maintenance?.Settings is { } settings) residentMaintenance = settings;
+        if (reply.Maintenance?.Settings is { } settings)
+        {
+            residentMaintenance=settings;
+            NativeAppLog.Level=settings.LogLevel;NativeAppLog.Filter=settings.LogFilter;
+        }
         return reply;
     }
 
@@ -26,7 +47,7 @@ public sealed partial class MainWindow
         try
         {
             RequireResidentResult(await SendMaintenanceAsync(new(PanelMaintenanceAction.Read), backgroundRead: true), PanelOutcome.Applied);
-            if (residentMaintenance?.DebugAvailable == true && PaintRoute == "diagnostics") QueueResidentRender();
+            if (PaintRoute == "diagnostics") QueueResidentRender();
             else RefreshPaintedState();
         }
         catch (Exception error) { if (!closed) actions.Add("后台存储状态：" + error.Message); }
@@ -41,46 +62,25 @@ public sealed partial class MainWindow
             Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
     }
 
-    private async Task RunResidentStorageChangeAsync(bool reset)
+    private async Task ResetResidentStorageAsync()
     {
         if (settingsDataBusy || closed || residentDetaching || residentSnapshot?.Ready != true) return;
         settingsDataBusy = true;
         RefreshPaintedState();
         try
         {
-            PanelMaintenanceRequest request;
-            if (reset)
-            {
-                if (!await Confirm("清除本版用户数据？", "将本版配置、方案和诊断移至备份目录，恢复空目录后退出程序。")) return;
-                request = new(PanelMaintenanceAction.Reset, Confirmed: true);
-            }
-            else
-            {
-                var preparation = await SendMaintenanceAsync(new(PanelMaintenanceAction.PrepareMigration));
-                RequireResidentResult(preparation, PanelOutcome.Applied);
-                string rootDirectory = preparation.Maintenance?.Directory ?? throw new IOException("后台未提供迁移范围。");
-                var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(AppWindow.Id) { SuggestedStartFolder = rootDirectory };
-                var folder = await picker.PickSingleFolderAsync();
-                if (folder == null || closed) return;
-                string destination = Path.Combine(folder.Path, "OpenRevoNative");
-                string restriction = preparation.Maintenance?.Settings?.AllowLocalDestinations == true
-                    ? "请使用安装目录以外的本机磁盘。"
-                    : "隔离候选的目标须位于 " + rootDirectory + " 内。";
-                if (!await Confirm("迁移数据存储？", "将完整复制并校验到：" + destination +
-                    "。" + restriction + "原目录保留，重启后使用新目录。")) return;
-                request = new(PanelMaintenanceAction.Migrate, destination, Confirmed: true, Compact: mini);
-            }
+            if (!await Confirm("清除本版用户数据？", "将本版配置、方案和诊断移至安装目录内的备份目录，恢复空目录后退出程序。")) return;
+            var request = new PanelMaintenanceRequest(PanelMaintenanceAction.Reset, Confirmed: true);
             if (closed || residentDetaching) return;
             var reply = await SendMaintenanceAsync(request);
             dataStorageExitPending = reply.Maintenance?.ExitRequired == true;
             if (reply.Outcome != PanelOutcome.ConfigurationSaved)
             {
-                await ShowMessage(reset ? "数据未清除" : "迁移未完成", reply.Message ?? "后台未确认保存。");
+                await ShowMessage("数据未清除", reply.Message ?? "后台未确认保存。");
                 return;
             }
             string path = reply.Maintenance?.Directory ?? "未知";
-            if (reset) await ShowMessage("数据已备份并清空", "原数据保留在：" + path + "。关闭提示后退出程序。");
-            else await ShowMessage("数据已复制并校验", "原目录保留。关闭提示后退出程序，请重新打开以使用新目录：" + path);
+            await ShowMessage("数据已备份并清空", "原数据保留在：" + path + "。关闭提示后退出程序。");
         }
         finally
         {
@@ -115,7 +115,11 @@ public sealed partial class MainWindow
             var reply = await SendMaintenanceAsync(new(PanelMaintenanceAction.ReadReport));
             RequireResidentResult(reply, PanelOutcome.Applied);
             if (closed || residentDetaching) return;
-            string report = reply.Maintenance?.Report ?? throw new IOException("后台未返回报告内容。");
+            var document = System.Text.Json.Nodes.JsonNode.Parse(reply.Maintenance?.Report ?? throw new IOException("后台未返回报告内容。"))!.AsObject();
+            document["panelLogs"] = DiagnosticLog.CollectPanel();
+            DiagnosticReportScope.Apply(document,diagnosticExportScope);
+            string report = document.ToJsonString(new(){WriteIndented=true});
+            if(System.Text.Encoding.UTF8.GetByteCount(report)>6*1024*1024)throw new IOException("诊断报告超过边界。");
             temporary = selected.Path + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             await File.WriteAllTextAsync(temporary, report);
             File.Move(temporary, selected.Path, overwrite: true);
@@ -137,7 +141,17 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task SavePaintLoggingAsync(int level, string filter)
+    
+#if RESIDENT_PANEL_HOST
+private async Task SavePaintLoggingAsync(int level, string filter)
+    {
+        var reply = await SendMaintenanceAsync(new(PanelMaintenanceAction.SetLogging, LogLevel: level, LogFilter: filter));
+        RequireResidentResult(reply, PanelOutcome.ConfigurationSaved);
+        if (reply.Message != null)
+            await ShowMessage("调试日志", reply.Message);
+    }
+#else
+private async Task SavePaintLoggingAsync(int level, string filter)
     {
         if (residentClient == null)
         {
@@ -149,4 +163,6 @@ public sealed partial class MainWindow
         RequireResidentResult(reply, PanelOutcome.ConfigurationSaved);
         if (reply.Message != null) await ShowMessage("调试日志", reply.Message);
     }
+#endif
+
 }

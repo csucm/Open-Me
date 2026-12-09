@@ -10,10 +10,25 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>$(PublicReleaseVersion)</Version>
+    <_InputLockPath Condition="'$(VisualBoundaryCandidate)'!='true'">../../contracts/transport/input-lock.json</_InputLockPath>
+    <_InputLockPath Condition="'$(VisualBoundaryCandidate)'=='true'">../../contracts/transport/input-lock.visual-boundary1.motion-rates.json</_InputLockPath>
+    <_InputLockExpected Condition="'$(VisualBoundaryCandidate)'!='true'">60fa6308bcf50a50f808d40a85619fff69e793e8b8d3d9687c9835ca32cb78f6</_InputLockExpected>
+    <_InputLockExpected Condition="'$(VisualBoundaryCandidate)'=='true'">f181a02b16f6998ba0cfc819222fc3c536fb519350f26becb69d8d5bb84a0419</_InputLockExpected>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(_InputLockPath)" LogicalName="OpenRevo.InputLock" />
+    <EmbeddedResource Include="../../INSTALL-NOTES.txt" LogicalName="OpenRevo.InstallNotes" />
+    <EmbeddedResource Include="../../RELEASE-$(PublicReleaseVersion).md" LogicalName="OpenRevo.ReleaseNotes" />
     <Compile Include="../OpenRevo.Core/InstalledLaunchTasks.cs" Link="InstalledLaunchTasks.cs" />
     <Compile Include="../OpenRevo.Core/ProtectedInstallDirectory.cs" Link="ProtectedInstallDirectory.cs" />
+    <Compile Include="../OpenRevo.Core/InstalledStorage.cs" Link="InstalledStorage.cs" />
     <Compile Include="../OpenRevo.Core/StartupRegistration.Legacy.cs" Link="StartupRegistration.Legacy.cs" />
   </ItemGroup>
+  <Target Name="CheckSelectedInputLock" BeforeTargets="PrepareResources;CoreCompile">
+    <GetFileHash Files="$(_InputLockPath)" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_InputLockActual" />
+    </GetFileHash>
+    <Error Condition="'$(_InputLockActual)'!='$(_InputLockExpected)'" Text="The selected embedded InputLock differs from its immutable profile pin." />
+    <Message Importance="High" Text="B3 embedded InputLock: $(_InputLockPath); SHA256=$(_InputLockActual); VisualBoundaryCandidate=$(VisualBoundaryCandidate)" />
+  </Target>
 </Project>

@@ -11,7 +11,9 @@ using System.Text.Json.Nodes;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task CaptureApprovedSurface(string name)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task CaptureApprovedSurface(string name)
     {
         string folder=Path.Combine(AppContext.BaseDirectory,"layout-review");Directory.CreateDirectory(folder);
         var bitmap=new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();await bitmap.RenderAsync(root);
@@ -20,8 +22,12 @@ public sealed partial class MainWindow
         var encoder=await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId,stream);
         encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,(uint)bitmap.PixelWidth,(uint)bitmap.PixelHeight,96,96,pixels);await encoder.FlushAsync();
     }
+#endif
+
     // Explicit developer command. Runs before device discovery or hardware takeover.
-    private async Task RunApprovedUiReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunApprovedUiReview()
     {
         var results=new List<object>();bool passed=true;
         void Check(string name,bool ok){results.Add(new{name,passed=ok});passed&=ok;}
@@ -68,4 +74,6 @@ public sealed partial class MainWindow
             exitRequested=true;await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"approved-ui-review.json"),JsonSerializer.Serialize(new{passed,hardwareWrites=false,physicalDpiMatrixVerified=false,syntheticLayoutFixture=true,browserPixelComparisonVerified=false,results},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;
         }
     }
+#endif
+
 }

@@ -2,6 +2,10 @@
 ; Former installer-owned archive. Leave other files in the source folder intact.
 Type: files; Name: "{app}\source\native-source.zip"
 #ifdef NativeResident
+; V15Contract1 has an immutable Contracts input; these two fixed Base protocol
+; files are obsolete. No wildcard and no user plugins/data are touched.
+Type: files; Name: "{app}\OpenRevo.ResidentProtocol.dll"
+Type: files; Name: "{app}\panel-native\OpenRevo.ResidentProtocol.dll"
 Type: files; Name: "{app}\Microsoft.Windows.SDK.NET.dll"
 Type: files; Name: "{app}\WinRT.Runtime.dll"
 Type: files; Name: "{app}\PluginWorker\Microsoft.Windows.SDK.NET.dll"

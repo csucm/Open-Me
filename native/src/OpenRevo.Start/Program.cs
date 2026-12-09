@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using OpenRevo.Core;
@@ -8,6 +7,21 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // This mode is shared by the offline layout tool. It owns no installed
+        // identity, elevation, dialog, process launch or filesystem mutation.
+        if (args.Length > 0 && args[0] == "--inspect-resident-payload")
+        {
+            try
+            {
+                if (args is not [_, var input]) throw new ArgumentException("只读检查需要一个绝对目录。");
+                Payload.Inspect(input).Write(Console.OpenStandardOutput());
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+        }
+        // Installation/task adaptation owns no hardware session. The validated
+        // resident bootstrap selects the actual owner; do not route maintenance
+        // or a second UI launch through a new control runtime here.
         try
         {
             if (args.Length == 0)
@@ -20,6 +34,8 @@ internal static class Program
             RequireInteractiveUser();
             if (args is not [var operation, var path] || !Path.IsPathFullyQualified(path))
                 throw new ArgumentException("安装维护参数无效。");
+            if (path.Split(['/', '\\']).Any(part => part is "." or ".."))
+                throw new ArgumentException("原始安装路径不能含点段。");
             path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             switch (operation)
             {
@@ -37,16 +53,18 @@ internal static class Program
                     ProtectedInstallDirectory.Prepare(path, create: true);
                     if (!InstalledLaunchTasks.HasInstallation(path)) ProtectedInstallDirectory.EnableDataFolder(path, "plugins");
                     LegacyUpgrade.CopyUserData(path);
+                    InstalledStorage.Consolidate(path, LegacyUpgrade.RunAsDesktopUser);
                     InstalledLaunchTasks.Install(path);
                     break;
                 case "--validate-resident-payload":
                     ProtectedInstallDirectory.Prepare(path, create: true);
-                    ValidateResidentPayload(path);
+                    Payload.CheckInstalled(path, beforeRetire: true);
                     break;
                 case "--retire-legacy-console":
                     ProtectedInstallDirectory.Prepare(path, create: false);
-                    ValidateResidentPayload(path);
+                    Payload.CheckInstalled(path, beforeRetire: true);
                     ResidentTransition.RetireLegacyConsole(path);
+                    Payload.CheckInstalled(path, beforeRetire: false);
                     break;
                 case "--commit-upgrade":
                     LegacyUpgrade.Commit(path);
@@ -75,44 +93,6 @@ internal static class Program
             MessageBox(0, error.Message, "Open-Revo", 0x10);
             return 1;
         }
-    }
-
-    private static void ValidateResidentPayload(string path)
-    {
-        string host = InstalledLaunchTasks.RequireResidentBootstrap(path);
-        string panel = host == "RevoCore.exe" ? "Open Revo" : "OpenRevo.ResidentNativePanel";
-        foreach (string file in new[]
-        {
-            host,
-            "OpenRevo.TaskEntry.exe", "OpenRevo.ResidentProtocol.dll", "openrevo_native_bridge.dll",
-            "PluginWorker/OpenRevo.PluginWorker.exe", "PluginWorker/OpenRevo.PluginWorker.runtimeconfig.json",
-            $"panel-native/{panel}.exe", $"panel-native/{panel}.dll", $"panel-native/{panel}.pri",
-            $"panel-native/{panel}.deps.json", $"panel-native/{panel}.runtimeconfig.json", "panel-native/App.xbf",
-            "panel-native/OpenRevo.ResidentProtocol.dll"
-        })
-            ProtectedInstallDirectory.Check(new FileInfo(Path.Combine(path, file)));
-        using(var stream=File.OpenRead(Path.Combine(path,host)))
-        using(var image=new System.Reflection.PortableExecutable.PEReader(stream))
-        {
-            if(image.PEHeaders.CorHeader==null)
-            {
-                if(image.PEHeaders.CoffHeader.Machine!=System.Reflection.PortableExecutable.Machine.Amd64||image.PEHeaders.PEHeader?.Magic!=System.Reflection.PortableExecutable.PEMagic.PE32Plus)
-                    throw new IOException("原生Core必须是x64程序。");
-                foreach(string file in new[]{"OpenRevo.Tools.exe","OpenRevo.Tools.dll","OpenRevo.Tools.deps.json","OpenRevo.Tools.runtimeconfig.json","OpenRevo.Core.dll"})
-                    ProtectedInstallDirectory.Check(new FileInfo(Path.Combine(path,file)));
-                foreach(string retired in new[]{"OpenRevo.Resident.dll","OpenRevo.Resident.deps.json","OpenRevo.Resident.runtimeconfig.json"})
-                    if(File.Exists(Path.Combine(path,retired)))throw new IOException("请移除上一版托管后台文件后重试安装。");
-                var version=System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(path,host));
-                var identity = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().ToArray();
-                string? publicVersion = identity.SingleOrDefault(value => value.Key == "PublicReleaseVersion")?.Value;
-                string? internalVersion = identity.SingleOrDefault(value => value.Key == "InternalBuildVersion")?.Value;
-                if (publicVersion == null || internalVersion == null || version.ProductVersion != publicVersion || version.FileVersion != internalVersion)
-                    throw new IOException("原生Core版本未配对。");
-            }
-            else foreach(string file in new[]{"OpenRevo.Resident.dll","OpenRevo.Resident.runtimeconfig.json"})
-                ProtectedInstallDirectory.Check(new FileInfo(Path.Combine(path,file)));
-        }
-
     }
 
     private static bool NeedsLegacyUpgrade(string path) =>

@@ -393,7 +393,9 @@ fn restore_power_plan(native:bool) -> Result<String, String> {
             }
 
             // 5.2 Extract and install embedded AMD PPM packages into temp directory
-            let temp_dir = std::env::temp_dir().join("openrevo_ppm");
+            let temp_dir = if native {
+                crate::system::native_services::data_dir().join("temporary").join("ppm")
+            } else { std::env::temp_dir().join("openrevo_ppm") };
             let _ = std::fs::create_dir_all(&temp_dir);
 
             let is_win11 = is_windows_11();

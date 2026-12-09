@@ -11,6 +11,11 @@ static BOOT_LOG_FILE: LazyLock<Mutex<Option<File>>> = LazyLock::new(|| Mutex::ne
 static BOOT_COMPLETED: AtomicBool = AtomicBool::new(false);
 
 pub fn get_boot_log_path() -> PathBuf {
+    if let Some(root) = crate::system::native_services::configured_root() {
+        let diagnostics = root.join("diagnostics");
+        let _ = std::fs::create_dir_all(&diagnostics);
+        return diagnostics.join("boot.log");
+    }
     crate::system::config::get_config_dir().join("boot.log")
 }
 

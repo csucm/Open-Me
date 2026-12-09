@@ -10,7 +10,9 @@ using System.Text.Json.Nodes;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunPaintedUiReview()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunPaintedUiReview()
     {
         bool passed=true;var results=new List<object>();
         void Check(string name,bool ok,object? detail=null){passed&=ok;results.Add(new{name,passed=ok,detail});}
@@ -135,6 +137,8 @@ public sealed partial class MainWindow
         catch(Exception error){Check("Review completed",false,error.ToString());}
         finally{exitRequested=true;await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"painted-ui-review.json"),JsonSerializer.Serialize(new{passed,hardwareWrites=false,syntheticLayoutFixture=true,browserPixelComparisonVerified=false,physicalDpiMatrixVerified=false,results},new JsonSerializerOptions{WriteIndented=true}));Environment.ExitCode=passed?0:1;}
     }
+#endif
+
 }
 
 

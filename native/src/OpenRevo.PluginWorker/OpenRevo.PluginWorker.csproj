@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../OpenRevo.Release.props" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <Version>$(PublicReleaseVersion)</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -8,5 +10,5 @@
     <SelfContained>false</SelfContained><UseAppHost>true</UseAppHost>
     <RollForward>LatestPatch</RollForward>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../OpenRevo.PluginSdk/OpenRevo.PluginSdk.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../OpenRevo.PluginSdk/OpenRevo.PluginSdk.csproj" GlobalPropertiesToRemove="AssemblyVersion;FileVersion;InformationalVersion;Version;PublicReleaseVersion;InternalBuildVersion;IncludeSourceRevisionInInformationalVersion;OutputPath" /></ItemGroup>
 </Project>

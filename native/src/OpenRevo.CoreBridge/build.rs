@@ -64,6 +64,8 @@ fn main() {
         .expect("Shared release properties");
     let public = property(&props, "PublicReleaseVersion");
     let internal = property(&props, "InternalBuildVersion");
+    println!("cargo:rustc-env=OPENREVO_PUBLIC_VERSION={public}");
+    println!("cargo:rustc-env=OPENREVO_INTERNAL_VERSION={internal}");
     let file = version(&internal);
     let product = version(&public);
     let file_numbers = file.map(|part| part.to_string()).join(",");

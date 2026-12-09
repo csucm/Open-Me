@@ -1,0 +1,347 @@
+{
+  "SchemaVersion": 1,
+  "Domain": "telemetry-switch",
+  "At": "2026-11-25T00:00:03Z",
+  "Generation": 3,
+  "ApiCapacityMax": 65536,
+  "UiCurrentBufferBytes": 16384,
+  "PositiveAbiRequest": {
+    "CpuMetrics": false,
+    "CpuThermal": false,
+    "GpuThermal": false,
+    "GpuMetrics": false,
+    "GpuMemory": false,
+    "SampleGpu": false,
+    "AllowGpu": false,
+    "Discrete": true,
+    "CoreCpu": 67,
+    "Generation": 3,
+    "ProbeCaps": false
+  },
+  "NegativeAbiRequests": [
+    {
+      "Id": "sample-without-permission",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":true,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":67,\"Generation\":3,\"ProbeCaps\":false}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "caps-without-sample",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":true,\"Discrete\":true,\"CoreCpu\":67,\"Generation\":3,\"ProbeCaps\":true}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "cpu-zero",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":0,\"Generation\":3,\"ProbeCaps\":false}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "cpu-125",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":125,\"Generation\":3,\"ProbeCaps\":false}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "unknown-field",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":67,\"Generation\":3,\"ProbeCaps\":false,\"RawAddress\":123}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "wrong-type",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":67,\"Generation\":\"3\",\"ProbeCaps\":false}",
+      "ExpectedCode": -1
+    },
+    {
+      "Id": "duplicate-field",
+      "RawRequest": "{\"CpuMetrics\":false,\"CpuThermal\":false,\"GpuThermal\":false,\"GpuMetrics\":false,\"GpuMemory\":false,\"SampleGpu\":false,\"AllowGpu\":false,\"Discrete\":true,\"CoreCpu\":67,\"Generation\":3,\"ProbeCaps\":false,\"Generation\":4}",
+      "ExpectedCode": -1
+    }
+  ],
+  "BufferNegativeCases": [
+    {
+      "Length": 0,
+      "Capacity": 16384
+    },
+    {
+      "Length": 2049,
+      "Capacity": 16384
+    },
+    {
+      "Length": 192,
+      "Capacity": 0
+    },
+    {
+      "Length": 192,
+      "Capacity": 65537
+    }
+  ],
+  "Cases": [
+    {
+      "Id": "ready-inactive",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 10
+      },
+      "OutcomeSubstitute": 2,
+      "ActiveSubstitute": false,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 0,
+      "Expected": {
+        "Outcome": 2,
+        "Active": false,
+        "Ready": true,
+        "CanSelectMode": false,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "active-capability-false",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 10
+      },
+      "OutcomeSubstitute": 2,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": false,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 1,
+      "Expected": {
+        "Outcome": 2,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": false,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "switches-off",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 10
+      },
+      "OutcomeSubstitute": 2,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": false,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 2,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": false
+      }
+    },
+    {
+      "Id": "switches-on",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 10
+      },
+      "OutcomeSubstitute": 2,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": true,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 3,
+      "Expected": {
+        "Outcome": 2,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": true
+      }
+    },
+    {
+      "Id": "switches-unknown",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 10
+      },
+      "OutcomeSubstitute": 2,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": false,
+      "DemandSubstitute": 4,
+      "Expected": {
+        "Outcome": 2,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "os-mic-failed",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 12
+      },
+      "OutcomeSubstitute": 6,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 6,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "os-wifi-failed",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 14
+      },
+      "OutcomeSubstitute": 6,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 6,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "camera-pnp-failed",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 11
+      },
+      "OutcomeSubstitute": 6,
+      "ActiveSubstitute": false,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 6,
+        "Active": false,
+        "Ready": true,
+        "CanSelectMode": false,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "touchpad-write-failed",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 16
+      },
+      "OutcomeSubstitute": 6,
+      "ActiveSubstitute": false,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 6,
+        "Active": false,
+        "Ready": true,
+        "CanSelectMode": false,
+        "FnLock": null
+      }
+    },
+    {
+      "Id": "declared-fn-sent-old-fact",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 32,
+        "Value": 1
+      },
+      "OutcomeSubstitute": 3,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": false,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 2,
+      "Expected": {
+        "Outcome": 3,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": false
+      }
+    },
+    {
+      "Id": "lighting-only",
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 33,
+        "Demand": 5
+      },
+      "OutcomeSubstitute": 1,
+      "ActiveSubstitute": true,
+      "ReadySubstitute": true,
+      "CapabilitySubstitute": true,
+      "SwitchValueSubstitute": null,
+      "CameraAvailableSubstitute": true,
+      "DemandSubstitute": 5,
+      "Expected": {
+        "Outcome": 1,
+        "Active": true,
+        "Ready": true,
+        "CanSelectMode": true,
+        "FnLock": null
+      }
+    }
+  ],
+  "CleanupExpected": {
+    "AfterInvalidateGeneration": 8,
+    "AfterInvalidateSummaryRetained": true,
+    "AfterIdleSystemNull": true
+  },
+  "EvidenceLimits": {
+    "Executed": [
+      "strict panel decode/action",
+      "Sensors Request serde positive only",
+      "real sensor ABI negative returns before Sensors.read",
+      "default Telemetry pure cleanup/Generation",
+      "project_receipt/snapshot from explicit readings/state"
+    ],
+    "SourceReviewedOnly": [
+      "actual Sensors.read and OS/GPU/HAL sampling",
+      "positive cross-field admission after DTO",
+      "successful read capacity overflow -2",
+      "sensor open/read/close foreground caller/thread resource lifecycle",
+      "actual switch and capability admission/transactions",
+      "Actor demand/timers/cache/subscriptions/tray hover"
+    ],
+    "SensorReadExecuted": false,
+    "AllReadingsAndSessionSubstituted": true,
+    "ApiVsUiBuffer": "ABI accepts1..65536; current UI allocates16384; overflow -2 is source-only because successful read required"
+  }
+}

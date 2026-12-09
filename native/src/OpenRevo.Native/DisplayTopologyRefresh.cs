@@ -5,12 +5,30 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private DispatcherQueueTimer? displayTopologyDebounce;
-    private int displayTopologyRevision;
-    private bool displayTopologyPending,displayTopologyQueued,displayTopologyReading;
-    private DisplayState? displayBeforeTopologyRead;
+    
+#if !RESIDENT_PANEL_HOST
+private DispatcherQueueTimer? displayTopologyDebounce;
+#endif
 
-    private void QueueDisplayTopologyRead()
+    
+#if !RESIDENT_PANEL_HOST
+private int displayTopologyRevision;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool displayTopologyPending,displayTopologyQueued,displayTopologyReading;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DisplayState? displayBeforeTopologyRead;
+#endif
+
+
+    
+#if !RESIDENT_PANEL_HOST
+private void QueueDisplayTopologyRead()
     {
         if(closed||exitRequested||uiReviewMode)return;
         if(displayState!=null)displayBeforeTopologyRead=displayState;
@@ -27,8 +45,12 @@ public sealed partial class MainWindow
             ScheduleDisplayTopologyRead();
         }))displayTopologyQueued=false;
     }
+#endif
 
-    private void ScheduleDisplayTopologyRead()
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ScheduleDisplayTopologyRead()
     {
         if(closed||exitRequested||!displayTopologyPending)return;
         if(displayTopologyDebounce==null)
@@ -41,8 +63,12 @@ public sealed partial class MainWindow
         // Merge the display/device notification burst for this switch, with no idle timer.
         displayTopologyDebounce.Stop();displayTopologyDebounce.Start();
     }
+#endif
 
-    private async void OnDisplayTopologyReadTick(DispatcherQueueTimer sender,object args)
+
+    
+#if !RESIDENT_PANEL_HOST
+private async void OnDisplayTopologyReadTick(DispatcherQueueTimer sender,object args)
     {
         if(closed||exitRequested||!displayTopologyPending)return;
         // Wait for startup and existing operations; never overlap reads or interrupt a write.
@@ -72,12 +98,18 @@ public sealed partial class MainWindow
             if(displayTopologyPending)ScheduleDisplayTopologyRead();
         }
     }
+#endif
 
-    private void DisposeDisplayTopologyRead()
+
+    
+#if !RESIDENT_PANEL_HOST
+private void DisposeDisplayTopologyRead()
     {
         displayTopologyPending=false;
         if(displayTopologyDebounce==null)return;
         displayTopologyDebounce.Stop();displayTopologyDebounce.Tick-=OnDisplayTopologyReadTick;
         displayTopologyDebounce=null;
     }
+#endif
+
 }

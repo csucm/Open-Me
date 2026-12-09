@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 namespace OpenRevo.Core;
 
 public sealed record InternalDisplayCandidate(string DeviceName,string Panel,string Name,string Adapter,int Technology,bool Active,bool Available,bool SharedSource=false)
@@ -61,7 +63,7 @@ public static class DisplayTopology
                 int sourceResult=GetSourceName(ref source);
                 var target=new TargetName{Header=new(){Type=2,Size=420,Adapter=path.Target.Adapter,Id=path.Target.Id},Name="",Path=""};
                 int targetResult=GetTargetName(ref target);
-                DiagnosticLog.Record("display.path",new{sourceResult,targetResult,device=source.Name,technology=path.Target.Technology,active=(path.Flags&1)!=0,available=path.Target.Available!=0,panel=PanelCode(target.Path),name=target.Name});
+                DiagnosticLog.Record("display.path",new JsonObject{["sourceResult"]=sourceResult,["targetResult"]=targetResult,["device"]=source.Name,["technology"]=path.Target.Technology,["active"]=(path.Flags&1)!=0,["available"]=path.Target.Available!=0,["panel"]=PanelCode(target.Path),["name"]=target.Name});
                 if(sourceResult!=0||targetResult!=0)continue;
                 bool shared=paths.Take((int)count).Count(p=>p.Source.Adapter.Low==path.Source.Adapter.Low&&p.Source.Adapter.High==path.Source.Adapter.High&&p.Source.Id==path.Source.Id)>1;
                 list.Add(new(source.Name,PanelCode(target.Path),target.Name,DisplayControl.AdapterDescription(source.Name),path.Target.Technology,(path.Flags&1)!=0,path.Target.Available!=0,shared)
@@ -70,10 +72,10 @@ public static class DisplayTopology
                     TargetAdapterLuid = AdapterKey(path.Target.Adapter.Low, path.Target.Adapter.High)
                 });
             }
-            lastCandidates=list.ToArray();LastSnapshot=new{at=DateTimeOffset.UtcNow,result,candidates=lastCandidates};
-            var selected=Select(list);trace.Complete(new{selected,candidates=list});return selected;
+            lastCandidates=list.ToArray();LastSnapshot=new JsonObject{["at"]=DateTimeOffset.UtcNow,["result"]=result,["candidates"]=JsonSerializer.SerializeToNode(lastCandidates,DiagnosticJsonContext.Default.InternalDisplayCandidateArray)};
+            var selected=Select(list);trace.Complete(new JsonObject{["selected"]=JsonSerializer.SerializeToNode(selected,DiagnosticJsonContext.Default.InternalDisplayCandidate),["candidates"]=JsonSerializer.SerializeToNode(lastCandidates,DiagnosticJsonContext.Default.InternalDisplayCandidateArray)});return selected;
         }
-        catch(Exception error){LastSnapshot=new{at=DateTimeOffset.UtcNow,error=error.Message,hresult=$"0x{error.HResult:X8}",candidates=lastCandidates};trace.Fail(error);throw;}
+        catch(Exception error){LastSnapshot=new JsonObject{["at"]=DateTimeOffset.UtcNow,["error"]=error.Message,["hresult"]=$"0x{error.HResult:X8}",["candidates"]=JsonSerializer.SerializeToNode(lastCandidates,DiagnosticJsonContext.Default.InternalDisplayCandidateArray)};trace.Fail(error);throw;}
     }
     [StructLayout(LayoutKind.Sequential)]private struct Luid{public uint Low;public int High;}
     [StructLayout(LayoutKind.Sequential)]private struct SourceInfo{public Luid Adapter;public uint Id,Mode,Status;}

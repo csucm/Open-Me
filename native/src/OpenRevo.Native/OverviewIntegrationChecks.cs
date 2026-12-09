@@ -3,7 +3,9 @@ using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunOverviewIntegrationChecks(Action<string,bool> check,bool capture)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunOverviewIntegrationChecks(Action<string,bool> check,bool capture)
     {
         if(upstream==null)throw new IOException("Core bridge unavailable");
         var samples=new List<object>();
@@ -43,4 +45,6 @@ public sealed partial class MainWindow
         await Task.Delay(1850);check("Native OSD automatically hides after the transient notification",!nativeOsd.IsVisible);
         await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"overview-core-readings.json"),JsonSerializer.Serialize(new{samples,switches=extraSwitches,hardwareSettersInvoked=false,osdCoreEvent=message},new JsonSerializerOptions{WriteIndented=true}));
     }
+#endif
+
 }

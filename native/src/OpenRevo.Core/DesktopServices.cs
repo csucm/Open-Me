@@ -61,8 +61,8 @@ public sealed class DesktopServicePreferences
     public bool SleepOffice{get;set;}
     public bool PerformanceLink{get;set;}
     private static string FilePath=>Path.Combine(AppData.DirectoryPath,"desktop-services.json");
-    public static DesktopServicePreferences Load(){try{return JsonSerializer.Deserialize<DesktopServicePreferences>(File.ReadAllText(FilePath))??new();}catch(IOException){return new();}catch(JsonException){return new();}catch(UnauthorizedAccessException){return new();}}
-    public void Save(){Directory.CreateDirectory(AppData.DirectoryPath);string temp=FilePath+".tmp";File.WriteAllText(temp,JsonSerializer.Serialize(this));File.Move(temp,FilePath,true);}
+    public static DesktopServicePreferences Load(){try{return JsonSerializer.Deserialize(File.ReadAllText(FilePath),PreferenceJsonContext.Default.DesktopServicePreferences)??new();}catch(IOException){return new();}catch(JsonException){return new();}catch(UnauthorizedAccessException){return new();}}
+    public void Save(){Directory.CreateDirectory(AppData.DirectoryPath);string temp=FilePath+".tmp";File.WriteAllText(temp,JsonSerializer.Serialize(this,PreferenceJsonContext.Default.DesktopServicePreferences));File.Move(temp,FilePath,true);}
 }
 public interface IDesktopPowerCore {void SetDesktopPowerOption(string key,byte expected,bool enabled);}
 public sealed partial class UpstreamCoreLibrary:IDesktopPowerCore

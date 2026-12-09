@@ -3,8 +3,14 @@ using OpenRevo.Core;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private bool batteryGuardBusy;
-    private async Task EnforceBatteryPerformanceGuard()
+    
+#if !RESIDENT_PANEL_HOST
+private bool batteryGuardBusy;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task EnforceBatteryPerformanceGuard()
     {
         if(uiReviewMode||closed||exitRequested||batteryGuardBusy||settingsDataBusy||settingsPowerBusy||hardwareBusy||quickBusy||tuningApplying||gpuChanging||desktopServiceBusy||sleepOfficeBusy||!performance.ShouldCheckBattery)return;
         batteryGuardBusy=true;
@@ -22,4 +28,6 @@ public sealed partial class MainWindow
         }
         finally{batteryGuardBusy=false;}
     }
+#endif
+
 }

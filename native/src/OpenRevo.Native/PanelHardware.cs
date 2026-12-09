@@ -1,32 +1,105 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private UpstreamCoreLibrary? upstream => hardwareRuntime.Bridge;
+    
+#if !RESIDENT_PANEL_HOST
+private UpstreamCoreLibrary? upstream => hardwareRuntime.Bridge;
+#endif
+
     private KeyboardCapability keyboard = KeyboardCapability.Detect(false, false, false);
-    private TemperatureSensors temperatures => hardwareRuntime.Telemetry.Temperatures;
-    private Task<TemperatureReading>? temperatureTask;
-    private Task? gpuTemperatureRelease;
-    private bool gpuTemperatureDemand, acceptGpuTemperatureSample;
+    
+#if !RESIDENT_PANEL_HOST
+private TemperatureSensors temperatures => hardwareRuntime.Telemetry.Temperatures;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task<TemperatureReading>? temperatureTask;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task? gpuTemperatureRelease;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool gpuTemperatureDemand, acceptGpuTemperatureSample;
+#endif
+
     private TemperatureReading temperature = new(null, null);
-    private DateTimeOffset lastTemperature;
+    
+#if !RESIDENT_PANEL_HOST
+private DateTimeOffset lastTemperature;
+#endif
+
     private bool gpuChanging;
-    private bool gpuReadFresh => residentClient!=null?residentSnapshot?.Gpu.Fresh==true:hardwareRuntime.Gpu.Snapshot.Fresh;
-    private bool UsesDeclaredGpuMux => residentClient!=null?residentSnapshot?.Gpu.Declared==true:hardware.CoreDelegated && CoreMachine.Current.Manifest is not (null or "");
-    private GpuBootState? gpuBoot => hardwareRuntime.Gpu.Snapshot.Boot;
-    private GpuRuntimeCapabilities? gpuRuntime => hardwareRuntime.Gpu.Snapshot.Runtime;
-    private int GpuRuntimeMode => residentClient!=null?residentSnapshot?.Gpu.RuntimeMode??0:hardwareRuntime.Gpu.Snapshot.RuntimeMode;
-    private bool GpuRestartPending => residentClient!=null?residentSnapshot?.Gpu.RestartPending==true:hardwareRuntime.Gpu.Snapshot.RestartPending;
+    
+#if RESIDENT_PANEL_HOST
+private bool gpuReadFresh => residentSnapshot?.Gpu.Fresh == true;
+#else
+private bool gpuReadFresh => residentClient!=null?residentSnapshot?.Gpu.Fresh==true:hardwareRuntime.Gpu.Snapshot.Fresh;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool UsesDeclaredGpuMux => residentSnapshot?.Gpu.Declared == true;
+#else
+private bool UsesDeclaredGpuMux => residentClient!=null?residentSnapshot?.Gpu.Declared==true:hardware.CoreDelegated && CoreMachine.Current.Manifest is not (null or "");
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private GpuBootState? gpuBoot => hardwareRuntime.Gpu.Snapshot.Boot;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private GpuRuntimeCapabilities? gpuRuntime => hardwareRuntime.Gpu.Snapshot.Runtime;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private int GpuRuntimeMode => residentSnapshot?.Gpu.RuntimeMode ?? 0;
+#else
+private int GpuRuntimeMode => residentClient!=null?residentSnapshot?.Gpu.RuntimeMode??0:hardwareRuntime.Gpu.Snapshot.RuntimeMode;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool GpuRestartPending => residentSnapshot?.Gpu.RestartPending == true;
+#else
+private bool GpuRestartPending => residentClient!=null?residentSnapshot?.Gpu.RestartPending==true:hardwareRuntime.Gpu.Snapshot.RestartPending;
+#endif
+
     private string gpuModeLabel = "状态待读取";
     private readonly Dictionary<int, Button> gpuButtons = [];
-    private GpuModeState? gpuState => residentClient==null?hardwareRuntime.Gpu.Snapshot.Firmware:
+    
+#if RESIDENT_PANEL_HOST
+private GpuModeState? gpuState => residentSnapshot?.Gpu is { Fresh: true } state ? new(state.FirmwareMode, state.FirmwareMode > 0, state.Integrated, state.Hybrid, state.Discrete) : null;
+#else
+private GpuModeState? gpuState => residentClient==null?hardwareRuntime.Gpu.Snapshot.Firmware:
         residentSnapshot?.Gpu is { Fresh: true } state?new(state.FirmwareMode,state.FirmwareMode>0,state.Integrated,state.Hybrid,state.Discrete):null;
+#endif
+
+#if !RESIDENT_PANEL_HOST
     private Button? gpuReadButton;
-    private async Task LoadPanelHardware()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private async Task LoadPanelHardware()
     {
         lightingReadFresh=false;lightingProbeError=null;
         try
@@ -46,8 +119,12 @@ public sealed partial class MainWindow
         await ReadOverviewPowerTargets();
         SynchronizeModeKeyMonitor();
     }
+#endif
+
     // Query-only shared path. It neither acquires hardware nor reapplies settings.
-    private async Task ReadKeyboardLightingState()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ReadKeyboardLightingState()
     {
         lightingReadFresh=false; lightingProbeError=null;
         hardwareRuntime.OpenBridge();
@@ -76,7 +153,11 @@ public sealed partial class MainWindow
             + Math.Pow(((x.Hex >> 8) & 255) - light.Green * 255d / 50, 2)
             + Math.Pow((x.Hex & 255) - light.Blue * 255d / 50, 2)).Name;
     }
-    private FrameworkElement GpuChoices()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement GpuChoices()
     {
         if(!mini)return DesktopGpuChoices();
         gpuButtons.Clear();
@@ -93,8 +174,20 @@ public sealed partial class MainWindow
         // Keep the approved mini order, columns and 56-DIP button height.
         return Columns(Mode(1),Mode(2),Mode(3));
     }
+#endif
 
-    private async Task RunGpuRequest(int target)
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task RunGpuRequest(int target)
+    {
+        {
+            await RunResidentGpuAsync(target);
+            return;
+        }
+    }
+#else
+private async Task RunGpuRequest(int target)
     {
         if(residentClient!=null){await RunResidentGpuAsync(target);return;}
         if(closed||gpuChanging||(target!=0&&(!hardware.Active||!gpuReadFresh))||upstream==null)return;
@@ -131,12 +224,16 @@ public sealed partial class MainWindow
         catch(Exception error){actions.Add(error.ToString());if(!closed&&!exitRequested)await GpuMessage("显卡结果未确认","请点击显卡模式标题重新读取设置。");}
         finally{gpuChanging=false;lastEc=DateTimeOffset.MinValue;if(!closed)UpdateGpuControls();}
     }
+#endif
+
     private Task GpuMessage(string title,string message)
     {
         if(Environment.GetCommandLineArgs().Contains("--ui-gpu-checks")){actions.Add(title+"："+message);return Task.CompletedTask;}
         return ShowMessage(title,message);
     }
-    private void UpdateGpuControls()
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateGpuControls()
     {
         RefreshPaintedState();
         gpuModeLabel=!gpuReadFresh?"待读取":GpuRestartPending?"待重启":gpuState?.Known==true?OriginalGpuName(gpuState.Mode):"待读取";
@@ -154,7 +251,11 @@ public sealed partial class MainWindow
             SetChoiceVisual(button,value==selected);
         }
     }
-    private void UpdateGpuTemperatureDemand()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateGpuTemperatureDemand()
     {
         // Large overview and tray GPU temperature already come from the Rust snapshot.
         bool needed = mini && IsVisibleNow() && !trayHidden && !gpuChanging &&
@@ -184,8 +285,12 @@ public sealed partial class MainWindow
             catch (Exception error) { DiagnosticLog.Failure("temperature.gpu_release", error); }
         });
     }
+#endif
 
-    private void SamplePanelTemperatures()
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SamplePanelTemperatures()
     {
         if (temperatureTask is { IsCompleted:true })
         {
@@ -219,6 +324,8 @@ public sealed partial class MainWindow
         Put("cpuTemperature",$"{temperature.CpuSource} {Temp(temperature.Cpu)}");
         Put("gpuTemperature",temperature.Gpu.HasValue ? Temp(temperature.Gpu) : "休眠或暂不可用");
     }
+#endif
+
 }
 
 

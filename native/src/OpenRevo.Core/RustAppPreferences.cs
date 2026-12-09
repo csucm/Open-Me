@@ -19,15 +19,15 @@ internal static class RustAppPreferences
 
     internal static void Save(string directory, AppPreferences preferences)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(preferences);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(preferences,PreferenceJsonContext.Default.AppPreferences);
         int result = SaveNative(directory, (nuint)directory.Length, bytes, (nuint)bytes.Length);
         if (result == InvalidArgument) throw new ArgumentException("应用设置无效或超出文件大小限制。");
         if (result < 0) throw new IOException($"无法保存应用设置 (0x{result:X8})。");
     }
 
-    internal static AppPreferences Edit<T>(string directory, T edit)
+    internal static AppPreferences Edit(string directory, System.Text.Json.Nodes.JsonObject edit)
     {
-        byte[] input = JsonSerializer.SerializeToUtf8Bytes(edit);
+        byte[] input = JsonSerializer.SerializeToUtf8Bytes(edit,PreferenceJsonContext.Default.JsonObject);
         var output = new byte[SnapshotCapacity];
         int size = EditNative(directory, (nuint)directory.Length, input, (nuint)input.Length,
             output, (nuint)output.Length);
@@ -38,7 +38,7 @@ internal static class RustAppPreferences
     private static AppPreferences Decode(byte[] bytes, int size, string action)
     {
         if (size <= 0 || size > bytes.Length) throw new IOException($"无法{action}应用设置 (0x{size:X8})。");
-        return JsonSerializer.Deserialize<AppPreferences>(bytes.AsSpan(0, size))
+        return JsonSerializer.Deserialize(bytes.AsSpan(0, size),PreferenceJsonContext.Default.AppPreferences)
             ?? throw new IOException("原生应用设置快照无效。");
     }
 

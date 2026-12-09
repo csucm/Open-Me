@@ -6,20 +6,11 @@ namespace OpenRevo.Native;
 // cap is converted once from DIP using the source window's rasterization scale.
 internal static class PanelHandoffGeometry
 {
-    internal const int DurationMilliseconds = 220;
-    internal static double Smooth(double value)
-    {
-        double t = Math.Clamp(value, 0, 1);
-        return t * t * (3 - 2 * t);
-    }
-    internal static (double X, double Y) Travel(RectInt32 large, RectInt32 small, double scale)
-    {
-        double x = small.X + small.Width / 2d - large.X - large.Width / 2d;
-        double y = small.Y + small.Height / 2d - large.Y - large.Height / 2d;
-        double limit = 16 * scale, length = Math.Sqrt(x * x + y * y);
-        double factor = length > limit ? limit / length : 1;
-        return (x * factor, y * factor);
-    }
+    internal const int DurationMilliseconds = OpenRevo.Frontend.PanelTransitionGeometry.DurationMilliseconds;
+    internal static double Smooth(double value) => OpenRevo.Frontend.PanelTransitionGeometry.Smooth(value);
+    internal static (double X, double Y) Travel(RectInt32 large, RectInt32 small, double scale) =>
+        OpenRevo.Frontend.PanelTransitionGeometry.Travel(new(large.X, large.Y, large.Width, large.Height),
+            new(small.X, small.Y, small.Width, small.Height), scale);
     internal static (double Large, double Mini) Opacity(double progress) =>
-        (1 - Smooth(progress / .67), Smooth((progress - .36) / .64));
+        OpenRevo.Frontend.PanelTransitionGeometry.Opacity(progress);
 }

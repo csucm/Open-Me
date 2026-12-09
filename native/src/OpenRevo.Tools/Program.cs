@@ -32,8 +32,17 @@ internal static class Program
             stage = "读取辅助请求";
             var request=await Read(input);
             string installation=Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            bool candidate=request.Operation=="candidate-maintenance";
+            PanelMaintenanceRequest? maintenance=null;
+            if(request.Operation is "maintenance" or "candidate-maintenance")
+            {
+                maintenance=request.Payload.GetProperty("Request").Deserialize<PanelMaintenanceRequest>(Json)??throw new IOException("缺少维护请求。");
+                if(!maintenance.Valid)throw new IOException("维护参数无效。");
+                if(candidate&&maintenance.Action is not (PanelMaintenanceAction.Read or PanelMaintenanceAction.OpenDiagnostics or PanelMaintenanceAction.ReadReport or PanelMaintenanceAction.SetLogging))
+                    throw new IOException("隔离候选仅开放本目录的只读与日志诊断。");
+            }
             stage = "验证安装目录";
-            StartupRegistration.ValidateResidentInstallation(installation);
+            if(!candidate)StartupRegistration.ValidateResidentInstallation(installation);
             // Validate/resolve exactly the current desktop user's existing data ownership.
             stage = "获取当前桌面令牌";
             using var desktop=await OpenDesktop(request.Operation == "context");
@@ -42,38 +51,46 @@ internal static class Program
             if(request.Operation=="context")
             {
                 UserDataStore.RecoverInstalledPortableReset(installation);
+                InstalledStorage.Consolidate(installation, work => Desktop(() => { work(); return true; }));
                 string source=Desktop(()=>{UserDataStore.EnsureMarker();return AppData.DirectoryPath;});
-                await Write(new { Done=true,Context=new { Installed=true,DataDirectory=source,DiagnosticsDirectory=Path.Combine(source,"diagnostics"),MigrationRoot=Path.GetDirectoryName(AppData.DefaultDirectoryPath)!,DebugAvailable=false,LogLevel=SystemPreferences.Load(source).LogLevel,LogFilter=SystemPreferences.Load(source).LogFilter } });
+                await Write(new { Done=true,Context=new { Installed=true,DataDirectory=source,DiagnosticsDirectory=Path.Combine(source,"diagnostics"),MigrationRoot=Path.GetDirectoryName(AppData.DefaultDirectoryPath)!,DebugAvailable=true,LogLevel=SystemPreferences.Load(source).LogLevel,LogFilter=SystemPreferences.Load(source).LogFilter } });
                 return 0;
             }
-            string directory=Desktop(()=>AppData.DirectoryPath);
-            if(request.Operation=="maintenance")
+            string directory=candidate
+                ?Desktop(()=>CandidateMaintenanceStore.Validate(installation,request.Payload.GetProperty("CandidateDataDirectory").GetString()??throw new IOException("缺少候选数据上下文。")))
+                :Desktop(()=>AppData.DirectoryPath);
+            if(maintenance != null)
             {
-                var r=request.Payload.GetProperty("Request").Deserialize<PanelMaintenanceRequest>(Json)??throw new IOException("缺少维护请求。");
-                if(!r.Valid)throw new IOException("维护参数无效。");
-                var prefs=SystemPreferences.Load(directory);
-                PanelMaintenanceSnapshot Settings()=>new(directory,Path.Combine(directory,"diagnostics"),Path.GetDirectoryName(AppData.DefaultDirectoryPath)!,false,prefs.LogLevel,prefs.LogFilter,true);
+                var r=maintenance;
+                string diagnostics=UserDataStore.ValidateDirectory(candidate?Path.Combine(installation,"data","diagnostics"):Path.Combine(directory,"diagnostics"));
+                string collected=UserDataStore.ValidateDirectory(Path.Combine(directory,"diagnostics"));
+                var prefs=Desktop(()=>{if(candidate)CandidateMaintenanceStore.CheckPreferences(directory);return SystemPreferences.Load(directory);});
+                PanelMaintenanceSnapshot Settings()=>new(directory,diagnostics,candidate?"":Path.GetDirectoryName(AppData.DefaultDirectoryPath)!,true,prefs.LogLevel,prefs.LogFilter,false);
                 PanelMaintenanceReply reply;
                 switch(r.Action)
                 {
                     case PanelMaintenanceAction.Read:reply=new(Settings());break;
                     case PanelMaintenanceAction.OpenData:
                     case PanelMaintenanceAction.OpenDiagnostics:
-                    case PanelMaintenanceAction.PrepareMigration:
-                        string folder=Desktop(()=>{string p=UserDataStore.ValidateDirectory(r.Action==PanelMaintenanceAction.OpenData?directory:r.Action==PanelMaintenanceAction.OpenDiagnostics?Path.Combine(directory,"diagnostics"):Settings().MigrationRoot);Directory.CreateDirectory(p);return p;});reply=new(Settings(),folder);break;
+                        string folder=Desktop(()=>{string p=UserDataStore.ValidateDirectory(r.Action==PanelMaintenanceAction.OpenData?directory:diagnostics);Directory.CreateDirectory(p);return p;});reply=new(Settings(),folder);break;
                     case PanelMaintenanceAction.ReadReport:
                         // Native owner supplies its own state. The tool only collects/scrubs existing logs.
-                        var report=JsonSerializer.SerializeToNode(new { diagnosticsSchema=5,exportedAt=DateTimeOffset.UtcNow,host="OpenRevo.NativeCore",protocol=PanelProtocol.Revision,state=request.Payload.GetProperty("Snapshot"),logs=DiagnosticLog.Collect(Path.Combine(directory,"diagnostics"),includeSharedTemp:false) })!;
-                        Scrub(report);string content=report.ToJsonString(new(){WriteIndented=true});if(Encoding.UTF8.GetByteCount(content)>6*1024*1024)throw new IOException("诊断报告超过边界。");reply=new(Report:content);break;
+                        var report=JsonSerializer.SerializeToNode(new { diagnosticsSchema=6,exportedAt=DateTimeOffset.UtcNow,host="OpenRevo.NativeCore",protocol=PanelProtocol.Revision,
+                            toolsAssemblyVersion=typeof(Program).Assembly.GetName().Version?.ToString(),state=request.Payload.GetProperty("Snapshot"),logs=Desktop(()=>DiagnosticLog.Collect(collected,includeSharedTemp:false)) })!;
+                        DiagnosticLog.SanitizeReport(report);string content=report.ToJsonString(new(){WriteIndented=true});if(Encoding.UTF8.GetByteCount(content)>6*1024*1024)throw new IOException("诊断报告超过边界。");reply=new(Report:content);break;
+                    case PanelMaintenanceAction.PrepareMigration:
                     case PanelMaintenanceAction.Migrate:
-                        string target=Desktop(()=>UserDataStore.ValidateInstalledDataLocation(r.Destination!,installation));
-                        string next=Desktop(()=>UserDataStore.MigrateInstalled(directory,target,installation));reply=new(Directory:next,ExitRequired:true);break;
+                        throw new IOException("数据固定保存在安装目录的 data 子目录，不再支持单独迁移。");
                     case PanelMaintenanceAction.Reset:
                         string backup=directory.Equals(Path.Combine(installation,"data"),StringComparison.OrdinalIgnoreCase)?UserDataStore.ResetInstalledPortable(installation):Desktop(()=>UserDataStore.Reset(UserDataStore.ValidateInstalledDataLocation(directory,installation)));
                         reply=new(Directory:backup,ExitRequired:true);break;
+                    case PanelMaintenanceAction.SetLogging:
+                        prefs=prefs with{LogLevel=r.LogLevel!.Value,LogFilter=r.LogFilter!};
+                        Desktop(()=>{if(candidate){CandidateMaintenanceStore.Validate(installation,directory);CandidateMaintenanceStore.CheckPreferences(directory);}prefs.Save(directory);return true;});
+                        reply=new(Settings());break;
                     default:throw new IOException("当前会话未启用额外调试日志选项。");
                 }
-                await Write(new { Done=true,Outcome=r.Action is PanelMaintenanceAction.Migrate or PanelMaintenanceAction.Reset?9:1,Maintenance=reply });return 0;
+                await Write(new { Done=true,Outcome=r.Action is PanelMaintenanceAction.Migrate or PanelMaintenanceAction.Reset or PanelMaintenanceAction.SetLogging?9:1,Maintenance=reply });return 0;
             }
             if(request.Operation=="startup")
             {
@@ -199,11 +216,6 @@ internal static class Program
             Marshal.ThrowExceptionForHR(code, new IntPtr(-1));
             throw new IOException("无法取得普通桌面令牌。");
         }
-    }
-    private static void Scrub(System.Text.Json.Nodes.JsonNode? node)
-    {
-        if(node is System.Text.Json.Nodes.JsonObject obj)foreach(var key in obj.Select(p=>p.Key).ToArray()){if(obj[key] is System.Text.Json.Nodes.JsonValue v&&v.TryGetValue<string>(out var text))obj[key]=DiagnosticJournal.Scrub(text,8192);else Scrub(obj[key]);}
-        else if(node is System.Text.Json.Nodes.JsonArray array)for(int i=0;i<array.Count;i++){if(array[i] is System.Text.Json.Nodes.JsonValue v&&v.TryGetValue<string>(out var text))array[i]=DiagnosticJournal.Scrub(text,8192);else Scrub(array[i]);}
     }
     [StructLayout(LayoutKind.Sequential)]private struct BasicInfo{public nint Reserved,Peb,Reserved2,Reserved3,Pid,Parent;}
     [DllImport("ntdll.dll")]private static extern int NtQueryInformationProcess(nint process,int type,ref BasicInfo info,int size,out int returned);

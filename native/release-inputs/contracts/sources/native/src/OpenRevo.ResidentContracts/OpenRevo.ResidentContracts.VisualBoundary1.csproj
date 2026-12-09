@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>OpenRevo.ResidentContracts</AssemblyName>
+    <RootNamespace>OpenRevo.ResidentProtocol</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);VISUAL_BOUNDARY1</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../contracts/transport/generated-visual-boundary1/csharp/PanelDtos.g.cs" />
+    <Compile Include="../../contracts/transport/generated-visual-boundary1/csharp/TransportIdentity.g.cs" />
+    <Compile Include="../../contracts/transport/generated-visual-boundary1/csharp/VisualBoundary.g.cs" />
+    <Compile Include="../../contracts/transport/generated-visual-boundary1/csharp/VisualTimelineMath.g.cs" />
+    <Compile Include="../../contracts/transport/csharp/PanelDesktop.Display.cs" />
+    <Compile Include="../../contracts/transport/csharp/PanelPlugin.Display.cs" />
+    <Compile Include="PanelProtocol.cs" />
+    <Compile Include="PanelTransportCodec.cs" />
+  </ItemGroup>
+</Project>

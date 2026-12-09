@@ -8,7 +8,7 @@
 
 ## 安装目录
 
-新安装默认当前用户 %LOCALAPPDATA%\Programs\OpenRevo。在本机通常为 C:\Users\Csl\AppData\Local\Programs\OpenRevo；用户示例省略的用户名不作为字面目录创建。
+新安装默认当前用户 %LOCALAPPDATA%\Programs\OpenRevo。在本机通常为 %LOCALAPPDATA%\Programs\OpenRevo；用户示例省略的用户名不作为字面目录创建。
 UsePreviousAppDir=yes保留同AppId已有安装路径，避免升级后旧位置留一份、另在新位置装一份。此改动不是现有D盘安装的自动迁移。用户可在安装目录页主动选择其他位置。
 浏览按钮使用安装器内的文件夹列表，FindFirst/FindNext只保留普通目录，过滤Hidden/System和文件；不读取或修改Explorer显示隐藏文件的全局配置。支持盘符切换、上一级、双击进入、选择当前或选中的父目录和填写应用文件夹名；已有同名应用文件夹不重复嵌套。
 独立测试宿主编译共享的InstallerDirectoryPicker.iss，在项目夹具中实际枚举普通、隐藏、系统、隐藏+系统目录及文件。只留下普通目录，测试通过。宿主InitializeSetup直接返回False，未安装产品；退出码1是预期取消。完整浏览弹窗的人工可用性和实际升级尚未验收。

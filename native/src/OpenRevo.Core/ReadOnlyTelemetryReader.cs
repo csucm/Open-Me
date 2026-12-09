@@ -26,7 +26,6 @@ public sealed class ReadOnlyTelemetryReader : IOverviewTelemetrySource, IDisposa
     private readonly TemperatureSensors temperatures = new();
     private nint library;
     private readonly Query query;
-    private static readonly JsonSerializerOptions SnakeCase = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Query(uint operation, uint mode, nint buffer, nuint capacity);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate uint AbiVersion();
@@ -63,7 +62,7 @@ public sealed class ReadOnlyTelemetryReader : IOverviewTelemetrySource, IDisposa
                 throw new IOException("Core monitoring response exceeds its bounds.");
             byte[] bytes = new byte[length - 1];
             Marshal.Copy(buffer, bytes, 0, bytes.Length);
-            var result = JsonSerializer.Deserialize<OverviewTelemetry>(bytes, SnakeCase)
+            var result = JsonSerializer.Deserialize(bytes, OverviewJsonContext.Default.OverviewTelemetry)
                 ?? throw new IOException("Core monitoring response is unavailable.");
             return Project(windowsGpu, result, sampleGpu, discreteDeclared, generation);
         }

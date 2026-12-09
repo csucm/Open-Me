@@ -127,6 +127,12 @@
       <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
 
       <!-- Keep the approved painted surfaces while the controls own input. -->
+      <ControlTemplate x:Key="PaintPresenterTemplate" TargetType="ContentControl">
+        <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+      </ControlTemplate>
+      <ControlTemplate x:Key="FanCurveThumbTemplate" TargetType="Thumb">
+        <Grid Background="Transparent"><Ellipse Width="8" Height="8" Fill="{ThemeResource DesignCardFill}" Stroke="{ThemeResource SemanticCyan}" StrokeThickness="1.8" /></Grid>
+      </ControlTemplate>
       <ControlTemplate x:Key="PaintSwitchTemplate" TargetType="ToggleSwitch">
         <Grid x:Name="SwitchAreaGrid" Width="40" Height="24" Background="Transparent" Control.IsTemplateFocusTarget="True">
           <VisualStateManager.VisualStateGroups>

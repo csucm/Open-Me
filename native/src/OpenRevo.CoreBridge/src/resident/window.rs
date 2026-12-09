@@ -1,5 +1,9 @@
 //! Native resident entry. Installed starts use the existing protected installation validator.
+//! This Win32 owner holds the session lease, tray and runtime OSD resources.
+//! Menu/key producers use Client commands; window teardown must settle the actor
+//! before releasing hardware. Panel connection is not a visible/interactive frame.
 use super::{
+    hardware::{Outcome, Receipt},
     platform,
     runtime::{Client, Command, Runtime},
 };
@@ -9,9 +13,10 @@ use openrevo_core::system::{
 };
 use std::{
     cell::RefCell,
+    time::{Duration, Instant},
     sync::{
         atomic::{AtomicIsize, AtomicU32, Ordering},
-        OnceLock,
+        Mutex, OnceLock,
     },
 };
 use windows::{
@@ -19,7 +24,12 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId},
-        UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::*},
+        UI::{
+            Shell::{
+                IsUserAnAdmin, Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW,
+            },
+            WindowsAndMessaging::*,
+        },
     },
 };
 static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -30,6 +40,18 @@ const REFRESH: u32 = 0x8002;
 const STATE_CHANGED: u32 = 0x8003;
 const CAPS_CHANGED: u32 = 0x8004;
 const SCREEN_OFF_REQUEST: u32 = 0x8005;
+const TRAY_RESULT: u32 = 0x8006;
+thread_local! {static TRAY_WORKER: RefCell<Option<std::thread::JoinHandle<()>>> = RefCell::new(None);}
+thread_local! {static LAST_LEFT_UP: RefCell<Option<Instant>> = const { RefCell::new(None) };}
+fn tray_selected(event:u32,last:&mut Option<Instant>,now:Instant)->bool {
+    match event {
+        WM_LBUTTONUP=>{*last=Some(now);true},
+        0x400=>!last.take().is_some_and(|at|now.saturating_duration_since(at)<=Duration::from_millis(100)),
+        0x401=>true,
+        _=>false,
+    }
+}
+static TRAY_COMPLETION: Mutex<Option<(String, Receipt)>> = Mutex::new(None);
 pub(super) fn request_exit() {
     let window = WINDOW.load(Ordering::Acquire);
     if window != 0 {
@@ -126,6 +148,8 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
         .parent()
         .ok_or("可执行目录无效")?
         .to_path_buf();
+    // AlreadyRunning returned before this point; validate before Tools/data/hardware.
+    let payload = if paired { Some(super::payload::Payload::load(&base)?) } else { None };
     let data = if installed {
         let context = super::tools::context()?;
         std::path::PathBuf::from(context["DataDirectory"].as_str().ok_or("缺少数据目录")?)
@@ -143,10 +167,10 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
     CLIENT
         .set(runtime.borrow().client.clone())
         .map_err(|_| "原生宿主不能在同一进程重复创建")?;
-    if paired {
+    if let Some(payload) = payload {
         PANEL.with(|p| {
             *p.borrow_mut() = Some(super::panel::Controller::new(
-                base.clone(),
+                payload,
                 runtime.borrow().client.clone(),
             ));
         });
@@ -171,44 +195,40 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
             Some(procedure),
             |buffer| {
                 buffer.fill(0);
-                let snapshot = CLIENT.get().map(Client::read).unwrap_or_default();
-                let mode = match snapshot["Mode"].as_u64() {
+                let snapshot = CLIENT.get().map(Client::raw_read).unwrap_or_default();
+                let mode = match snapshot.mode.as_u64() {
                     Some(1) => "办公",
                     Some(2) => "均衡",
                     Some(3) => "狂暴",
                     Some(4) => "自定义",
                     _ => "待读取",
                 };
-                let state = if snapshot["Active"] == true {
+                let state = if snapshot.active {
                     "已接管"
                 } else {
                     "未接管"
                 };
                 let mut label = format!("Open-Revo · {state} · {mode}");
-                if snapshot["PanelPreferences"]["TrayTelemetry"] == true {
-                    let sample = &snapshot["TraySample"];
-                    let temp = |key: &str| {
-                        sample[key]
-                            .as_i64()
-                            .map(|v| format!("{v}°C"))
-                            .unwrap_or_else(|| "—".into())
+                if snapshot.preferences.tray_telemetry == true {
+                    let sample = snapshot.telemetry.tray.as_ref();
+                    let temp = |gpu: bool| {
+                        sample.and_then(|s|if gpu{s.gpu}else{s.cpu})
+                            .map(|v|format!("{v}°C")).unwrap_or_else(||"—".into())
                     };
-                    let percent = |key: &str| {
-                        sample[key]
-                            .as_f64()
-                            .map(|v| format!("{v:.0}%"))
-                            .unwrap_or_else(|| "—".into())
+                    let percent = |gpu: bool| {
+                        sample.and_then(|s|if gpu{s.gpu_percent.map(f64::from)}else{s.cpu_percent})
+                            .map(|v|format!("{v:.0}%")).unwrap_or_else(||"—".into())
                     };
                     label.push_str(&format!(
                         "\nCPU {} · {}",
-                        temp("Cpu"),
-                        percent("CpuPercent")
+                        temp(false),
+                        percent(false)
                     ));
-                    if sample["GpuRead"] == true {
+                    if sample.is_some_and(|s|s.gpu_read) {
                         label.push_str(&format!(
                             "\nGPU {} · {}",
-                            temp("Gpu"),
-                            percent("GpuPercent")
+                            temp(true),
+                            percent(true)
                         ));
                     }
                 }
@@ -244,6 +264,7 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
                 });
                 registration.borrow_mut().clear();
                 let owner = runtime.borrow_mut().finish();
+                join_tray_worker();
                 let panel = PANEL.with(|p| {
                     p.borrow_mut()
                         .take()
@@ -279,6 +300,14 @@ unsafe fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         return LRESULT(0);
     }
     match message {
+        TRAY_RESULT => {
+            let completion = TRAY_COMPLETION.lock().unwrap().take();
+            if let Some((label, receipt)) = completion {
+                join_tray_worker();
+                finish_tray_action(window, &label, receipt);
+            }
+            LRESULT(0)
+        }
         super::panel::CLOSED => {
             PANEL.with(|p| {
                 if let Some(controller) = p.borrow_mut().as_mut() {
@@ -289,6 +318,18 @@ unsafe fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         }
         super::panel::SHOW_MENU => {
             show_menu(window);
+            LRESULT(0)
+        }
+        super::panel::SWITCH => {
+            open_panel(window, wparam.0 as u32);
+            LRESULT(0)
+        }
+        super::panel::CHANGED => {
+            PANEL.with(|p| { if let Some(controller) = p.borrow_mut().as_mut() { controller.changed(window.0 as isize); } });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == super::panel::PRESENTATION_TIMER => {
+            PANEL.with(|p| { if let Some(controller) = p.borrow_mut().as_mut() { controller.changed(window.0 as isize); } });
             LRESULT(0)
         }
         SCREEN_OFF_REQUEST => DefWindowProcW(
@@ -320,19 +361,19 @@ unsafe fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                     client.request_tray_sample();
                 }
             }
-            if matches!(event, WM_LBUTTONUP | 0x400 | 0x401) && PANEL.with(|p| p.borrow().is_some())
+            let selected=LAST_LEFT_UP.with(|last|tray_selected(event,&mut last.borrow_mut(),Instant::now()));
+            if selected && PANEL.with(|p| p.borrow().is_some())
             {
                 open_panel(window, 0);
-            } else if matches!(
-                event,
-                WM_CONTEXTMENU | WM_LBUTTONUP | WM_RBUTTONUP | 0x400 | 0x401
-            ) {
+            } else if selected || matches!(event,WM_CONTEXTMENU | WM_RBUTTONUP) {
                 show_menu(window);
             }
             LRESULT(0)
         }
         WM_COMMAND => {
-            command(window, (wparam.0 & 0xffff) as u32);
+            if let Some(client) = CLIENT.get() {
+                command(window, (wparam.0 & 0xffff) as u32, &client.raw_read());
+            }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -399,39 +440,260 @@ unsafe fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         _ => DefWindowProcW(window, message, wparam, lparam),
     }
 }
+// Only in-flight tray presentation is retained; device state belongs to Core.
+thread_local! {static TRAY_PENDING: RefCell<Option<String>> = RefCell::new(None);}
+unsafe fn menu_item(menu: HMENU, id: usize, text: &str, enabled: bool, checked: bool) {
+    let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let flags = MF_STRING
+        | if enabled { MF_ENABLED } else { MF_GRAYED }
+        | if checked { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
+}
+unsafe fn submenu(menu: HMENU, title: &str, build: impl FnOnce(HMENU)) {
+    if let Ok(child) = CreatePopupMenu() {
+        build(child);
+        let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let _ = AppendMenuW(menu, MF_POPUP, child.0 as usize, PCWSTR(title.as_ptr()));
+    }
+}
+fn mode_name(mode: &serde_json::Value) -> &'static str {
+    match mode.as_u64() {
+        Some(1) => "办公",
+        Some(2) => "均衡",
+        Some(3) => "狂暴",
+        Some(4) => "自定义",
+        _ => "待读取",
+    }
+}
+fn gpu_name(mode: i64) -> &'static str {
+    match Some(mode) {
+        Some(1) => "核显模式",
+        Some(2) => "混合输出",
+        Some(3) => "独显直连",
+        _ => "未知",
+    }
+}
+fn visible_feature(snapshot: &super::state_snapshot::PublishedCoreState, feature: &str) -> bool {
+    !(snapshot.device.as_ref().is_some_and(|d|d.declared)
+        && snapshot.capabilities.ready
+        && snapshot.capabilities.feature(feature) == Some(false))
+}
 unsafe fn show_menu(window: HWND) {
+    let Some(client) = CLIENT.get() else {
+        return;
+    };
+    // A menu never requests device reads; the captured firmware value is the write expectation.
+    let snapshot = client.raw_read();
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
     let paired = PANEL.with(|p| p.borrow().is_some());
-    let controls: &[(usize, &str)] = if paired {
-        &[
-            (100, "打开面板"),
-            (101, "打开小面板"),
-            (102, "打开完整面板"),
-            (103, "设置"),
-            (104, "更新"),
-            (99, "退出 OpenRevo"),
-        ]
-    } else {
-        &[
-            (1, "重新读取并接管"),
-            (2, "释放接管"),
-            (11, "办公"),
-            (12, "均衡"),
-            (13, "狂暴"),
-            (21, "限充 60%"),
-            (22, "限充 80%"),
-            (23, "限充 100%"),
-            (31, "切换强冷"),
-            (32, "切换防休眠"),
-            (99, "退出 OpenRevo"),
-        ]
-    };
-    for (id, text) in controls {
-        let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-        let _ = AppendMenuW(menu, MF_STRING, *id, PCWSTR(text.as_ptr()));
+    let active = snapshot.active;
+    let idle = TRAY_PENDING.with(|p| p.borrow().is_none());
+    for group in snapshot.preferences.tray_contents
+        .as_str()
+        .unwrap_or("performance,gpu,battery,panel")
+        .split(',')
+    {
+        match group {
+            "performance" if visible_feature(&snapshot, "performance") => {
+                submenu(
+                    menu,
+                    &format!(
+                        "性能模式：{}",
+                        if active {
+                            mode_name(&snapshot.mode)
+                        } else {
+                            "未接管"
+                        }
+                    ),
+                    |child| {
+                        let enabled = active
+                            && idle
+                            && snapshot.capabilities.performance == Some(true);
+                        if !enabled {
+                            menu_item(
+                                child,
+                                0,
+                                if !active {
+                                    "未接管硬件"
+                                } else if !idle {
+                                    "操作进行中"
+                                } else {
+                                    "当前能力暂不可用"
+                                },
+                                false,
+                                false,
+                            );
+                        }
+                        for (id, label) in [(11, "办公"), (12, "均衡"), (13, "狂暴")] {
+                            menu_item(
+                                child,
+                                id,
+                                label,
+                                enabled,
+                                active && snapshot.mode == id - 10,
+                            );
+                        }
+                    },
+                );
+            }
+            "gpu"
+                if !snapshot.device.as_ref().is_some_and(|d|d.integrated_only)
+                    && (!snapshot.gpu.fresh
+                        || snapshot.gpu.hybrid
+                        || snapshot.gpu.discrete
+                        || snapshot.gpu.integrated
+                            && !snapshot.gpu.declared) =>
+            {
+                let gpu = &snapshot.gpu;
+                submenu(
+                    menu,
+                    &format!(
+                        "显卡模式：{}{}",
+                        if gpu.fresh {
+                            gpu_name(gpu.firmware_mode)
+                        } else {
+                            "待读取"
+                        },
+                        if gpu.fresh && gpu.restart_pending {
+                            " · 待重启"
+                        } else {
+                            ""
+                        }
+                    ),
+                    |child| {
+                        for target in [1, 2, 3] {
+                            if gpu.supports(target) && !(target == 1 && gpu.declared) {
+                                menu_item(
+                                    child,
+                                    (40 + target) as usize,
+                                    gpu_name(i64::from(target)),
+                                    active && idle && gpu.fresh,
+                                    gpu.fresh && gpu.firmware_mode == i64::from(target),
+                                );
+                            }
+                        }
+                        if !active || !gpu.fresh || !idle {
+                            menu_item(
+                                child,
+                                0,
+                                if !active {
+                                    "未接管硬件"
+                                } else if !idle {
+                                    "操作进行中"
+                                } else {
+                                    "状态不新鲜，读取后可切换"
+                                },
+                                false,
+                                false,
+                            );
+                        }
+                        menu_item(child, 40, "读取显卡状态", idle, false);
+                    },
+                );
+            }
+            "battery" if visible_feature(&snapshot, "battery") => {
+                let upper = if active {
+                    snapshot.battery_limit.as_u64()
+                } else {
+                    None
+                };
+                let title = upper
+                    .map(|v| format!("充电上限：{v}%"))
+                    .unwrap_or_else(|| "充电上限：待读取".into());
+                submenu(menu, &title, |child| {
+                    let enabled = active && idle && snapshot.battery_writable;
+                    if !enabled {
+                        menu_item(
+                            child,
+                            0,
+                            if !active {
+                                "未接管硬件"
+                            } else if !idle {
+                                "操作进行中"
+                            } else {
+                                "限充暂不可用，请重新读取并接管"
+                            },
+                            false,
+                            false,
+                        );
+                    }
+                    for (id, percent) in [(21, 60), (22, 80), (23, 100)] {
+                        menu_item(
+                            child,
+                            id,
+                            &format!("{percent}%"),
+                            enabled,
+                            upper == Some(percent),
+                        );
+                    }
+                });
+            }
+            "panel" if paired => submenu(menu, "面板", |child| {
+                menu_item(child, 101, "小面板", true, false);
+                menu_item(child, 102, "完整面板", true, false);
+            }),
+            "boost" if visible_feature(&snapshot, "fan_boost") => {
+                let value = snapshot.fan_boost
+                    .or_else(|| snapshot.requested_fan_boost.as_bool());
+                menu_item(
+                    menu,
+                    31,
+                    &format!(
+                        "强冷：{}",
+                        if !active {
+                            "未接管"
+                        } else {
+                            match value {
+                                Some(true) => "已开启",
+                                Some(false) => "已关闭",
+                                None => "未知",
+                            }
+                        }
+                    ),
+                    active && idle && snapshot.capabilities.fan_boost == Some(true),
+                    active && value == Some(true),
+                );
+            }
+            "awake" => menu_item(
+                menu,
+                32,
+                if snapshot.keep_awake == Some(true) {
+                    "防休眠：已开启"
+                } else {
+                    "防休眠：已关闭"
+                },
+                idle,
+                snapshot.keep_awake == Some(true),
+            ),
+            _ => {}
+        }
     }
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    submenu(
+        menu,
+        if active {
+            "硬件：已接管"
+        } else {
+            "硬件：未接管"
+        },
+        |child| {
+            menu_item(child, 1, "重新读取并接管", idle, false);
+            if active {
+                menu_item(child, 2, "释放接管", idle, false);
+            }
+        },
+    );
+    TRAY_PENDING.with(|p| {
+        if let Some(label) = p.borrow().as_ref() {
+            menu_item(menu, 0, &format!("正在处理：{label}"), false, false);
+        }
+    });
+    if paired {
+        menu_item(menu, 103, "设置", true, false);
+    }
+    menu_item(menu, 99, "退出 Open-Revo", true, false);
     let mut point = POINT::default();
     let _ = GetCursorPos(&mut point);
     let _ = SetForegroundWindow(window);
@@ -446,29 +708,156 @@ unsafe fn show_menu(window: HWND) {
     )
     .0 as u32;
     let _ = DestroyMenu(menu);
-    command(window, selected);
+    command(window, selected, &snapshot);
 }
-unsafe fn command(window: HWND, id: u32) {
-    match id {
-        100..=104 => open_panel(window, id - 100),
-        1 => post(Command::Takeover),
-        2 => post(Command::Release),
-        11..=13 => post(Command::Factory {
-            mode: (id - 10) as u8,
-            dc_confirmed: true,
-        }),
-        21..=23 => post(Command::Battery(match id {
-            21 => 60,
-            22 => 80,
-            _ => 100,
-        })),
-        31 => post(Command::ToggleBoost),
-        32 => post(Command::ToggleAwake),
+unsafe fn tray_message(window: HWND, text: &str) {
+    let shown = PANEL.with(|p| {
+        p.borrow()
+            .as_ref()
+            .is_some_and(|controller| controller.show_notice(text))
+    });
+    if !shown {
+        tray_balloon(window, text);
+    }
+}
+unsafe fn command(window: HWND, id: u32, snapshot: &super::state_snapshot::PublishedCoreState) {
+    let (label, action) = match id {
+        101..=103 => {
+            open_panel(window, id - 100);
+            return;
+        }
+        1 => ("读取并接管".into(), Command::Takeover),
+        2 => ("释放接管".into(), Command::Release),
+        11..=13 => (
+            format!("性能模式 · {}", mode_name(&serde_json::json!(id - 10))),
+            Command::Factory {
+                mode: (id - 10) as u8,
+                dc_confirmed: true,
+            },
+        ),
+        21..=23 => {
+            let percent = match id {
+                21 => 60,
+                22 => 80,
+                _ => 100,
+            };
+            (format!("充电上限 · {percent}%"), Command::Battery(percent))
+        }
+        31 => ("切换强冷".into(), Command::ToggleBoost),
+        32 => ("切换防休眠".into(), Command::ToggleAwake),
+        40 => ("读取显卡状态".into(), Command::ReadGpu),
+        41..=43 => {
+            let gpu = &snapshot.gpu;
+            if !gpu.fresh {
+                tray_message(window, "请先读取显卡状态。");
+                return;
+            }
+            let target = id as i32 - 40;
+            // The existing executor checks this captured firmware expectation again before writing.
+            (
+                format!("显卡模式 · {}", gpu_name(i64::from(target))),
+                Command::SelectGpu {
+                    target,
+                    expected: gpu.firmware_mode as i32,
+                },
+            )
+        }
         99 => {
             let _ = PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+            return;
         }
-        _ => {}
+        _ => return,
+    };
+    begin_tray_action(window, label, action);
+}
+unsafe fn begin_tray_action(window: HWND, label: String, action: Command) {
+    let Some(client) = CLIENT.get() else {
+        return;
+    };
+    if TRAY_PENDING.with(|p| p.borrow().is_some()) {
+        tray_message(window, "托盘操作正在处理，请等待回执。");
+        return;
     }
+    match client.submit(action, false) {
+        Ok(pending) => {
+            TRAY_PENDING.with(|p| *p.borrow_mut() = Some(label.clone()));
+            let owner = window.0 as isize;
+            let worker = std::thread::spawn(move || {
+                let receipt = pending.wait();
+                *TRAY_COMPLETION.lock().unwrap() = Some((label, receipt));
+                let _ = PostMessageW(HWND(owner as *mut _), TRAY_RESULT, WPARAM(0), LPARAM(0));
+            });
+            TRAY_WORKER.with(|slot| *slot.borrow_mut() = Some(worker));
+        }
+        Err(receipt) => finish_tray_action(window, &label, receipt),
+    }
+}
+fn join_tray_worker() {
+    TRAY_WORKER.with(|slot| {
+        if let Some(worker) = slot.borrow_mut().take() {
+            let _ = worker.join();
+        }
+    });
+}
+unsafe fn finish_tray_action(window: HWND, label: &str, receipt: Receipt) {
+    let confirmed = matches!(
+        receipt.outcome,
+        Outcome::Applied
+            | Outcome::Skipped
+            | Outcome::ReadbackConfirmed
+            | Outcome::ConfigurationSaved
+    );
+    let has_warning = receipt.warning.is_some();
+    let outcome = match receipt.outcome {
+        Outcome::Applied => "已完成",
+        Outcome::Skipped => "无需更改",
+        Outcome::Busy => "忙，请稍后再试",
+        Outcome::Closing => "后台正在退出",
+        Outcome::Cancelled => "已取消",
+        Outcome::Rejected => "已拒绝",
+        Outcome::ReadbackConfirmed => "已回读确认",
+        Outcome::CommandSent => "仅已发送，尚未回读确认",
+        Outcome::ConfigurationSaved => "配置已保存",
+        Outcome::ConfigurationSaveFailed => "配置保存失败",
+        Outcome::Unknown => "结果未知，请显式读取状态",
+    };
+    let mut details = format!(
+        "{label} · {outcome}{}",
+        if receipt.warning.is_some() {
+            " · 保存或记录有提示"
+        } else {
+            ""
+        }
+    );
+    for message in [receipt.message, receipt.warning].into_iter().flatten() {
+        details.push_str(&format!("\n{message}"));
+    }
+    TRAY_PENDING.with(|p| p.borrow_mut().take());
+    if !confirmed || has_warning {
+        // Success is represented by the current mode; notices keep their original outcome.
+        tray_message(window, &details);
+    }
+}
+unsafe fn tray_balloon(window: HWND, text: &str) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    for (dst, src) in data
+        .szInfoTitle
+        .iter_mut()
+        .zip("Open-Revo 托盘操作".encode_utf16())
+    {
+        *dst = src;
+    }
+    for (dst, src) in data.szInfo[..255].iter_mut().zip(text.encode_utf16()) {
+        *dst = src;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 thread_local! {static PRESENTATION:RefCell<Presentation>=RefCell::new(Presentation::default());}
@@ -489,8 +878,8 @@ impl Presentation {
             return;
         };
         let snapshot = client.raw_read();
-        let settings = &snapshot["Osd"];
-        if settings["Enabled"] != true {
+        let settings = &snapshot.osd;
+        if settings.enabled != true {
             return;
         }
         let result = (|| -> Result<(), String> {
@@ -511,26 +900,22 @@ impl Presentation {
             return;
         };
         let snapshot = client.raw_read();
-        let settings = &snapshot["Osd"];
-        let mode = if snapshot["Active"] == true {
-            snapshot["Mode"]
+        let settings = &snapshot.osd;
+        let mode = if snapshot.active {
+            snapshot.mode
                 .as_u64()
                 .and_then(|m| u8::try_from(m).ok())
                 .filter(|m| (1..=4).contains(m))
         } else {
             None
         };
-        let boost = if snapshot["Active"] == true {
-            snapshot["Control"]["FanClamp"]
-                .as_u64()
-                .map(|v| v & 64 != 0)
+        let boost = if snapshot.active {
+            snapshot.fan_boost
         } else {
             None
         };
-        let awake = snapshot["KeepAwake"].as_bool();
-        let trial = snapshot["Display"]["LastTrial"]["Id"]
-            .as_str()
-            .map(str::to_owned);
+        let awake = snapshot.keep_awake;
+        let trial = snapshot.display.last_trial.as_ref().map(|t|t.id.clone());
         let mut message = None;
         if self.mode.is_some() && mode.is_some() && self.mode != mode {
             message = mode.map(super::osd::Message::mode);
@@ -539,8 +924,8 @@ impl Presentation {
         } else if self.awake.is_some() && awake.is_some() && self.awake != awake {
             message = awake.map(|on| super::osd::Message::feature("keep_awake", on));
         } else if trial.is_some() && self.trial != trial {
-            if let Some(hertz) = snapshot["Display"]["LastTrial"]["ConfirmedHertz"].as_u64() {
-                let kept = snapshot["Display"]["LastTrial"]["Kept"] == true;
+            if let Some(hertz) = snapshot.display.last_trial.as_ref().and_then(|t|t.confirmed_hertz) {
+                let kept = snapshot.display.last_trial.as_ref().is_some_and(|t|t.kept);
                 message = Some(super::osd::Message {
                     text: format!(
                         "{} · {hertz} Hz",
@@ -557,17 +942,17 @@ impl Presentation {
                 });
             }
         }
-        let notice = &snapshot["OsdNotice"];
-        if let Some(sequence) = notice["Sequence"].as_u64() {
+        if let Some(notice) = &snapshot.osd_notice {
+            let sequence = notice.sequence;
             if sequence != self.notice_sequence {
                 self.notice_sequence = sequence;
-                if let Some(feature) = notice["Feature"].as_str() {
+                { let feature = notice.feature.as_str();
                     if feature == "performance_mode" {
-                        if let Some(mode) = mode.filter(|&m| notice["Value"] == m) {
+                        if let Some(mode) = mode.filter(|&m| notice.value == m) {
                             message = Some(super::osd::Message::mode(mode));
                         }
                     } else if feature == "brightness" {
-                        if let Some(level) = notice["Value"].as_u64() {
+                        if let Some(level) = notice.value.as_u64() {
                             message = Some(super::osd::Message {
                                 text: format!("屏幕亮度 · {level}%"),
                                 icon: super::osd::DISPLAY_ICON,
@@ -576,7 +961,7 @@ impl Presentation {
                                 steps: None,
                             });
                         }
-                    } else if let Some(enabled) = notice["Value"].as_bool() {
+                    } else if let Some(enabled) = notice.value.as_bool() {
                         message = Some(super::osd::Message::feature(feature, enabled));
                     }
                 }
@@ -586,7 +971,7 @@ impl Presentation {
         self.boost = boost;
         self.awake = awake;
         self.trial = trial;
-        if settings["Enabled"] != true {
+        if settings.enabled != true {
             self.osd.take();
             self.caps.take();
             return;

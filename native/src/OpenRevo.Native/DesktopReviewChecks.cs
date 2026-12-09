@@ -9,7 +9,9 @@ using Windows.Storage;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunDesktopReviewChecks(Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunDesktopReviewChecks(Action<string,bool> check)
     {
         bool capture=Environment.GetCommandLineArgs().Contains("--ui-layout-checks");
         desktopAlignmentSamples.Clear();
@@ -63,7 +65,11 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"function-ownership.json"),System.Text.Json.JsonSerializer.Serialize(functionOwnershipSamples,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
         }
     }
-    private async Task CaptureDesktopReview(string name,FrameworkElement? surface=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task CaptureDesktopReview(string name,FrameworkElement? surface=null)
     {
         string folder=Path.Combine(AppContext.BaseDirectory,"layout-review");Directory.CreateDirectory(folder);
         var old=root.Background;
@@ -84,4 +90,6 @@ public sealed partial class MainWindow
         }
         finally{root.Background=old;}
     }
+#endif
+
 }

@@ -1,6 +1,10 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -9,7 +13,9 @@ public sealed partial class MainWindow
     private DisplayState? displayState;
     private int? screenBrightness;
     private bool displayBusy;
-    private async Task ReadDisplay()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ReadDisplay()
     {
         if(residentClient!=null){await SendResidentAsync(PanelOperation.ReadDisplay,backgroundRead:true);return;}
         try
@@ -26,7 +32,21 @@ public sealed partial class MainWindow
             DiagnosticLog.Failure("display.read",error,new{topology=DisplayTopology.LastSnapshot},true);
         }
     }
-    private async Task ChangeRefresh(int target)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task ChangeRefresh(int target)
+    {
+        if (dialogOpen || displayBusy || brightnessApplying || displayState is not { Active: true } expected || expected.Hertz == target)
+            return;
+        {
+            await ChangeResidentRefreshAsync(expected.Hertz, target);
+            return;
+        }
+    }
+#else
+private async Task ChangeRefresh(int target)
     {
         if (dialogOpen || displayBusy || brightnessApplying || displayState is not { Active: true } expected || expected.Hertz == target) return;
         if(residentClient!=null){await ChangeResidentRefreshAsync(expected.Hertz,target);return;}
@@ -59,4 +79,6 @@ public sealed partial class MainWindow
             finally{displayBusy=false;if(!closed)UpdateDisplayValues();}
         }
     }
+#endif
+
 }

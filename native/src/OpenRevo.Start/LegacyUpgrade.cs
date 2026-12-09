@@ -9,10 +9,11 @@ using System.Text.Json;
 internal static class LegacyUpgrade
 {
     private const string Registration = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8626505B-AD8A-45AA-B1EB-8AB75B60524A}_is1";
-    private const string DataMarker = "openrevo-native-data.json";
+    private const string DataMarker = InstalledStorage.DataMarker;
 
-    private static string Backup(string path) => path + ".openrevo-previous";
+    private static string Backup(string path) => Path.Combine(InstalledStorage.Maintenance(path), "previous");
     private static string Previous(string path) => Path.Combine(Backup(path), "installation");
+    private static string Moving(string path) => Path.Combine(Backup(path), "move-pending");
     private static string BackupIdentity(string path)
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -46,6 +47,7 @@ internal static class LegacyUpgrade
         ProtectedInstallDirectory.CheckLocation(path);
         if (IsPending(path))
         {
+            if (File.Exists(Moving(path))) return;
             CheckLegacyRoot(Previous(path));
             return;
         }
@@ -56,14 +58,33 @@ internal static class LegacyUpgrade
     {
         Validate(path);
         if (IsPending(path)) Restore(path);
+        ProtectedInstallDirectory.ProtectLegacyRoot(path);
+        InstalledStorage.PrepareMaintenance(path);
         var backup = new DirectoryInfo(Backup(path));
         if (!backup.Exists) ProtectedInstallDirectory.CreateProtected(backup);
         CheckBackup(path, initialize: true);
         if (IsComplete(path) || Directory.Exists(Previous(path)))
             throw new IOException("已有旧版备份，未覆盖：" + backup.FullName);
 
-        Directory.Move(path, Previous(path));
-        ProtectedInstallDirectory.Prepare(path, create: true, preflight: true);
+        var previous = new DirectoryInfo(Previous(path));
+        File.WriteAllText(Moving(path), "Open-Revo");
+        ProtectedInstallDirectory.CreateProtected(previous);
+        try
+        {
+            foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            {
+                if (item.Name.Equals("maintenance", StringComparison.OrdinalIgnoreCase)) continue;
+                Move(item, Path.Combine(previous.FullName, item.Name));
+            }
+            File.Delete(Moving(path));
+        }
+        catch
+        {
+            foreach (var item in previous.EnumerateFileSystemInfos()) Move(item, Path.Combine(path, item.Name));
+            Directory.Delete(previous.FullName);
+            File.Delete(Moving(path));
+            throw;
+        }
     }
 
     private static bool CheckBackup(string path, bool initialize)
@@ -121,15 +142,33 @@ internal static class LegacyUpgrade
     {
         if (!IsPending(path)) return;
         ProtectedInstallDirectory.CheckLocation(path);
+        if (File.Exists(Moving(path)))
+        {
+            ProtectedInstallDirectory.Check(new FileInfo(Moving(path)));
+            foreach (var item in new DirectoryInfo(Previous(path)).EnumerateFileSystemInfos()) Move(item, Path.Combine(path, item.Name));
+            Directory.Delete(Previous(path));
+            File.Delete(Moving(path));
+            return;
+        }
         CheckLegacyRoot(Previous(path));
         if (Directory.Exists(path))
         {
             ProtectedInstallDirectory.Check(new DirectoryInfo(path));
             if (InstalledLaunchTasks.HasInstallation(path)) InstalledLaunchTasks.Remove(path);
-            // Quarantine the incomplete payload so nothing needs recursive deletion.
-            Directory.Move(path, Path.Combine(Backup(path), "incomplete-" + Guid.NewGuid().ToString("N")));
+            // Keep the incomplete payload inside the installation; no recursive deletion.
+            string incomplete = Path.Combine(Backup(path), "incomplete-" + Guid.NewGuid().ToString("N"));
+            ProtectedInstallDirectory.CreateProtected(new DirectoryInfo(incomplete));
+            foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
+                if (!item.Name.Equals("maintenance", StringComparison.OrdinalIgnoreCase)) Move(item, Path.Combine(incomplete, item.Name));
         }
-        Directory.Move(Previous(path), path);
+        foreach (var item in new DirectoryInfo(Previous(path)).EnumerateFileSystemInfos()) Move(item, Path.Combine(path, item.Name));
+        Directory.Delete(Previous(path));
+    }
+
+    private static void Move(FileSystemInfo item, string destination)
+    {
+        if (item is DirectoryInfo) Directory.Move(item.FullName, destination);
+        else File.Move(item.FullName, destination);
     }
 
     private static void CheckLegacyRoot(string path)
@@ -180,11 +219,18 @@ internal static class LegacyUpgrade
                 throw new IOException("旧插件或数据含链接：" + item.FullName);
             string target = Path.Combine(destination, item.Name);
             if (item is DirectoryInfo) CopyTree(item.FullName, target);
-            else File.Copy(item.FullName, target, overwrite: false);
+            else
+            {
+                File.Copy(item.FullName, target, overwrite: false);
+                using var original = File.OpenRead(item.FullName);
+                using var copied = File.OpenRead(target);
+                if (!System.Security.Cryptography.SHA256.HashData(original).SequenceEqual(System.Security.Cryptography.SHA256.HashData(copied)))
+                    throw new IOException("旧版文件复制校验失败，原件已保留：" + item.FullName);
+            }
         }
     }
 
-    private static void RunAsDesktopUser(Action action)
+    internal static void RunAsDesktopUser(Action action)
     {
         nint shell = GetShellWindow();
         GetWindowThreadProcessId(shell, out uint processId);

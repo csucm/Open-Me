@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using OpenRevo.Frontend;
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
@@ -7,9 +8,13 @@ public sealed partial class MainWindow
     private Slider? brightnessSlider;
     private bool brightnessEditing;
     private bool brightnessApplying;
+    private long brightnessPendingLease,brightnessInFlightLease;
+#if !RESIDENT_PANEL_HOST
     private bool syncingBrightness;
-    private int? requestedBrightness;
-    private long brightnessSubmitAfter;
+#endif
+    private readonly BrightnessEdits brightnessEdits = new(BrightnessEditPolicy.Full);
+    // Existing topology/legacy review entrypoints clear the same shared draft.
+    private int? requestedBrightness { get => brightnessEdits.PendingTarget; set => brightnessEdits.ReplacePending(value); }
     private int? DisplayedScreenBrightness=>requestedBrightness??screenBrightness;
     private Task? brightnessWork;
     private Func<int,Task> writeBrightness;
@@ -18,13 +23,17 @@ public sealed partial class MainWindow
     private Button? refreshMoreButton;
     private readonly Dictionary<int,ToggleMenuFlyoutItem> refreshMenuItems=[];
     private string miniRatesSignature="";
-    private FrameworkElement MiniRefreshControls()
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement MiniRefreshControls()
     {
         miniRefreshHost=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};
         miniRatesSignature="";
         UpdateMiniRefreshControls();
         return miniRefreshHost;
     }
+#endif
+
     private void UpdateMiniRefreshControls()
     {
         if(miniRefreshHost==null)return;
@@ -89,7 +98,9 @@ public sealed partial class MainWindow
         }
         return Columns(controls.ToArray());
     }
-    private FrameworkElement MiniBrightnessCard()
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement MiniBrightnessCard()
     {
         var title = Ui.Text($"☼  屏幕亮度：{screenBrightness?.ToString() ?? "—"}%", 12, true);
         live["brightnessTitle"] = title;
@@ -110,7 +121,11 @@ public sealed partial class MainWindow
         var content = Ui.Stack(heading, BrightnessTrack(slider)); content.Spacing = 0;
         var card = Ui.Card(content); card.Padding = new Thickness(8, 6, 8, 4); return PanelAnchor("brightness",card);
     }
-    private void AttachBrightnessEvents(Slider slider)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void AttachBrightnessEvents(Slider slider)
     {
         slider.AddHandler(UIElement.PointerPressedEvent,new Microsoft.UI.Xaml.Input.PointerEventHandler((_,_)=>brightnessEditing=true),true);
         slider.AddHandler(UIElement.PointerReleasedEvent,new Microsoft.UI.Xaml.Input.PointerEventHandler(async (_,_)=>await CommitBrightnessSlider(slider)),true);
@@ -121,81 +136,127 @@ public sealed partial class MainWindow
         slider.ValueChanged+=async (_,_)=>
         {
             if(syncingBrightness||!ReferenceEquals(slider,brightnessSlider))return;
-            if(residentClient!=null&&brightnessEditing)
-            {
-                UpdateBrightnessValues();
-                return;
-            }
-            await SetCompactBrightness((int)slider.Value);
+            await SetCompactBrightness((int)slider.Value, coalesce: residentClient != null && brightnessEditing);
         };
     }
-    private async Task CommitBrightnessSlider(Slider slider)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task CommitBrightnessSlider(Slider slider)
     {
         if(!brightnessEditing||!ReferenceEquals(slider,brightnessSlider))return;
         int target=(int)slider.Value;brightnessEditing=false;
         await SetCompactBrightness(target);
     }
-    private Task SetCompactBrightness(int value, bool coalesce = false)
+#endif
+
+    private bool brightnessDraining;
+    private Task SetCompactBrightness(int value,bool coalesce=false,bool finalCommit=false)
     {
         if(value is <10 or >100)throw new ArgumentOutOfRangeException(nameof(value));
-        if(displayBusy||displayState?.Active!=true||closed||residentDetaching)return Task.CompletedTask;
-        brightnessSubmitAfter=coalesce&&residentClient!=null?Environment.TickCount64+100:0;
-        if(requestedBrightness==value&&brightnessWork is {IsCompleted:false})return brightnessWork;
-        requestedBrightness=value;UpdateBrightnessValues();RefreshPaintedState();
-        if(brightnessWork is {IsCompleted:false})return brightnessWork;
-        return brightnessWork=ApplyRequestedBrightness();
+        if(displayBusy||displayState?.Active!=true||closed||residentDetaching||
+            residentExiting&&!(residentSettlingExitGesture&&finalCommit))return Task.CompletedTask;
+        brightnessPendingLease=residentClient?.Presentation.Lease??0;
+        long due = coalesce ? Environment.TickCount64 + BrightnessEdits.CoalesceMilliseconds : 0;
+#if !RESIDENT_PANEL_HOST
+        if(residentClient==null)due=0;
+#endif
+        brightnessEdits.Offer(value,due,finalCommit);
+        // Register the task before any async work or UI notification can run.
+        // Hardware failure is a settled generation, not worker retirement.
+        if(!brightnessDraining)
+        {
+            var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            brightnessDraining=true;brightnessApplying=true;brightnessWork=completion.Task;
+            _=ApplyRequestedBrightness(completion);
+        }
+        UpdateBrightnessValues();RefreshPaintedState();
+        return brightnessWork!;
     }
-    private async Task ApplyRequestedBrightness()
+    private async Task ApplyRequestedBrightness(TaskCompletionSource completion)
     {
-        brightnessApplying=true;
         try
         {
-            while(!closed&&requestedBrightness is int target)
+            while(!closed&&brightnessEdits.TryTake(Environment.TickCount64,
+                residentDetaching||residentExiting,out int target,out long wait))
             {
-                long wait=brightnessSubmitAfter-Environment.TickCount64;
-                if(wait>0&&!residentDetaching)
-                {
-                    await Task.Delay((int)wait);
-                    continue;
-                }
+                if(wait>0){await Task.Delay((int)wait);continue;}
+                brightnessInFlightLease=brightnessPendingLease;
                 try
                 {
-                    if(target!=screenBrightness)await writeBrightness(target);
+                    if(target!=screenBrightness||brightnessEdits.InFlightRequiresWrite)
+                        await writeBrightness(target);
+#if !RESIDENT_PANEL_HOST
                     if(residentClient==null)screenBrightness=target;
-                    if(requestedBrightness==target){requestedBrightness=null;if(residentClient==null)ConfirmedActionOsd("屏幕亮度 · "+target+"%","brightness");}
+                    bool latest=requestedBrightness==target;
+#endif
+                    brightnessEdits.Settle(target);
+#if !RESIDENT_PANEL_HOST
+                    if(latest&&residentClient==null)ConfirmedActionOsd("屏幕亮度 · "+target+"%","brightness");
+#endif
                 }
                 catch(Exception error)
                 {
-                    OpenRevo.Core.DiagnosticLog.Failure("brightness.apply",error,new{target});
+#if RESIDENT_PANEL_HOST
+                    OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+                    OpenRevo.Core.DiagnosticLog
+#endif
+                        .Failure("brightness.apply",error,new System.Text.Json.Nodes.JsonObject{["target"]=target});
+                    bool newer=brightnessEdits.HasNewerPending||requestedBrightness!=target;
+                    brightnessEdits.Settle(target); // This failed generation is never re-enqueued.
+#if !RESIDENT_PANEL_HOST
                     if(residentClient==null)
                     {
-                        try{screenBrightness=await Task.Run(OpenRevo.Core.ScreenBrightness.Read);}catch{screenBrightness=null;}
+                        try{screenBrightness=await Task.Run(OpenRevo.Core.ScreenBrightness.Read);}
+                        catch{screenBrightness=null;}
                     }
-                    // A newer request remains eligible even if the old one failed.
-                    if(requestedBrightness!=target)continue;
-                    requestedBrightness=null;
-                    if(!closed&&!residentDetaching)await ShowMessage("亮度未确认",error.Message);
-                    break;
+#endif
+                    if(!newer&&CanPresentRangeError)await ShowMessage("亮度未确认",error.Message);
+                    // Reinspect after every await, including readback/error UI:
+                    // focus/capture loss may have queued a final while this owner was active.
                 }
                 if(!closed){UpdateBrightnessValues();RefreshPaintedState();}
             }
         }
-        finally{brightnessApplying=false;if(!closed){UpdateBrightnessValues();RefreshPaintedState();}}
+        catch(Exception error){completion.TrySetException(error);}
+        finally
+        {
+            // No await/callback separates the queue-empty decision above from
+            // retirement. All offers and this ownership transition are on the UI thread.
+            brightnessEdits.ReleaseInFlight();brightnessApplying=false;brightnessDraining=false;
+            completion.TrySetResult();
+            if(!closed){UpdateBrightnessValues();RefreshPaintedState();}
+        }
     }
+
     private void UpdateBrightnessValues()
     {
         int? shown=brightnessEditing&&brightnessSlider!=null?(int)brightnessSlider.Value:requestedBrightness??screenBrightness;
         Put("brightnessTitle",$"☼  屏幕亮度：{shown?.ToString()??"—"}%");
         Put("brightnessDetailTitle",$"内置屏亮度：{shown?.ToString()??"—"}%");
-        bool available=displayState?.Active==true&&shown.HasValue&&!displayBusy;
-        if(approvedBrightnessNumber!=null){approvedBrightnessNumber.IsEnabled=available;if(!brightnessEditing&&approvedBrightnessNumber.Value!=(shown??double.NaN)){syncingBrightness=true;approvedBrightnessNumber.Value=shown??double.NaN;syncingBrightness=false;}}
+        bool available=displayState?.Active==true&&shown.HasValue&&!displayBusy&&!residentExiting;
+        if(approvedBrightnessNumber!=null){approvedBrightnessNumber.IsEnabled=available;if(!brightnessEditing&&approvedBrightnessNumber.Value!=(shown??double.NaN)){
+#if !RESIDENT_PANEL_HOST
+            syncingBrightness=true;
+#endif
+            approvedBrightnessNumber.Value=shown??double.NaN;
+#if !RESIDENT_PANEL_HOST
+            syncingBrightness=false;
+#endif
+        }}
         if(brightnessSlider!=null)
         {
             if(brightnessSlider.IsEnabled!=available)brightnessSlider.IsEnabled=available;
             if(!brightnessEditing&&shown is int value&&brightnessSlider.Value!=value)
             {
+#if RESIDENT_PANEL_HOST
+                brightnessSlider.Value=value;
+#else
                 syncingBrightness=true;
                 try{brightnessSlider.Value=value;}finally{syncingBrightness=false;}
+#endif
             }
         }
         var selected=(Style)Application.Current.Resources["SelectedChoiceStyle"];

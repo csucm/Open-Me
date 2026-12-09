@@ -6,6 +6,13 @@ use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+pub const DEFAULT_TRAY_CONTENTS: &str = "performance,gpu,battery,panel";
+pub const TRAY_GROUPS: [&str; 6] = ["performance", "gpu", "battery", "panel", "boost", "awake"];
+pub fn valid_tray_contents(value: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    value.is_empty() || value.split(',').all(|id| TRAY_GROUPS.contains(&id) && seen.insert(id))
+}
+
 pub const MAX_SYSTEM_PREFERENCES_BYTES: usize = 8192;
 const FILE_NAME: &str = "system-settings.json";
 const REPARSE_POINT: u32 = 0x400;
@@ -25,6 +32,7 @@ pub struct SystemPreferences {
     pub log_filter: String,
     pub motion_speed: String,
     pub tray_telemetry: bool,
+    pub tray_contents: String,
 }
 
 impl Default for SystemPreferences {
@@ -41,6 +49,7 @@ impl Default for SystemPreferences {
             log_filter: String::new(),
             motion_speed: "normal".into(),
             tray_telemetry: false,
+            tray_contents: DEFAULT_TRAY_CONTENTS.into(),
         }
     }
 }
@@ -65,6 +74,9 @@ pub enum SystemPreferenceEdit {
     UnlockBatteryLimit {
         value: bool,
     },
+    TrayContents {
+        value: String,
+    },
     TrayTelemetry {
         value: bool,
     },
@@ -87,6 +99,7 @@ impl SystemPreferenceEdit {
             Self::MiniAutoHide { value } => settings.mini_auto_hide = value,
             Self::LastMini { value } => settings.last_mini = value,
             Self::UnlockBatteryLimit { value } => settings.unlock_battery_limit = value,
+            Self::TrayContents { value } => settings.tray_contents = value,
             Self::TrayTelemetry { value } => settings.tray_telemetry = value,
             Self::OsdAppearance {
                 theme,
@@ -198,6 +211,7 @@ impl SystemPreferences {
     fn valid(&self) -> bool {
         matches!(self.wake_mode.as_str(), "remember" | "mini" | "full")
             && matches!(self.osd_theme.as_str(), "cinema" | "fade" | "pill")
+            && valid_tray_contents(&self.tray_contents)
             && matches!(self.osd_scale, 80 | 100 | 120 | 140)
             && matches!(
                 self.osd_position.as_str(),

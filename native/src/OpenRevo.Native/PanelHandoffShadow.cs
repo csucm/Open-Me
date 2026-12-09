@@ -1,4 +1,8 @@
+#if MINI_NATIVE
+namespace OpenRevo.Mini;
+#else
 namespace OpenRevo.Native;
+#endif
 
 // A capture-time alpha mask, not another window or animation. A small lookup
 // table keeps Gaussian evaluation out of the perimeter-pixel loop. The shadow

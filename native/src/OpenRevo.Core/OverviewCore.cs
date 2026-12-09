@@ -37,12 +37,11 @@ public sealed record OverviewTelemetry(OverviewCpu Cpu,OverviewGpu Gpu,bool GpuS
 public sealed record CoreOsdEvent(ulong Sequence,string Feature,string Value);
 public sealed partial class UpstreamCoreLibrary : IOverviewTelemetrySource
 {
-    private static readonly JsonSerializerOptions snakeCase=new(){PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower};
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]private delegate int SwitchSet(uint key,uint expected,uint target);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]private delegate int NotifyOsd(uint feature,uint value);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]private delegate void AckOsd(ulong sequence);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]private delegate void ResetMetrics();
-    public OverviewSwitches ReadOverviewSwitches()=>Read(11).Deserialize<OverviewSwitches>(snakeCase)??throw new IOException("Core开关读取失败。");
+    public OverviewSwitches ReadOverviewSwitches()=>Read(11).Deserialize(OverviewJsonContext.Default.OverviewSwitches)??throw new IOException("Core开关读取失败。");
     private readonly WindowsGpuTelemetry windowsGpu=new();
     public object GpuTelemetryDiagnostics { get { lock (gate) return windowsGpu.Diagnostics; } }
 
@@ -63,7 +62,7 @@ public sealed partial class UpstreamCoreLibrary : IOverviewTelemetrySource
         {
             int generation = DisplayTopology.GpuGeneration;
             bool useNvml = sampleGpu && discreteDeclared != false;
-            var result=Read(10,useNvml?1u:0u).Deserialize<OverviewTelemetry>(snakeCase)??throw new IOException("Core监测读取失败。");
+            var result=Read(10,useNvml?1u:0u).Deserialize(OverviewJsonContext.Default.OverviewTelemetry)??throw new IOException("Core监测读取失败。");
             return ReadOnlyTelemetryReader.Project(windowsGpu, result, sampleGpu, discreteDeclared, generation);
         }
     }
@@ -89,7 +88,7 @@ public sealed partial class UpstreamCoreLibrary : IOverviewTelemetrySource
             for(int i=0;i<16;i++)
             {
                 var item=ReadLocked(12,0);if(item.ValueKind==JsonValueKind.Null)break;
-                latest=item.Deserialize<CoreOsdEvent>(snakeCase);
+                latest=item.Deserialize(OverviewJsonContext.Default.CoreOsdEvent);
                 if(latest==null)break;
                 Marshal.GetDelegateForFunctionPointer<AckOsd>(NativeLibrary.GetExport(library,"or_native_osd_ack"))(latest.Sequence);
             }

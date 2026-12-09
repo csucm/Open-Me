@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../OpenRevo.ContractsInput.props" Condition="'$(VisualBoundaryCandidate)'!='true'" />
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;bin*/**;obj*/**</DefaultItemExcludes><VisualBoundaryImportsReadonly>true</VisualBoundaryImportsReadonly></PropertyGroup>
+  <Import Project="../OpenRevo.VisualCandidate.props" Condition="'$(VisualBoundaryCandidate)'=='true'" />
+  <Import Project="../OpenRevo.ProjectionInput.props" Condition="'$(VisualBoundaryCandidate)'!='true'" />
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- UI-owned presentation values; the immutable readonly package retains its exact four source imports. -->
+    <Compile Include="Presentation/*.cs" />
+    <Compile Include="PanelClient.cs" />
+    <Compile Include="Visual/*.cs" Condition="'$(VisualBoundaryCandidate)'=='true'" />
+    <Compile Include="TelemetryProjector.cs" />
+    <Compile Include="PanelResultPresentation.cs" />
+    <Compile Include="KeyboardEdits.cs" />
+    <Compile Include="InteractionState.cs" />
+    <Compile Include="PanelTransition.cs" />
+    <Compile Include="PanelPipe.cs" />
+    <Compile Include="PanelWire.cs" />
+    <Compile Include="PanelNoticeQueue.cs" />
+    <Compile Include="PanelHandoffPixels.cs" />
+    <Compile Include="PanelHandoffLayer.cs" />
+    <Compile Include="PanelLocalStorage.cs" />
+  </ItemGroup>
+ <ItemGroup>
+  <None Remove="bin/**;obj/**;bin*/**;obj*/**" />
+  <Compile Remove="bin/**;obj/**;bin*/**;obj*/**" />
+ </ItemGroup>
+ <Target Name="VerifyResolvedResidentContracts" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+  <ItemGroup>
+   <_ResolvedResidentContracts Remove="@(_ResolvedResidentContracts)" />
+   <_ResolvedResidentContracts Include="@(ReferencePath)" Condition="'%(ReferencePath.Filename)'=='OpenRevo.ResidentContracts'" />
+  </ItemGroup>
+  <Error Condition="'@(_ResolvedResidentContracts->Count())'!='1'" Text="Exactly one pinned ResidentContracts reference is required." />
+  <GetFileHash Files="@(_ResolvedResidentContracts)" Algorithm="SHA256">
+   <Output TaskParameter="Hash" PropertyName="_ResolvedResidentContractsHash" />
+  </GetFileHash>
+  <Error Condition="'$(_ResolvedResidentContractsHash)'!='$(ContractsAssemblySha256)'" Text="Resolved ResidentContracts differs from the pinned assembly." />
+ </Target>
+</Project>

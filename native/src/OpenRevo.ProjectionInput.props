@@ -1,0 +1,3 @@
+<Project>
+  <Import Project="../../inputs/readonly/core-readonly-v1-384b42c45810a16b/ReadonlyInput.props" />
+</Project>

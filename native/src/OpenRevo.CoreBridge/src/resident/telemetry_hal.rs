@@ -1,9 +1,9 @@
 //! Physical power targets, not editor slider values. Reads only on overview demand.
 use super::{read, HardwareSession, PerformanceState};
 use crate::resident::platform::OperationLock;
-use serde_json::{json, Value};
+use super::super::state_snapshot::{OverviewPowerFact, PowerGpuTarget, GpuTargetFact};
 impl HardwareSession {
-    pub fn overview_power(&self) -> Result<Value, String> {
+    pub fn overview_power(&self) -> Result<OverviewPowerFact, String> {
         let _lock = OperationLock::enter()?;
         self.guard()?;
         let at = crate::resident::panel_wire::utc_iso(
@@ -21,7 +21,8 @@ impl HardwareSession {
                 .as_u64()
                 .filter(|v| *v > 0);
             return Ok(
-                json!({"Mode":mode,"Pl1Watts":pl1,"TgpWatts":Value::Null,"BaseTgpWatts":Value::Null,"MaximumBoostWatts":Value::Null,"Detail":if pl1.is_some(){"PL1目标来自原Core机型声明"}else{"当前模式无Core原厂PL1声明"},"At":at}),
+                OverviewPowerFact { mode:u64::from(mode), pl1_watts:pl1, gpu_target:PowerGpuTarget::Omitted,
+                    detail:if pl1.is_some(){"PL1目标来自原Core机型声明"}else{"当前模式无Core原厂PL1声明"}.into(), at },
             );
         }
         let project = read(1856)?;
@@ -68,7 +69,7 @@ impl HardwareSession {
             } else {
                 None
             };
-            json!({"BaseOffset":base_offset,"BoostOn":boost_on,"BoostWatts":boost_watts})
+            GpuTargetFact { base_offset, boost_on, boost_watts }
         });
         if (custom, clamp, index, isolated, project, platform)
             != (
@@ -83,7 +84,8 @@ impl HardwareSession {
             return Err("读取期间性能模式或平台改变，等待重新读取".into());
         }
         Ok(
-            json!({"Mode":mode,"Pl1Watts":pl1,"TgpWatts":Value::Null,"BaseTgpWatts":Value::Null,"MaximumBoostWatts":Value::Null,"GpuTarget":gpu,"Detail":"PL1来自本机EC，TGP按实际NVML功耗边界与当前EC计算；没有使用编辑草稿。未受理GPU采样时不探测NVML。","At":at}),
+            OverviewPowerFact { mode:u64::from(mode), pl1_watts:pl1.map(u64::from), gpu_target:PowerGpuTarget::Present(gpu),
+                detail:"PL1来自本机EC，TGP按实际NVML功耗边界与当前EC计算；没有使用编辑草稿。未受理GPU采样时不探测NVML。".into(), at },
         )
     }
 }

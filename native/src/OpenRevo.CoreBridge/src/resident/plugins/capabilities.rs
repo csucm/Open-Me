@@ -1,20 +1,20 @@
 use super::models::*;
 use serde_json::{json, Value};
-pub fn available(p: &str, s: &Value) -> bool {
-    let usable = s["Accepting"] == true;
-    let active = usable && s["Active"] == true;
+pub fn available(p: &str, s: &super::super::state_snapshot::PublishedCoreState) -> bool {
+    let usable = s.accepting;
+    let active = usable && s.active;
     match p {
         SUMMARY | POWER | CONFIG | VIEW | BACKGROUND | NAVIGATE => usable,
-        PERFORMANCE => active && s["Admission"]["capabilities"]["performance"] == true,
-        FAN => active && s["Admission"]["capabilities"]["fan_boost"] == true,
-        BATTERY => active && s["Admission"]["capabilities"]["battery"] == true,
+        PERFORMANCE => active && s.capabilities.performance == Some(true),
+        FAN => active && s.capabilities.fan_boost == Some(true),
+        BATTERY => active && s.capabilities.battery == Some(true),
         _ => false,
     }
 }
 pub fn theme_schema(available: bool) -> Value {
     json!({"available":available,"schemaVersion":1,"runtime":"static","surfaces":["main","mini","menu","dialog"],"modes":["light","dark"],"colorTokens":TOKENS,"colorFormat":"RRGGBB","maximumValues":64,"supportsDynamicUpdates":false})
 }
-pub fn catalog(s: &Value) -> Value {
+pub fn catalog(s: &super::super::state_snapshot::PublishedCoreState) -> Value {
     let mut entries = Vec::new();
     for (id, permission, kind, unit, values, takeover) in [
         (

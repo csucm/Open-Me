@@ -8,7 +8,11 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.UI;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 namespace OpenRevo.Native;
 
 /// <summary>Compact native OSD: alpha/desktop acrylic, no activation or input capture.</summary>
@@ -26,7 +30,13 @@ internal sealed class NativeOsd:IDisposable
     private bool leavingOpacity;
     private readonly nint hwnd;
     private readonly Subclass callback;
-    private OpenRevo.Core.SystemPreferences preferences=new();
+    private 
+#if RESIDENT_PANEL_HOST
+OpenRevo.Frontend.Presentation.SystemPreferences
+#else
+OpenRevo.Core.SystemPreferences
+#endif
+ preferences=new();
     internal bool CapsuleRegionApplied{get;private set;}
     internal bool WindowTranslucencyApplied{get;private set;}
     private bool disposed;
@@ -67,7 +77,13 @@ internal sealed class NativeOsd:IDisposable
     }
     public NativeOsd(DispatcherQueue dispatcher,string windowTitle="Open-Revo OSD",bool reviewWindow=false)
     {
-        OpenRevo.Core.DiagnosticLog.Record("osd.create.started");
+        
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("osd.create.started");
         window=new Window();
         reviewOsdWindow=reviewWindow;
         window.Title=windowTitle;window.Content=root;
@@ -77,8 +93,20 @@ internal sealed class NativeOsd:IDisposable
         window.AppWindow.SetPresenter(presenter);window.AppWindow.IsShownInSwitchers=reviewWindow;
         hwnd=WinRT.Interop.WindowNative.GetWindowHandle(window);
         callback=WindowMessage;frameHookAttached=SetWindowSubclass(hwnd,callback,0x4F5344,0);
-        if(!frameHookAttached)OpenRevo.Core.DiagnosticLog.Failure("osd.frame_hook.failed",new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
-        OpenRevo.Core.DiagnosticLog.Record("osd.create.frame");
+        if(!frameHookAttached)
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Failure("osd.frame_hook.failed",new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+        
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("osd.create.frame");
         ApplyNativeFrame();
         holdTimer=dispatcher.CreateTimer();holdTimer.Interval=TimeSpan.FromMilliseconds(1600);holdTimer.IsRepeating=false;holdTimer.Tick+=(_,_)=>StartExit();
         opacityTimer=dispatcher.CreateTimer();
@@ -87,7 +115,13 @@ internal sealed class NativeOsd:IDisposable
         opacityTimer.Tick+=(_,_)=>TickOpacity();
         Configure(preferences);
     }
-    public void Configure(OpenRevo.Core.SystemPreferences config)=>preferences=config;
+    public void Configure(
+#if RESIDENT_PANEL_HOST
+OpenRevo.Frontend.Presentation.SystemPreferences
+#else
+OpenRevo.Core.SystemPreferences
+#endif
+ config)=>preferences=config;
 
     private void ApplyOsdRegion(double dpi,int width,int height)
     {
@@ -121,7 +155,13 @@ internal sealed class NativeOsd:IDisposable
         long style=GetWindowLongPtr(hwnd,-16),extended=GetWindowLongPtr(hwnd,-20);
         frameDiagnostics=new{style=$"0x{style:X}",extendedStyle=$"0x{extended:X}",borderResult=$"0x{borderResult:X8}",roundResult=$"0x{roundResult:X8}",ncResult=$"0x{ncResult:X8}",frameChanged,frameWin32,frameHookAttached,edgeBitsCleared=(extended&OsdFramePolicy.EdgeBits)==0,NativeFrameBorderless};
         string signature=$"{style}:{extended}:{borderResult}:{roundResult}:{ncResult}:{frameChanged}";
-        if(lastFrameSignature!=signature){lastFrameSignature=signature;OpenRevo.Core.DiagnosticLog.Record("osd.window_frame",frameDiagnostics);}
+        if(lastFrameSignature!=signature){lastFrameSignature=signature;
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("osd.window_frame",frameDiagnostics);}
     }
     public void Show(string heading,string value)=>Show(new OsdMessage(heading+" · "+value,"balance","#38BDF8"));
     public void ShowFeature(string feature,string value)=>Show(OsdMessage.FromFeature(feature,value));
@@ -165,7 +205,13 @@ internal sealed class NativeOsd:IDisposable
             _=RevealAfterCommit(generation);
         }
         else StartOpacity(false);
-        OpenRevo.Core.DiagnosticLog.Record("osd.presentation",new{Theme,preferences.OsdScale,preferences.OsdPosition,message=message.Icon});
+        
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("osd.presentation",new{Theme,preferences.OsdScale,preferences.OsdPosition,message=message.Icon});
     }
     private void BuildContent(OsdMessage message)
     {
@@ -227,7 +273,13 @@ internal sealed class NativeOsd:IDisposable
         }
         catch(Exception error)
         {
-            OpenRevo.Core.DiagnosticLog.Failure("osd.reveal.failed",error);
+            
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Failure("osd.reveal.failed",error);
             if(!disposed&&generation==presentationGeneration)Hide();
         }
     }
@@ -243,7 +295,7 @@ internal sealed class NativeOsd:IDisposable
         animationFrom=currentOpacity;
         animationTo=leaving?(byte)0:targetOpacity;
         opacityDuration=MotionDesign.Duration(leaving?150:180);
-        if(!Design.MotionEnabled||animationFrom==animationTo)
+        if(!MotionDesign.Enabled||animationFrom==animationTo)
         {
             SetOpacity(animationTo);
             FinishOpacity();
@@ -321,7 +373,13 @@ internal sealed class NativeOsd:IDisposable
         bool on=accent is not("#94A3B8" or "#F43F5E");originalAsset=asset+"-dark"+(on?"":"-off")+".svg";
         var source=new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory,"Assets","Approved",originalAsset)));
         var image=new Image{Width=size,Height=size,Stretch=Stretch.Uniform,Source=source,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-        originalIconLoaded=false;image.ImageOpened+=(_,_)=>originalIconLoaded=true;image.ImageFailed+=(_,e)=>{iconFailure=e.ErrorMessage;OpenRevo.Core.DiagnosticLog.Event("osd.icon_failed","error",new{asset=originalAsset,error=iconFailure});};return image;
+        originalIconLoaded=false;image.ImageOpened+=(_,_)=>originalIconLoaded=true;image.ImageFailed+=(_,e)=>{iconFailure=e.ErrorMessage;
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Event("osd.icon_failed","error",new{asset=originalAsset,error=iconFailure});};return image;
     }
     [StructLayout(LayoutKind.Sequential)]private struct Rect{public int Left,Top,Right,Bottom;}
     private delegate nint Subclass(nint window,uint message,nuint wp,nint lp,nuint id,nuint data);

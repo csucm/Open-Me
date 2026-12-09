@@ -4,8 +4,14 @@ using Microsoft.UI.Xaml.Controls;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private readonly List<object> functionOwnershipSamples=[];
-    private void AuditFunctionOwnership(string name,Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private readonly List<object> functionOwnershipSamples=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void AuditFunctionOwnership(string name,Action<string,bool> check)
     {
         int entries=DetailDescendants(page).OfType<Button>().Count(button=>AutomationProperties.GetName(button)=="进入调校");
         bool owns(string owner,bool present)=>!present||currentPage==owner&&!customTuningOpen;
@@ -21,4 +27,6 @@ public sealed partial class MainWindow
         check(name+" exposes each executable control group only on its owner page",valid);
         functionOwnershipSamples.Add(new{name,currentPage,customTuningOpen,factoryButtons=performanceButtons.Count,refreshButtons=refreshButtons.Count,quickButtons=quickButtons.Count,extraSwitches=extraSwitchButtons.Count,boost=overviewBoost!=null,gpuButtons=gpuButtons.Count,brightnessButtons=brightnessButtons.Count,batteryButtons=compactChargeButtons.Count,lighting=desktopLightToggle!=null,effects=desktopEffects.Keys.ToArray(),tuningEntries=entries,editor=tuningPanel!=null,valid});
     }
+#endif
+
 }

@@ -1,17 +1,49 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Windowing;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private readonly bool trayReviewMode=Environment.GetCommandLineArgs().Contains("--ui-settings-checks");
-    private const uint TrayCallback=0x8044;
-    internal static readonly uint WakeMessage=RegisterWindowMessage("OpenRevo.Native.WakeWindow.v1");
-    private static readonly uint TaskbarCreatedMessage=RegisterWindowMessage("TaskbarCreated");
+    
+#if !RESIDENT_PANEL_HOST
+private readonly bool trayReviewMode=Environment.GetCommandLineArgs().Contains("--ui-settings-checks");
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private const uint TrayCallback=0x8044;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+internal static readonly uint WakeMessage=RegisterWindowMessage("OpenRevo.Native.WakeWindow.v1");
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static readonly uint TaskbarCreatedMessage=RegisterWindowMessage("TaskbarCreated");
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private bool exitRequested = false,sessionEnding = false;
+#else
     private bool trayAvailable,exitRequested,exitInProgress,trayHidden,sessionEnding;
-    private nint trayIcon;
-    private DateTime lastTrayWake;
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private nint trayIcon;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private DateTime lastTrayWake;
+#endif
+
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
     private struct TrayData
     {
@@ -23,8 +55,14 @@ public sealed partial class MainWindow
         [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)]public string InfoTitle;
         public uint InfoFlags;public Guid Guid;public nint BalloonIcon;
     }
-    private TrayData TrayRecord()=>new(){Size=(uint)Marshal.SizeOf<TrayData>(),Window=captionWindow,Id=1,Flags=0x87,Callback=TrayCallback,Icon=trayIcon,Tip=trayReviewMode?"Open-Revo · 临时托盘检查":trayTip,Info="",InfoTitle=""};
-    private void InitializeTray()
+    
+#if !RESIDENT_PANEL_HOST
+private TrayData TrayRecord()=>new(){Size=(uint)Marshal.SizeOf<TrayData>(),Window=captionWindow,Id=1,Flags=0x87,Callback=TrayCallback,Icon=trayIcon,Tip=trayReviewMode?"Open-Revo · 临时托盘检查":trayTip,Info="",InfoTitle=""};
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void InitializeTray()
     {
         if(uiReviewMode&&!trayReviewMode)return;
         trayIcon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"App.ico"),1,0,0,0x50);
@@ -35,24 +73,45 @@ public sealed partial class MainWindow
                 DispatcherQueue.TryEnqueue(()=>{if(mini&&!dialogOpen&&!panelMinimizeQueued&&!panelShapeChanging)HideToTray();});
         };
     }
-    private void AddTrayIcon()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void AddTrayIcon()
     {
         if(uiReviewMode&&!trayReviewMode||trayIcon==0)return;var data=TrayRecord();trayAvailable=ShellNotify(0,ref data);
         if(trayAvailable){data.Version=4;ShellNotify(4,ref data);}else actions.Add("托盘图标创建失败，窗口保持可见。");
     }
-    private void DisposeTray()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void DisposeTray()
     {
         if(trayAvailable){var data=TrayRecord();ShellNotify(2,ref data);}trayAvailable=false;
         if(trayIcon!=0){DestroyIcon(trayIcon);trayIcon=0;}
     }
-    private void RememberPanelShape()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RememberPanelShape()
     {
         if(residentClient!=null)return;
         if(uiReviewMode)return;
         systemPreferences=systemPreferences with{LastMini=panelShapeChanging?panelGoalMini:mini};
         try{systemPreferences.Save();}catch(Exception error){actions.Add("窗口记忆："+error.Message);}
     }
-    private bool HideToTray()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool HideToTray()
+    {
+        return QueueResidentDetach();
+    }
+#else
+private bool HideToTray()
     {
         if(residentClient!=null)return QueueResidentDetach();
         overviewDrag?.Cancel(); CancelMiniDrags();
@@ -60,8 +119,16 @@ public sealed partial class MainWindow
         if(!trayAvailable)AddTrayIcon();if(!trayAvailable){_=ShowMessage("托盘不可用","图标创建失败，窗口保持可见；可在设置页退出程序。");return false;}
         RememberPanelShape();ResetCaptionHover();trayHidden=true;StopForegroundFolderPlugins();HidePanelHandoff();AppWindow.Hide();UpdatePolling();return true;
     }
-    internal void StartHiddenToTray()=>DispatcherQueue.TryEnqueue(()=>HideToTray());
-    private void WakeFromTray(string? mode=null)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+internal void StartHiddenToTray()=>DispatcherQueue.TryEnqueue(()=>HideToTray());
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void WakeFromTray(string? mode=null)
     {
         if(closed||exitRequested)return;
         string preferred=mode??systemPreferences.WakeMode;bool targetMini=preferred=="mini"||preferred=="remember"&&systemPreferences.LastMini;
@@ -73,8 +140,16 @@ public sealed partial class MainWindow
         ResetCaptionHover();AppWindow.Show();Activate();SetForegroundWindow(captionWindow);UpdatePolling();
         if (refreshAfterHidden) _ = CheckAutomaticRefresh(refreshAfterWake:true);
     }
-    private bool RuntimeBusy=>panelShapeChanging||trayHoverRead is {IsCompleted:false}||updateBusy||hardwareBusy||quickBusy||requestedWinLocked.HasValue||takeoverChanging||tuningApplying||displayBusy||brightnessApplying||displayTopologyReading||gpuChanging||desktopServiceBusy||sleepOfficeBusy||settingsDataBusy||settingsPowerBusy||batteryGuardBusy;
-    private async Task ExitFromTray()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool RuntimeBusy=>panelShapeChanging||trayHoverRead is {IsCompleted:false}||updateBusy||hardwareBusy||quickBusy||requestedWinLocked.HasValue||takeoverChanging||tuningApplying||displayBusy||brightnessApplying||displayTopologyReading||gpuChanging||desktopServiceBusy||sleepOfficeBusy||settingsDataBusy||settingsPowerBusy||batteryGuardBusy;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ExitFromTray()
     {
         if(exitInProgress||closed)return;
         if(miniDraft!=null||miniSaving){if(trayHidden){AppWindow.Show();Activate();trayHidden=false;}if(!await CanLeaveMiniEditor())return;}
@@ -86,17 +161,34 @@ public sealed partial class MainWindow
             var nextReport=TimeSpan.Zero;
             while(RuntimeBusy&&!closed)
             {
-                if(watch.Elapsed>=nextReport){DiagnosticLog.Record("exit.waiting",new{elapsedMs=watch.ElapsedMilliseconds,state=ExitDiagnosticState()});nextReport=watch.Elapsed+TimeSpan.FromSeconds(5);}
+                if(watch.Elapsed>=nextReport){DiagnosticLog.Record("exit.waiting",new System.Text.Json.Nodes.JsonObject{["elapsedMs"]=watch.ElapsedMilliseconds,["state"]=ExitDiagnosticState()});nextReport=watch.Elapsed+TimeSpan.FromSeconds(5);}
                 await Task.Delay(80);
             }
             if(closed)return;if(!dataStorageExitPending)RememberPanelShape();
             await CloseDesktopRuntime();
         }
         catch(Exception error){DiagnosticLog.Failure("exit.failed",error,ExitDiagnosticState());}
-        finally{if(!closed&&!sessionEnding&&!hardwareRuntimeReleased){exitRequested=false;exitInProgress=false;operationQueue.Resume();}DiagnosticLog.Record("exit.finished",new{elapsedMs=watch.ElapsedMilliseconds,closed});}
+        finally{if(!closed&&!sessionEnding&&!hardwareRuntimeReleased){exitRequested=false;exitInProgress=false;operationQueue.Resume();}DiagnosticLog.Record("exit.finished",new System.Text.Json.Nodes.JsonObject{["elapsedMs"]=watch.ElapsedMilliseconds,["closed"]=closed});}
     }
-    private object ExitDiagnosticState()=>new{hardwareBusy,quickBusy,winPending=requestedWinLocked.HasValue,takeoverChanging,tuningApplying,displayBusy,brightnessApplying,gpuChanging,desktopServiceBusy,sleepOfficeBusy,settingsDataBusy,settingsPowerBusy,batteryGuardBusy,desktopServicesReading,closingDesktopRuntime,desktopRuntimeClosed,exitRequested,exitInProgress,trayHidden,dialogOpen};
-    private void TrayMenu()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private System.Text.Json.Nodes.JsonObject ExitDiagnosticState()=>new()
+    {
+        ["hardwareBusy"]=hardwareBusy,["quickBusy"]=quickBusy,["winPending"]=requestedWinLocked.HasValue,
+        ["takeoverChanging"]=takeoverChanging,["tuningApplying"]=tuningApplying,["displayBusy"]=displayBusy,
+        ["brightnessApplying"]=brightnessApplying,["gpuChanging"]=gpuChanging,["desktopServiceBusy"]=desktopServiceBusy,
+        ["sleepOfficeBusy"]=sleepOfficeBusy,["settingsDataBusy"]=settingsDataBusy,["settingsPowerBusy"]=settingsPowerBusy,
+        ["batteryGuardBusy"]=batteryGuardBusy,["desktopServicesReading"]=desktopServicesReading,
+        ["closingDesktopRuntime"]=closingDesktopRuntime,["desktopRuntimeClosed"]=desktopRuntimeClosed,
+        ["exitRequested"]=exitRequested,["exitInProgress"]=exitInProgress,["trayHidden"]=trayHidden,["dialogOpen"]=dialogOpen
+    };
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void TrayMenu()
     {
         nint menu=CreatePopupMenu();if(menu==0)return;
         try
@@ -107,7 +199,25 @@ public sealed partial class MainWindow
         }
         finally{DestroyMenu(menu);}
     }
-    private bool HandleTrayWindowMessage(uint message,nuint wParam,nint lParam,out nint result)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool HandleTrayWindowMessage(uint message, nuint wParam, nint lParam, out nint result)
+    {
+        result = 0;
+        {
+            if (message == 0x11)
+            {
+                result = 1;
+                return true;
+            }
+
+            return message == 0x112 && (wParam & 0xFFF0) == 0xF020 && QueuePanelMinimize();
+        }
+    }
+#else
+private bool HandleTrayWindowMessage(uint message,nuint wParam,nint lParam,out nint result)
     {
         result=0;
         if(residentClient!=null)
@@ -130,18 +240,64 @@ public sealed partial class MainWindow
         if(message==0x112&&(wParam&0xFFF0)==0xF020&&(!uiReviewMode||trayReviewMode))return QueuePanelMinimize();
         return false;
     }
-    internal static void WakeExistingInstance()=>PostMessage((nint)0xFFFF,WakeMessage,0,0);
-    [DllImport("shell32.dll",EntryPoint="Shell_NotifyIconW",CharSet=CharSet.Unicode)]private static extern bool ShellNotify(uint message,ref TrayData data);
-    [DllImport("user32.dll",EntryPoint="LoadImageW",CharSet=CharSet.Unicode)]private static extern nint LoadImage(nint instance,string name,uint type,int cx,int cy,uint flags);
-    [DllImport("user32.dll")]private static extern bool DestroyIcon(nint icon);
-    [DllImport("user32.dll",EntryPoint="RegisterWindowMessageW",CharSet=CharSet.Unicode)]private static extern uint RegisterWindowMessage(string name);
-    [DllImport("user32.dll",EntryPoint="PostMessageW")]private static extern bool PostMessage(nint window,uint message,nuint wParam,nint lParam);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+internal static void WakeExistingInstance()=>PostMessage((nint)0xFFFF,WakeMessage,0,0);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("shell32.dll",EntryPoint="Shell_NotifyIconW",CharSet=CharSet.Unicode)]private static extern bool ShellNotify(uint message,ref TrayData data);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="LoadImageW",CharSet=CharSet.Unicode)]private static extern nint LoadImage(nint instance,string name,uint type,int cx,int cy,uint flags);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]private static extern bool DestroyIcon(nint icon);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="RegisterWindowMessageW",CharSet=CharSet.Unicode)]private static extern uint RegisterWindowMessage(string name);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="PostMessageW")]private static extern bool PostMessage(nint window,uint message,nuint wParam,nint lParam);
+#endif
+
     [DllImport("user32.dll")]private static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")]private static extern nint CreatePopupMenu();
-    [DllImport("user32.dll",EntryPoint="AppendMenuW",CharSet=CharSet.Unicode)]private static extern bool AppendMenu(nint menu,uint flags,nuint id,string text);
-    [DllImport("user32.dll")]private static extern uint TrackPopupMenu(nint menu,uint flags,int x,int y,int reserved,nint window,nint rect);
-    [DllImport("user32.dll")]private static extern bool GetCursorPos(out TrayPoint point);
-    [DllImport("user32.dll")]private static extern bool DestroyMenu(nint menu);
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]private static extern nint CreatePopupMenu();
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll",EntryPoint="AppendMenuW",CharSet=CharSet.Unicode)]private static extern bool AppendMenu(nint menu,uint flags,nuint id,string text);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]private static extern uint TrackPopupMenu(nint menu,uint flags,int x,int y,int reserved,nint window,nint rect);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]private static extern bool GetCursorPos(out TrayPoint point);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("user32.dll")]private static extern bool DestroyMenu(nint menu);
+#endif
+
     [StructLayout(LayoutKind.Sequential)]private struct TrayPoint{public int X,Y;}
 }
 

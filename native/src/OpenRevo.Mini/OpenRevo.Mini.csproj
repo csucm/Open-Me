@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../OpenRevo.Release.props" />
+  <Import Project="../OpenRevo.ContractsInput.props" Condition="'$(VisualBoundaryCandidate)'!='true'" />
+  <Import Project="../OpenRevo.VisualCandidate.props" Condition="'$(VisualBoundaryCandidate)'=='true'" />
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;bin*/**;obj*/**</DefaultItemExcludes>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <SelfContained>true</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>mini.manifest</ApplicationManifest>
+    <ApplicationIcon>../OpenRevo.Native/App.ico</ApplicationIcon>
+    <AssemblyName>OpenRevo.Mini.Candidate</AssemblyName>
+    <Version>$(PublicReleaseVersion)</Version>
+    <Description>Open-Revo isolated Mini candidate</Description>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);MINI_NATIVE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OpenRevo.Frontend/OpenRevo.Frontend.csproj" />
+    <Compile Include="../OpenRevo.Native/ResidentSensorReader.cs" Link="ResidentSensorReader.cs" />
+    <Compile Include="../OpenRevo.Native/PanelHandoffShadow.cs" Link="PanelHandoffShadow.cs" />
+    <Content Include="../../../.build/mini-assets/*.png" Link="Assets/Approved/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Branding/OpenRevo.png" Link="Assets/Branding/OpenRevo.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../OpenRevo.Native/Assets/Approved/LUCIDE-LICENSE.txt" Link="Assets/Approved/LUCIDE-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(VisualBoundaryCandidate)'!='true'"><Compile Remove="MiniVisualWindow.cs" /></ItemGroup>
+  <Target Name="RequireOriginalAssets" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('../../../.build/mini-assets/battery-light-compact.png')" Text="Run scripts/Build-Candidate.ps1 -Role Mini to rasterize the original SVG assets first." />
+  </Target>
+ <ItemGroup>
+  <None Remove="bin/**;obj/**;bin*/**;obj*/**" />
+  <Compile Remove="bin/**;obj/**;bin*/**;obj*/**" />
+ </ItemGroup>
+ <Target Name="VerifyResolvedResidentContracts" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+  <ItemGroup>
+   <_ResolvedResidentContracts Remove="@(_ResolvedResidentContracts)" />
+   <_ResolvedResidentContracts Include="@(ReferencePath)" Condition="'%(ReferencePath.Filename)'=='OpenRevo.ResidentContracts'" />
+  </ItemGroup>
+  <Error Condition="'@(_ResolvedResidentContracts->Count())'!='1'" Text="Exactly one pinned ResidentContracts reference is required." />
+  <GetFileHash Files="@(_ResolvedResidentContracts)" Algorithm="SHA256">
+   <Output TaskParameter="Hash" PropertyName="_ResolvedResidentContractsHash" />
+  </GetFileHash>
+  <Error Condition="'$(_ResolvedResidentContractsHash)'!='$(ContractsAssemblySha256)'" Text="Resolved ResidentContracts differs from the pinned assembly." />
+ </Target>
+</Project>

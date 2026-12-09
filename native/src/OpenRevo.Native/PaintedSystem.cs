@@ -1,7 +1,11 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
@@ -40,34 +44,54 @@ public sealed partial class MainWindow
     }
     private void PaintOsdReplay()
     {
-        if(!osdEnabled||paintOsdSample==null||!paintOsdSample.IsLoaded||!Design.MotionEnabled)return;
+        if(!osdEnabled||paintOsdSample==null||!paintOsdSample.IsLoaded||!MotionDesign.Enabled)return;
         var visual=Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(paintOsdSample);var animation=visual.Compositor.CreateScalarKeyFrameAnimation();animation.Duration=TimeSpan.FromMilliseconds(MotionDesign.Duration(1500));animation.InsertKeyFrame(0,0);animation.InsertKeyFrame(.12f,1);animation.InsertKeyFrame(.9f,1);animation.InsertKeyFrame(1,0);visual.StartAnimation("Opacity",animation);
     }
-    private async Task PaintReadPlans()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PaintReadPlans()
     {
         try{var result=await Task.Run(()=>{var api=new WindowsPowerPlans();return(Plans:api.List(),Active:api.Active());});paintPlans=result.Plans.ToArray();if(paintPlanChoice!=null)paintPlanChoice.Replace(paintPlans.Select(p=>p.Name).ToArray(),Array.FindIndex(paintPlans,p=>p.Id==result.Active));}
         catch(Exception error){actions.Add("电源方案列表："+error.Message);if(paintPlanChoice!=null)paintPlanChoice.IsEnabled=false;}
     }
-    private async Task PaintSwitchPlan(PowerPlan requested)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PaintSwitchPlan(PowerPlan requested)
     {
         if(uiReviewMode||upstream==null||settingsPowerBusy)return;settingsPowerBusy=true;
         if(!await operationQueue.EnterAsync()){settingsPowerBusy=false;return;}
         try{await Task.Run(()=>hardwareRuntime.Desktop.SelectPowerPlan(requested.Id));}
         finally{settingsPowerBusy=false;operationQueue.Release();await PaintReadPlans();}
     }
-    private async Task PaintRecoverPlans()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PaintRecoverPlans()
     {
         if(uiReviewMode||upstream==null||!hardware.Active||settingsPowerBusy)return;if(!await Confirm("修复 Windows 电源计划？","先备份全部方案，再重建内置计划并尝试恢复OEM调度。自建方案会检查保留，定制的内置参数和睡眠策略可能重置。不会自动重启。"))return;
         settingsPowerBusy=true;
         if(!await operationQueue.EnterAsync()){settingsPowerBusy=false;return;}
         try{string result=await Task.Run(hardwareRuntime.Desktop.RecoverPowerPlans);await ShowMessage("电源计划恢复结果",result);}finally{settingsPowerBusy=false;operationQueue.Release();await PaintReadPlans();await ReadDesktopServices(true);}
     }
-    private async Task PaintReadStartup(){if(uiReviewMode){paintStartup=false;return;}try{paintStartup=await Task.Run(StartupRegistration.IsEnabled);}catch{paintStartup=null;}RefreshPaintedState();}
-    private async Task PaintTakeover(bool acquire)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PaintReadStartup(){if(uiReviewMode){paintStartup=false;return;}try{paintStartup=await Task.Run(StartupRegistration.IsEnabled);}catch{paintStartup=null;}RefreshPaintedState();}
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PaintTakeover(bool acquire)
     {
         if(uiReviewMode||takeoverChanging||closed)return;takeoverChanging=true;
         try{if(!acquire){await ReleaseHardwareControl();return;}await TakeoverHardware();}
         finally{takeoverChanging=false;SynchronizeModeKeyMonitor();RefreshPaintedState();}
     }
+#endif
+
 }
 

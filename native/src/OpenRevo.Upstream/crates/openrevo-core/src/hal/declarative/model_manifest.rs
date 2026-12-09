@@ -126,6 +126,20 @@ fn default_keyboard_type() -> String {
     "none".to_string()
 }
 
+impl KeyboardCapability {
+    /// Off belongs to every supported stepped-white protocol, not the lit steps.
+    pub fn monochrome_levels(&self) -> Vec<u8> {
+        if !self.supported || self.keyboard_type != "monochrome_stepped" {
+            return Vec::new();
+        }
+        let mut levels = self.steps.clone();
+        levels.push(0);
+        levels.sort_unstable();
+        levels.dedup();
+        levels
+    }
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -247,8 +261,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn monochrome_contract_includes_off_for_all_stepped_channels() {
+        for (json, expected) in [(include_str!("../../../../../resources/drivers/wujie_14_bld.json"),vec![0,1,2,3]),
+            (include_str!("../../../../../resources/drivers/wujie_14_ip3.json"),vec![0,1,2])]
+        {
+            let manifest: ModelManifest = serde_json::from_str(json).unwrap();
+            assert_eq!(manifest.capabilities.rgb_keyboard.unwrap().monochrome_levels(), expected);
+        }
+        let keyboard: KeyboardCapability = serde_json::from_value(serde_json::json!({
+            "supported":true,"type":"monochrome_stepped","steps":[4,1,0,4]
+        })).unwrap();
+        assert_eq!(keyboard.monochrome_levels(), vec![0,1,4]);
+    }
+
+    #[test]
+    fn monochrome_contract_does_not_admit_rgb_or_unsupported_keyboards() {
+        for (supported, kind) in [(false,"monochrome_stepped"),(true,"none"),(true,"single_zone_rgb"),(true,"per_key_rgb")]
+        {
+            let keyboard: KeyboardCapability = serde_json::from_value(serde_json::json!({
+                "supported":supported,"type":kind,"steps":[1,2,3]
+            })).unwrap();
+            assert!(keyboard.monochrome_levels().is_empty());
+        }
+    }
+
+    #[test]
     fn test_wujie_14_ip3_deserialization() {
-        let json = include_str!("../../../resources/drivers/wujie_14_ip3.json");
+        let json = include_str!("../../../../../resources/drivers/wujie_14_ip3.json");
         let manifest: ModelManifest = serde_json::from_str(json).expect("Failed to parse manifest");
         let action = manifest.actions.get("set_power_mode").expect("No set_power_mode");
         match action {
@@ -263,7 +302,7 @@ mod tests {
 
     #[test]
     fn test_xingyao_14_p916f_deserialization() {
-        let json = include_str!("../../../resources/drivers/xingyao_14_p916f.json");
+        let json = include_str!("../../../../../resources/drivers/xingyao_14_p916f.json");
         let manifest: ModelManifest = serde_json::from_str(json).expect("Failed to parse manifest");
         let action = manifest.actions.get("set_power_mode").expect("No set_power_mode");
         match action {
@@ -279,7 +318,7 @@ mod tests {
 
     #[test]
     fn test_wujie_14_bld_deserialization() {
-        let json = include_str!("../../../resources/drivers/wujie_14_bld.json");
+        let json = include_str!("../../../../../resources/drivers/wujie_14_bld.json");
         let manifest: ModelManifest = serde_json::from_str(json).expect("Failed to parse manifest");
         let action = manifest.actions.get("set_power_mode").expect("No set_power_mode");
         match action {
@@ -295,7 +334,7 @@ mod tests {
 
     #[test]
     fn test_jiaolong_16_bld_matching() {
-        let json = include_str!("../../../resources/drivers/jiaolong_16_bld.json");
+        let json = include_str!("../../../../../resources/drivers/jiaolong_16_bld.json");
         let manifest: ModelManifest = serde_json::from_str(json).expect("Failed to parse manifest");
         // Test real tester's DMI from report:
         // Board: MRID6-23, Product: Jiaolong Series MRID6
@@ -305,7 +344,7 @@ mod tests {
 
     #[test]
     fn test_wujie_x_series_deserialization_and_matching() {
-        let json = include_str!("../../../resources/drivers/wujie_x_series.json");
+        let json = include_str!("../../../../../resources/drivers/wujie_x_series.json");
         let manifest: ModelManifest = serde_json::from_str(json).expect("Failed to parse manifest");
 
         // Verify capabilities: thin & light, no dGPU, fan curve enabled

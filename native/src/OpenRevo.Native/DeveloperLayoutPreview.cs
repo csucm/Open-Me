@@ -3,9 +3,19 @@ using Microsoft.UI.Xaml.Controls;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private bool DeveloperLayoutPreview=>debugSettingsVisible&&!debugSettingsHidden&&developerShape!="real"&&!mini;
-    private bool DeveloperThinPreview=>DeveloperLayoutPreview&&developerShape=="thin_light";
-    private FrameworkElement DeveloperLightingPreview()
+    
+#if !RESIDENT_PANEL_HOST
+private bool DeveloperLayoutPreview=>debugSettingsVisible&&developerShape!="real"&&!mini;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private bool DeveloperThinPreview=>DeveloperLayoutPreview&&developerShape=="thin_light";
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement DeveloperLightingPreview()
     {
         var slider=new Slider{Minimum=0,Maximum=4,Value=3,IsEnabled=false};
         var content=Ui.Stack(Ui.Text(DeveloperThinPreview?"单色背光 · 0–4档":"逐键 RGB · 全功能布局",13,true),slider);
@@ -16,12 +26,20 @@ public sealed partial class MainWindow
         }
         return ReplicaCard("devices","键盘灯光（布局预览）",content);
     }
-    private void EnforceDeveloperPreviewReadOnly()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void EnforceDeveloperPreviewReadOnly()
     {
         if(!DeveloperLayoutPreview||currentPage is "settings" or "plugins")return;
         foreach(var control in DetailDescendants(page).OfType<Control>())control.IsEnabled=false;
     }
-    private void ApplyDeveloperLayoutPreview()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ApplyDeveloperLayoutPreview()
     {
         if(!DeveloperLayoutPreview||currentPage is "settings" or "plugins")return;
         if(DeveloperThinPreview)
@@ -37,4 +55,6 @@ public sealed partial class MainWindow
         foreach(var child in content)page.Children.Add(new ContentControl{Content=child,IsEnabled=false,HorizontalContentAlignment=HorizontalAlignment.Stretch});
         page.Children.Insert(1,Ui.Notice("开发者布局预览",(DeveloperThinPreview?"轻薄本：隐藏独显/显存和自定义入口，使用单色背光布局。":"游戏本：完整模块与逐键RGB布局。")+" 读数仍来自真实本机，预览中的控制均禁用；到设置选择“真实本机”恢复。"));
     }
+#endif
+
 }

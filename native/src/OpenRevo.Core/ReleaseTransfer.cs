@@ -72,7 +72,7 @@ public sealed partial class ReleaseUpdater
             {
                 // Keep only bytes from this verified release; GitHub may resume them.
                 status?.Report("国内镜像暂不可用，正在切换 GitHub…");
-                DiagnosticLog.Record("update.mirror.fallback", new { release.Tag, reason = error.Message });
+                DiagnosticLog.Record("update.mirror.fallback", new System.Text.Json.Nodes.JsonObject { ["Tag"] = release.Tag, ["reason"] = error.Message });
             }
             if (!transferred) await TransferSourceAsync(release, release.Installer, partial, progress, status, budget.Token);
             status?.Report("下载完成，正在校验安装包…");

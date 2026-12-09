@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)sources/generated/csharp/TelemetryProjection.g.cs" Link="ReadonlyInput/TelemetryProjection.g.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)sources/csharp/ProjectionLibrary.cs" Link="ReadonlyInput/ProjectionLibrary.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)sources/generated/csharp/SensorContract.g.cs" Link="ReadonlyInput/SensorContract.g.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)sources/csharp/SensorLibrary.cs" Link="ReadonlyInput/SensorLibrary.cs" />
+  </ItemGroup>
+</Project>

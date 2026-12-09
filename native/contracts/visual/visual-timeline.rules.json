@@ -1,0 +1,173 @@
+{
+  "schema": "revocore.visual.timeline.rules.v1",
+  "durationMilliseconds": 220,
+  "rates": {
+    "fast": 1.5,
+    "normal": 1.0,
+    "slow": 0.625
+  },
+  "rounding": "IEEE754 binary64 round-to-nearest ties-even each AST operation; no FMA/reassociation/fastmath; canonical+0 result",
+  "progress": {
+    "clamp": [
+      {
+        "add": [
+          {
+            "var": "progress"
+          },
+          {
+            "select": [
+              {
+                "var": "target_mini"
+              },
+              {
+                "div": [
+                  {
+                    "mul": [
+                      {
+                        "div": [
+                          {
+                            "mul": [
+                              {
+                                "ticks": true
+                              },
+                              {
+                                "literal": 1000
+                              }
+                            ]
+                          },
+                          {
+                            "var": "frequency"
+                          }
+                        ]
+                      },
+                      {
+                        "var": "rate"
+                      }
+                    ]
+                  },
+                  {
+                    "literal": 220
+                  }
+                ]
+              },
+              {
+                "neg": [
+                  {
+                    "div": [
+                      {
+                        "mul": [
+                          {
+                            "div": [
+                              {
+                                "mul": [
+                                  {
+                                    "ticks": true
+                                  },
+                                  {
+                                    "literal": 1000
+                                  }
+                                ]
+                              },
+                              {
+                                "var": "frequency"
+                              }
+                            ]
+                          },
+                          {
+                            "var": "rate"
+                          }
+                        ]
+                      },
+                      {
+                        "literal": 220
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "literal": 0
+      },
+      {
+        "literal": 1
+      }
+    ]
+  },
+  "smooth": {
+    "mul": [
+      {
+        "mul": [
+          {
+            "clamp": [
+              {
+                "var": "value"
+              },
+              {
+                "literal": 0
+              },
+              {
+                "literal": 1
+              }
+            ]
+          },
+          {
+            "clamp": [
+              {
+                "var": "value"
+              },
+              {
+                "literal": 0
+              },
+              {
+                "literal": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "sub": [
+          {
+            "literal": 3
+          },
+          {
+            "mul": [
+              {
+                "literal": 2
+              },
+              {
+                "clamp": [
+                  {
+                    "var": "value"
+                  },
+                  {
+                    "literal": 0
+                  },
+                  {
+                    "literal": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "clockPolicy": {
+    "frequency": "positive actualWin32QPF == CSharpStopwatch; noInstantdomain",
+    "futureOneTick": "admit elapsed0",
+    "futureAtLeastTwoTicks": "ClockFuture",
+    "stale": "i128 2*dt > 3*frequency",
+    "deadline": "now>=deadline => Expired, inheritedvisibleTail neverrenewed"
+  },
+  "sourceReference": {
+    "path": "native/contracts/transport/artifacts/v15-visual-boundary1-a85f2d6d52d2264e7fc666faad9df668585f6046ce62219d23eacf9e699fcf3a/proof/reference-ui/PanelTransition.cs",
+    "sha256": "2a3fb493abd832cfba54125434491fd6f5ef920bc35a2fdabfada192b18dafc3"
+  },
+  "goldenOracle": "Fraction exact peroperation then correctlyrounded binary64; manualexact endpoints; independent of emitted Rust/CSharp source"
+}

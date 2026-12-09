@@ -28,14 +28,14 @@ public static class UpdatePreferenceStore
             {
                 if (file.Length > 4096 || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("更新设置文件无效。");
-                value = JsonSerializer.Deserialize<UpdatePreferences>(File.ReadAllText(path))
+                value = JsonSerializer.Deserialize(File.ReadAllText(path),PreferenceJsonContext.Default.UpdatePreferences)
                     ?? throw new IOException("更新设置文件为空。");
             }
             if (change == null) return value;
             var next = change(value);
             if (next.LastShownTag?.Length > 128) throw new IOException("更新标识超过长度限制。");
             Directory.CreateDirectory(root);
-            AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(next));
+            AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(next,PreferenceJsonContext.Default.UpdatePreferences));
             return next;
         }
         finally { mutex.ReleaseMutex(); }

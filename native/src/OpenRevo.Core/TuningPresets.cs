@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text.Json.Nodes;
 using OpenRevo.Core.Hal;
 namespace OpenRevo.Core;
 
@@ -8,7 +9,6 @@ public sealed record TuningPreset(string Id,string Name,string Icon,bool BuiltIn
 public sealed class TuningPresetStore
 {
     public static readonly string[] BuiltinIds=["preset_silent_beast","preset_balance","preset_quiet","preset_extreme"];
-    private static readonly JsonSerializerOptions json=new(){PropertyNameCaseInsensitive=true,WriteIndented=true};
     public string DirectoryPath{get;}
     public TuningPresetStore(string? directory=null)=>DirectoryPath=Path.GetFullPath(directory??Path.Combine(AppData.DirectoryPath,"profiles"));
     private string FileFor(string id)
@@ -28,7 +28,7 @@ public sealed class TuningPresetStore
     {
         Shape(preset.Profile);HardwareSession.ValidateTuningDraft(state,preset.Profile);ValidName(preset.Name);
         string file=FileFor(preset.Id);Directory.CreateDirectory(DirectoryPath);string temporary=Path.Combine(DirectoryPath,Guid.NewGuid().ToString("N")+".tmp");
-        File.WriteAllText(temporary,JsonSerializer.Serialize(preset,json));File.Move(temporary,file,true);
+        File.WriteAllText(temporary,JsonSerializer.Serialize(preset,TuningPresetJsonContext.Default.TuningPreset));File.Move(temporary,file,true);
     }
     public TuningPreset[] Load(TuningPreset[] builtins,TuningSnapshot state)
     {
@@ -39,7 +39,7 @@ public sealed class TuningPresetStore
             try
             {
                 if(new FileInfo(file).Length>1024*1024)continue;
-                var p=JsonSerializer.Deserialize<TuningPreset>(File.ReadAllText(file),json);if(p==null)continue;
+                var p=JsonSerializer.Deserialize(File.ReadAllText(file),TuningPresetJsonContext.Default.TuningPreset);if(p==null)continue;
                 if(Path.GetFileName(file)!=Path.GetFileName(FileFor(p.Id)))continue;
                 Shape(p.Profile);HardwareSession.ValidateTuningDraft(available,p.Profile);
                 p=p with{Name=ValidName(p.Name)};
@@ -56,7 +56,7 @@ public sealed class TuningPresetStore
         if(File.Exists(file))
         {
             if(new FileInfo(file).Length>1024*1024)throw new IOException("方案文件过大。");
-            preset=JsonSerializer.Deserialize<TuningPreset>(File.ReadAllText(file),json)??throw new IOException("方案内容为空。");
+            preset=JsonSerializer.Deserialize(File.ReadAllText(file),TuningPresetJsonContext.Default.TuningPreset)??throw new IOException("方案内容为空。");
             if(preset.Id!=id)throw new IOException("方案标识不一致。");
         }
         else preset=builtins.FirstOrDefault(p=>p.Id==id)??throw new IOException("已保存方案不存在。");
@@ -140,18 +140,40 @@ public sealed class TuningPresetStore
         TuningPreset p;
         if(root.TryGetProperty("native_profile",out var native))
         {
-            var profile=native.Deserialize<TuningProfile>(json)??throw new ArgumentException("方案参数为空。");Shape(profile);HardwareSession.ValidateTuningDraft(state,profile);
+            var profile=native.Deserialize(TuningPresetJsonContext.Default.TuningProfile)??throw new ArgumentException("方案参数为空。");Shape(profile);HardwareSession.ValidateTuningDraft(state,profile);
             p=new("user_"+Guid.NewGuid().ToString("N"),ValidName(root.GetProperty("name").GetString()??"导入方案"),"star",false,profile,[]);
         }
         else if(root.TryGetProperty("Pl1",out _))
         {
-            var profile=root.Deserialize<TuningProfile>(json)!;Shape(profile);HardwareSession.ValidateTuningDraft(state,profile);p=new("user_"+Guid.NewGuid().ToString("N"),"本机草稿","star",false,profile,[]);
+            var profile=root.Deserialize(TuningPresetJsonContext.Default.TuningProfile)!;Shape(profile);HardwareSession.ValidateTuningDraft(state,profile);p=new("user_"+Guid.NewGuid().ToString("N"),"本机草稿","star",false,profile,[]);
         }
         else p=FromOriginal(root,state,false);
         Save(p,state);return p;
     }
-    public static string Export(TuningPreset p)=>JsonSerializer.Serialize(new{name=p.Name,id=p.Id,icon_key=p.Icon,is_builtin=false,native_profile=p.Profile,profile=new{
-        cpu_pl1_watts=p.Profile.Pl1,cpu_pl2_watts=p.Profile.Pl2,cpu_pl4_watts=p.Profile.Pl4,cpu_temp_target_enabled=p.Profile.TemperatureEnabled,cpu_temp_target=p.Profile.TemperatureC,bios_oc_enabled=false,
-        gpu_super_perf=p.Profile.GpuSuperPerformance,gpu_ctgp_enabled=true,gpu_ctgp_watts=p.Profile.GpuBaseWatts,gpu_db_enabled=p.Profile.GpuBoostEnabled,gpu_db_watts=p.Profile.GpuBoostWatts,gpu_core_offset_mhz=p.Profile.Offsets?.CoreMhz??0,gpu_mem_offset_mhz=p.Profile.Offsets?.MemoryMhz??0,
-        fan_curve_enabled=p.Profile.CustomFans,fan_ramp_rate=p.Profile.SmoothFans,fan_ramp_speed_ms=p.Profile.FanStepMs,fan_isolated_output=true,fan_curve_linked=false,cpu_fan_curve=p.Profile.CpuCurve.Select(x=>new{temp=x.Celsius,duty=x.Percent}),gpu_fan_curve=p.Profile.GpuCurve.Select(x=>new{temp=x.Celsius,duty=x.Percent})}},json);
+    public static string Export(TuningPreset p)
+    {
+        static JsonArray Curve(FanPoint[] points)
+        {
+            var result=new JsonArray();
+            foreach(var point in points)result.Add((JsonNode)new JsonObject{["temp"]=point.Celsius,["duty"]=point.Percent});
+            return result;
+        }
+        var profile=p.Profile;
+        var document=new JsonObject
+        {
+            ["name"]=p.Name,["id"]=p.Id,["icon_key"]=p.Icon,["is_builtin"]=false,
+            ["native_profile"]=JsonSerializer.SerializeToNode(profile,TuningPresetJsonContext.Default.TuningProfile),
+            ["profile"]=new JsonObject
+            {
+                ["cpu_pl1_watts"]=profile.Pl1,["cpu_pl2_watts"]=profile.Pl2,["cpu_pl4_watts"]=profile.Pl4,
+                ["cpu_temp_target_enabled"]=profile.TemperatureEnabled,["cpu_temp_target"]=profile.TemperatureC,["bios_oc_enabled"]=false,
+                ["gpu_super_perf"]=profile.GpuSuperPerformance,["gpu_ctgp_enabled"]=true,["gpu_ctgp_watts"]=profile.GpuBaseWatts,
+                ["gpu_db_enabled"]=profile.GpuBoostEnabled,["gpu_db_watts"]=profile.GpuBoostWatts,
+                ["gpu_core_offset_mhz"]=profile.Offsets?.CoreMhz??0,["gpu_mem_offset_mhz"]=profile.Offsets?.MemoryMhz??0,
+                ["fan_curve_enabled"]=profile.CustomFans,["fan_ramp_rate"]=profile.SmoothFans,["fan_ramp_speed_ms"]=profile.FanStepMs,
+                ["fan_isolated_output"]=true,["fan_curve_linked"]=false,["cpu_fan_curve"]=Curve(profile.CpuCurve),["gpu_fan_curve"]=Curve(profile.GpuCurve)
+            }
+        };
+        return JsonSerializer.Serialize(document,TuningPresetJsonContext.Default.JsonObject);
+    }
 }

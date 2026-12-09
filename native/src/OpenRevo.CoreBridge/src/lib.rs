@@ -3,6 +3,7 @@
 //! initialize a hardware backend, load plugins, install drivers or start workers.
 use openrevo_core::system::power::{FAN_TABLE_GAMING, FAN_TABLE_OFFICE, FAN_TABLE_TURBO};
 use serde_json::json;
+pub(crate) use openrevo_core::system::native_metrics as sensor_metrics;
 use std::{panic::catch_unwind, ptr};
 mod native_overview;
 mod native_services;
@@ -14,6 +15,7 @@ mod resident_entry;
 mod resident_panel;
 mod resident_pipe;
 mod resident_wake;
+mod telemetry_projection;
 use native_overview::{metrics_sample,native_switches,NativeEventSink};
 
 const REVISION: &str = "72e98685b2c0538fa0a58409a6bcce9e7b6336f7";
@@ -326,5 +328,18 @@ pub extern "C" fn or_native_camera_access_allow() -> i32 {
 
 
 
+
+// Pure generated transport types; no new native C ABI or hardware entry.
+#[cfg(not(feature = "visual-boundary1"))]
+#[path = "../../../contracts/transport/generated/rust/panel_models.rs"]
+pub mod transport_contract;
+#[cfg(feature = "visual-boundary1")]
+#[path = "../../../contracts/transport/artifacts/v15-visual-boundary1-09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43/sources/native/contracts/transport/generated-visual-boundary1/rust/panel_models.rs"]
+pub mod transport_contract;
+#[cfg(feature = "visual-boundary1")]
+use transport_contract as panel_models;
+#[cfg(feature = "visual-boundary1")]
+#[path = "../../../contracts/transport/artifacts/v15-visual-boundary1-09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43/sources/native/contracts/transport/generated-visual-boundary1/rust/visual_models.rs"]
+mod visual_contract;
 
 pub mod resident;

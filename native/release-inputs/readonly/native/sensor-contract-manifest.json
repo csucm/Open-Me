@@ -1,0 +1,28 @@
+{
+  "schema": "revocore.sensor.native-candidate.v1",
+  "contractId": "revocore.panel-sensor.cabi.v1",
+  "contractVersion": 1,
+  "contractSha256": "e84193bdbf098a3cdc89e62f36d1875f79952f360809951097a1bc7dbba60ce2",
+  "bridgePath": "openrevo_native_bridge.dll",
+  "architecture": "amd64",
+  "pointerBits": 64,
+  "callingConvention": "cdecl",
+  "sensorExports": [
+    "or_native_panel_sensor_open",
+    "or_native_panel_sensor_read",
+    "or_native_panel_sensor_close"
+  ],
+  "combinedExports": [
+    "or_native_project_telemetry_v1",
+    "or_native_panel_sensor_open",
+    "or_native_panel_sensor_read",
+    "or_native_panel_sensor_close"
+  ],
+  "requestMinBytes": 1,
+  "requestMaxBytes": 2048,
+  "outputCapacityMinBytes": 1,
+  "outputCapacityMaxBytes": 65536,
+  "returnSemantics": "panel-sensor-return-v1",
+  "bridgeBytes": 365056,
+  "bridgeSha256": "11b0ea06c435bbc1fe4b04d00f89554a30bb1c3e7b14e4062b047d18e88f6808"
+}

@@ -7,7 +7,7 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private const string CommunityRepositoryUrl="https://github.com/"+OpenRevo.Core.ReleaseUpdater.Repository;
+    private const string CommunityRepositoryUrl = "https://github.com/csucm/Open-Revo-Winui3";
 
     private async Task OpenCommunityRepository()
     {
@@ -39,7 +39,24 @@ public sealed partial class MainWindow
         await OpenCommunityPage(url,"未能打开 Bug 提交页面");
     }
 
-    private async Task OpenCommunityPage(string url,string errorTitle)
+    
+#if RESIDENT_PANEL_HOST
+private async Task OpenCommunityPage(string url, string errorTitle)
+    {
+        if (closed)
+            return;
+        try
+        {
+            if (!await Windows.System.Launcher.LaunchUriAsync(new Uri(url)))
+                await ShowMessage(errorTitle, "请用浏览器打开：" + CommunityRepositoryUrl + "/issues");
+        }
+        catch (Exception)
+        {
+            await ShowMessage(errorTitle, "请用浏览器打开：" + CommunityRepositoryUrl + "/issues");
+        }
+    }
+#else
+private async Task OpenCommunityPage(string url,string errorTitle)
     {
         if(uiReviewMode||closed)return;
         try
@@ -49,6 +66,8 @@ public sealed partial class MainWindow
         }
         catch(Exception){await ShowMessage(errorTitle,"请用浏览器打开："+CommunityRepositoryUrl+"/issues");}
     }
+#endif
+
 
     private FrameworkElement CommunityRepositoryInfo(bool painted=false)
     {
@@ -61,6 +80,7 @@ public sealed partial class MainWindow
         version.VerticalAlignment=VerticalAlignment.Center;heading.Children.Add(version);
         var sponsor=CommunityImageButton("赞助支持","sponsor-wechat.png",painted,ShowSponsorImages);Grid.SetColumn(sponsor,1);heading.Children.Add(sponsor);
         var group=CommunityImageButton("交流群","group.jpg",painted);Grid.SetColumn(group,2);heading.Children.Add(group);
+        if(painted)foreach(var button in new[]{sponsor,group}){button.Width=112;button.MinHeight=36;}
         return painted?Paint.Stack(4,heading,link):Ui.Stack(heading,link);
     }
 

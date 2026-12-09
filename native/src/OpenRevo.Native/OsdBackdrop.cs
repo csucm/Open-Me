@@ -7,7 +7,7 @@ using Microsoft.UI.Windowing;
 namespace OpenRevo.Native;
 
 // The cinema/fade skins need actual alpha outside their XAML content.
-internal sealed class OsdTransparentBackdrop : SystemBackdrop
+internal sealed partial class OsdTransparentBackdrop : SystemBackdrop
 {
     private Windows.UI.Composition.Compositor? compositor;
     private Windows.UI.Composition.CompositionColorBrush? clear;
@@ -19,7 +19,7 @@ internal sealed class OsdTransparentBackdrop : SystemBackdrop
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target)
     {target.SystemBackdrop=null;clear?.Dispose();compositor?.Dispose();clear=null;compositor=null;base.OnTargetDisconnected(target);}
 }
-internal sealed class OsdGlassBackdrop : SystemBackdrop
+internal sealed partial class OsdGlassBackdrop : SystemBackdrop
 {
     private Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController? controller;
     private ICompositionSupportsSystemBackdrop? target;

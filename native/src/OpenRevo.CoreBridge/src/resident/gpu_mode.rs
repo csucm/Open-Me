@@ -1,6 +1,9 @@
 //! GPU firmware staging and current-boot runtime state. No automatic mode writes.
 //! Preserves the managed GpuCommandService/BootState checks and existing executors.
-use super::{HardwareSession, Outcome, Receipt};
+#[cfg(test)]
+#[path = "gpu_contract_checks.rs"]
+mod gpu_contract_checks;
+use super::{DeviceExecution, GpuReadback, HardwareSession, Outcome, PersistenceFact, PersistenceTarget, Receipt, SettlementFacts};
 use crate::resident::platform::{unix_ms, OperationLock};
 use openrevo_core::system::{app_preferences::AppPreferences, config_io};
 use serde::{Deserialize, Serialize};
@@ -69,7 +72,44 @@ fn bounded(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
 fn boot_unix() -> i64 {
     (unix_ms() / 1000) as i64 - unsafe { GetTickCount64() as i64 } / 1000
 }
-fn firmware() -> Result<Value, String> {
+// Private post-query facts. JSON remains at the native/cache/audit boundaries.
+// Do not derive Deserialize: old display caches allow missing or mistyped flags.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct FirmwareFact {
+    mode: i64,
+    hardware_read: bool,
+    integrated: bool,
+    hybrid: bool,
+    discrete: bool,
+}
+impl FirmwareFact {
+    fn from_query(value: &Value) -> Self {
+        let mode = match value["hardware"]["current_mode"].as_str() {
+            Some("igpu") => 1,
+            Some("hybrid") => 2,
+            Some("dgpu") => 3,
+            _ => 0,
+        };
+        Self {
+            mode,
+            hardware_read: value["hardware"]["hardware_read"] == true,
+            integrated: value["capabilities"]["supports_igpu_only"] == true,
+            hybrid: value["capabilities"]["supports_hybrid"] == true,
+            discrete: value["capabilities"]["supports_dgpu"] == true,
+        }
+    }
+    fn from_cache_state(value: &Value) -> Self {
+        Self {
+            mode: value["Mode"].as_i64().unwrap_or(0),
+            hardware_read: value["HardwareRead"] == true,
+            integrated: value["Integrated"] == true,
+            hybrid: value["Hybrid"] == true,
+            discrete: value["Discrete"] == true,
+        }
+    }
+}
+fn firmware() -> Result<FirmwareFact, String> {
     let mut bytes = vec![0u8; 32768];
     let count = unsafe { crate::or_native_query(4, 0, bytes.as_mut_ptr(), bytes.len()) };
     if count <= 1 || count as usize > bytes.len() {
@@ -77,27 +117,19 @@ fn firmware() -> Result<Value, String> {
     }
     let v: Value =
         serde_json::from_slice(&bytes[..count as usize - 1]).map_err(|e| e.to_string())?;
-    let mode = match v["hardware"]["current_mode"].as_str() {
-        Some("igpu") => 1,
-        Some("hybrid") => 2,
-        Some("dgpu") => 3,
-        _ => 0,
-    };
-    Ok(
-        json!({"Mode":mode,"HardwareRead":v["hardware"]["hardware_read"]==true,"Integrated":v["capabilities"]["supports_igpu_only"]==true,"Hybrid":v["capabilities"]["supports_hybrid"]==true,"Discrete":v["capabilities"]["supports_dgpu"]==true}),
-    )
+    Ok(FirmwareFact::from_query(&v))
 }
-fn known(f: &Value) -> bool {
-    f["HardwareRead"] == true && matches!(f["Mode"].as_i64(), Some(1..=3))
+fn known(f: &FirmwareFact) -> bool {
+    f.hardware_read && matches!(f.mode, 1..=3)
 }
-fn supports(f: &Value, mode: i32) -> bool {
+fn supports(f: &FirmwareFact, mode: i32) -> bool {
     known(f)
-        && f[match mode {
-            1 => "Integrated",
-            2 => "Hybrid",
-            3 => "Discrete",
-            _ => return false,
-        }] == true
+        && match mode {
+            1 => f.integrated,
+            2 => f.hybrid,
+            3 => f.discrete,
+            _ => false,
+        }
 }
 fn device_key() -> String {
     serde_json::to_string(
@@ -225,7 +257,7 @@ fn recover_initial(root: &Path, current: i32, boot: i64) -> i32 {
 }
 pub struct GpuControl {
     root: PathBuf,
-    firmware: Value,
+    firmware: FirmwareFact,
     boot: Option<Boot>,
     runtime: Runtime,
     fresh: bool,
@@ -235,7 +267,7 @@ impl GpuControl {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            firmware: Value::Null,
+            firmware: FirmwareFact::default(),
             boot: None,
             runtime: Runtime::default(),
             fresh: false,
@@ -254,9 +286,9 @@ impl GpuControl {
             initial
         }
     }
-    pub fn snapshot(&self) -> Value {
+    pub fn snapshot(&self) -> super::super::state_snapshot::GpuFacts {
         let runtime = self.runtime_mode();
-        let mode = self.firmware["Mode"].as_i64().unwrap_or(0);
+        let mode = self.firmware.mode;
         let pending = if (1..=3).contains(&runtime) && known(&self.firmware) {
             i64::from(runtime) != mode
         } else {
@@ -264,14 +296,21 @@ impl GpuControl {
                 .as_ref()
                 .is_some_and(|b| b.initial_mode == 0 && b.legacy_pending)
         };
-        json!({"Fresh":self.fresh,"Declared":self.declared,"FirmwareMode":mode,"RuntimeMode":runtime,"RestartPending":pending,"Integrated":self.firmware["Integrated"]==true,"Hybrid":self.firmware["Hybrid"]==true,"Discrete":self.firmware["Discrete"]==true})
+        super::super::state_snapshot::GpuFacts { fresh:self.fresh, declared:self.declared, firmware_mode:mode, runtime_mode:i64::from(runtime), restart_pending:pending,
+            integrated:self.firmware.integrated, hybrid:self.firmware.hybrid, discrete:self.firmware.discrete }
     }
-    fn save_boot(&self) -> Result<(), String> {
+    fn save_boot(&self, persistence: &mut PersistenceFact) -> Result<(), String> {
         if let Some(boot) = &self.boot {
-            config_io::atomic_write_with_retry(
-                &self.root.join("gpu-boot-state.json"),
-                &serde_json::to_vec(boot).map_err(|e| e.to_string())?,
-            )
+            *persistence = PersistenceFact::Failed {
+                target: PersistenceTarget::GpuBootCheckpoint, write_attempted: false,
+            };
+            let bytes = serde_json::to_vec(boot).map_err(|e| e.to_string())?;
+            *persistence = PersistenceFact::Failed {
+                target: PersistenceTarget::GpuBootCheckpoint, write_attempted: true,
+            };
+            config_io::atomic_write_with_retry(&self.root.join("gpu-boot-state.json"), &bytes)?;
+            *persistence = PersistenceFact::Saved(PersistenceTarget::GpuBootCheckpoint);
+            Ok(())
         } else {
             Ok(())
         }
@@ -301,19 +340,24 @@ impl GpuControl {
             legacy_pending: legacy,
         }
     }
-    fn persist(&self, prefs: &mut Value) -> Result<(), String> {
+    fn persist(&self, prefs: &mut Value, persistence: &mut PersistenceFact) -> Result<(), String> {
         if self.declared || !self.fresh || self.boot.is_none() || !known(&self.firmware) {
             return Ok(());
         }
-        self.save_boot()?;
+        self.save_boot(persistence)?;
+        // This mandatory aggregate has a completed boot write, but preferences
+        // are not saved until the final original call below succeeds.
+        *persistence = PersistenceFact::Failed {
+            target: PersistenceTarget::GpuBootAndPreferences, write_attempted: true,
+        };
         // The cache is display-only, bound to this machine and boot. Never admit a write from it.
         let cache = json!({"Device":device_key(),"BootUnix":boot_unix(),"CapturedUnix":(unix_ms()/1000) as i64,"State":self.firmware});
         let _ = config_io::atomic_write_with_retry(
             &self.root.join("gpu-read-cache.json"),
             &serde_json::to_vec(&cache).map_err(|e| e.to_string())?,
         );
-        let pending = if self.snapshot()["RestartPending"] == true {
-            self.firmware["Mode"].as_i64().unwrap_or(0)
+        let pending = if self.snapshot().restart_pending {
+            self.firmware.mode
         } else {
             0
         };
@@ -338,9 +382,13 @@ impl GpuControl {
         )
         .map_err(|_| "显卡状态已改变，但设置保存失败")?;
         *prefs = saved;
+        *persistence = PersistenceFact::Saved(PersistenceTarget::GpuBootAndPreferences);
         Ok(())
     }
     pub fn refresh(&mut self, hardware: &HardwareSession, prefs: &mut Value) -> Receipt {
+        let mut device = DeviceExecution::Unknown;
+        let mut gpu_readback = None;
+        let mut persistence = PersistenceFact::NotApplicable;
         let result = (|| -> Result<(), String> {
             let f = firmware()?;
             self.declared = !hardware.classic()
@@ -361,17 +409,19 @@ impl GpuControl {
                             && cache["CapturedUnix"]
                                 .as_i64()
                                 .is_some_and(|at| at >= boot_unix() && at <= now + 5)
-                            && known(&cache["State"])
+                            && known(&FirmwareFact::from_cache_state(&cache["State"]))
                         {
-                            self.firmware = cache["State"].clone();
+                            self.firmware = FirmwareFact::from_cache_state(&cache["State"]);
                         }
                     }
                 }
                 return Err("显卡固件模式未知；显示缓存不能用于切换".into());
             }
-            let mode = f["Mode"].as_i64().unwrap() as i32;
+            let mode = f.mode as i32;
             self.firmware = f;
             self.fresh = true;
+            device = DeviceExecution::ReadbackConfirmed;
+            gpu_readback = Some(GpuReadback::Firmware);
             if self.declared {
                 self.boot = None;
                 self.runtime = Runtime::default();
@@ -384,16 +434,17 @@ impl GpuControl {
             boot.firmware_mode = mode;
             self.boot = Some(boot);
             self.runtime = Runtime::read();
-            self.persist(prefs)
+            self.persist(prefs, &mut persistence)
         })();
-        match result {
+        let receipt = match result {
             Ok(()) => Receipt::new(Outcome::ReadbackConfirmed),
             Err(error) => {
                 self.fresh = false;
                 self.runtime = Runtime::default();
                 Receipt::error(Outcome::Unknown, error)
             }
-        }
+        };
+        receipt.with_facts(SettlementFacts::completed(device, persistence).with_gpu_readback(gpu_readback))
     }
 }
 impl HardwareSession {
@@ -405,13 +456,16 @@ impl HardwareSession {
         prefs: &mut Value,
     ) -> Receipt {
         let mut attempted = false;
+        let mut device = DeviceExecution::Rejected;
+        let mut gpu_readback = None;
+        let mut persistence = PersistenceFact::NotAttempted;
         let result = (|| -> Result<Outcome, String> {
             let _lock = OperationLock::enter()?;
             if !(1..=3).contains(&target)
                 || !(1..=3).contains(&expected)
                 || !control.fresh
                 || !known(&control.firmware)
-                || control.firmware["Mode"] != expected
+                || control.firmware.mode != i64::from(expected)
                 || !supports(&control.firmware, target)
                 || !self.active()
                 || control.declared && target == 1
@@ -420,7 +474,7 @@ impl HardwareSession {
             }
             self.guard()?;
             let before = firmware()?;
-            if !known(&before) || before["Mode"] != expected || !supports(&before, target) {
+            if !known(&before) || before.mode != i64::from(expected) || !supports(&before, target) {
                 return Err("显卡固件状态已变化，请重新读取".into());
             }
             if control.declared {
@@ -430,11 +484,14 @@ impl HardwareSession {
                 )?;
                 self.guard()?;
                 attempted = true;
+                device = DeviceExecution::Unknown;
                 let code = crate::native_admission::or_native_declared_control(4, target as u32);
                 if code != 0 {
                     return Err(format!("声明式显卡命令发送失败 ({code})"));
                 }
                 control.fresh = false;
+                device = DeviceExecution::CommandSent { readback_observed: None };
+                persistence = PersistenceFact::NotApplicable;
                 self.audit(
                     "core-declared-control-sent",
                     json!({"feature":4,"target":target,"hardwareReadback":false}),
@@ -450,9 +507,11 @@ impl HardwareSession {
                     .igpu
                     .is_some_and(|active| active != (target == 1));
             if expected == target && !runtime_change {
+                device = DeviceExecution::Skipped;
+                persistence = PersistenceFact::NotApplicable;
                 return Ok(Outcome::Skipped);
             }
-            control.save_boot()?;
+            control.save_boot(&mut persistence)?;
             if expected != target {
                 self.audit(
                     "gpu-next-boot-intent",
@@ -462,12 +521,16 @@ impl HardwareSession {
                 let root = super::ControlState::read()?;
                 self.check_root(&root)?;
                 attempted = true;
+                device = DeviceExecution::Unknown;
                 let code = crate::or_native_gpu_stage(expected as u32, target as u32);
                 let after = firmware()?;
-                if code != 0 || !known(&after) || after["Mode"] != target {
+                if code != 0 || !known(&after) || after.mode != i64::from(target) {
                     control.fresh = false;
                     return Err(format!("显卡设置回读未确认 ({code})"));
                 }
+                gpu_readback = Some(GpuReadback::Firmware);
+                device = if runtime_change { DeviceExecution::Unknown }
+                    else { DeviceExecution::ReadbackConfirmed };
                 self.audit(
                     "gpu-next-boot-confirmed",
                     json!({"receipt":{"Before":before,"After":after,"Changed":true}}),
@@ -490,22 +553,25 @@ impl HardwareSession {
                 }
                 self.guard()?;
                 attempted = true;
+                device = DeviceExecution::Unknown;
                 let _ = openrevo_core::driver::wmi_mulong::set_acpi_igpu_mode(target == 1);
                 let after = Runtime::read();
                 if after.supported != Some(true) || after.igpu != Some(target == 1) {
                     return Err("显卡运行态回读未确认；停止后续写入".into());
                 }
                 control.runtime = after;
+                gpu_readback = Some(GpuReadback::Runtime);
+                device = DeviceExecution::ReadbackConfirmed;
                 self.audit("gpu-runtime-confirmed", json!({"igpu":target==1}))?;
             }
             control.fresh = true;
-            control.persist(prefs)?;
+            control.persist(prefs, &mut persistence)?;
             Ok(Outcome::ReadbackConfirmed)
         })();
         if result.is_err() {
             control.fresh = false;
             control.runtime = Runtime::default();
         }
-        self.finish(result, attempted)
+        self.finish(result, attempted).with_facts(SettlementFacts::completed(device, persistence).with_gpu_readback(gpu_readback))
     }
 }

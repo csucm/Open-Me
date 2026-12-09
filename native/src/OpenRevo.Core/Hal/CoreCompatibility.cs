@@ -36,13 +36,9 @@ public sealed record CoreCompatibility(bool Supported,bool Ready,bool ClassicEc,
             &&watts.TryGetProperty(factoryKey,out var wattsValue)&&wattsValue.TryGetInt32(out int factoryWatts)&&factoryWatts>0?factoryWatts:null;
         var caps=json.GetProperty("capabilities");bool Cap(string key)=>caps.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.True;
         int[]? levels=null;
-        if(json.TryGetProperty("keyboard",out var keyboard)&&keyboard.ValueKind==JsonValueKind.Object
-            && keyboard.TryGetProperty("supported",out var supported)&&supported.ValueKind==JsonValueKind.True
-            && keyboard.TryGetProperty("type",out var kind)&&kind.ValueKind==JsonValueKind.String&&kind.GetString()=="monochrome_stepped")
+        if(json.TryGetProperty("monochrome_levels",out var keyboardLevels)&&keyboardLevels.ValueKind==JsonValueKind.Array)
         {
-            levels=[0];
-            if(keyboard.TryGetProperty("steps",out var steps)&&steps.ValueKind==JsonValueKind.Array)
-                levels=new[]{0}.Concat(steps.EnumerateArray().Where(v=>v.ValueKind==JsonValueKind.Number&&v.TryGetInt32(out int n)&&n is >0 and <=255).Select(v=>v.GetInt32())).Distinct().Order().ToArray();
+            levels=keyboardLevels.EnumerateArray().Select(v=>v.GetInt32()).ToArray();
         }
         bool? discrete = json.TryGetProperty("discrete_gpu", out var dg) && dg.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? dg.GetBoolean() : null;

@@ -2,7 +2,11 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.System;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
@@ -24,13 +28,13 @@ public sealed partial class MainWindow
 }
 // A bare edit surface supplies Windows IME, selection and clipboard support.
 // The surrounding geometry and text presentation have no stock chrome.
-internal sealed class PaintTextEntry:ContentControl
+internal sealed partial class PaintTextEntry:ContentControl
 {
     private readonly TextBox editor;
     internal string Text=>editor.Text;
     internal PaintTextEntry(string initial)
     {
-        editor=(TextBox)Microsoft.UI.Xaml.Markup.XamlReader.Load("<TextBox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' FontFamily='Segoe UI, Microsoft YaHei' Language='zh-CN' FontSize='14' Padding='0' BorderThickness='0' Background='Transparent' MinHeight='0' MaxLength='12'><TextBox.Template><ControlTemplate TargetType='TextBox'><ScrollViewer x:Name='ContentElement' HorizontalScrollBarVisibility='Hidden' VerticalScrollBarVisibility='Hidden' IsTabStop='False'/></ControlTemplate></TextBox.Template></TextBox>");
+        editor=XamlProjection.Load<TextBox>("<TextBox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' FontFamily='Segoe UI, Microsoft YaHei' Language='zh-CN' FontSize='14' Padding='0' BorderThickness='0' Background='Transparent' MinHeight='0' MaxLength='12'><TextBox.Template><ControlTemplate TargetType='TextBox'><ScrollViewer x:Name='ContentElement' HorizontalScrollBarVisibility='Hidden' VerticalScrollBarVisibility='Hidden' IsTabStop='False'/></ControlTemplate></TextBox.Template></TextBox>");
         editor.Text=initial;var card=Paint.Card(editor,0,8,true);card.Padding=new(9,6,9,6);Content=card;HorizontalContentAlignment=HorizontalAlignment.Stretch;Loaded+=(_,_)=>{editor.Foreground=Paint.Brush(Paint.Ink(this));editor.Focus(FocusState.Programmatic);editor.SelectAll();};
     }
 }

@@ -1,6 +1,10 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using System.Diagnostics;
 using Windows.Graphics;
 
@@ -8,24 +12,42 @@ namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private readonly Dictionary<string, FrameworkElement> panelMotionAnchors = [];
-    private int lastPanelMotionFrames;
+    
+#if !RESIDENT_PANEL_HOST
+private int lastPanelMotionFrames;
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private CancellationTokenSource? panelMotionStop = null;
+    private PanelHandoffSurface? panelLargeSurface = null, panelMiniSurface = null;
+    private bool panelGoalMini, panelTimelinePlaying = false;
+#else
     private CancellationTokenSource? panelMotionStop;
     private PanelHandoffSurface? panelLargeSurface, panelMiniSurface;
     private bool panelGoalMini, panelTimelinePlaying;
+#endif
     private double panelProgress;
     private long panelFrameTimestamp;
     private double panelPlaybackRate = 1;
-    partial void ObservePanelHandoff(double progress, int frames, string? failure);
-    private T PanelAnchor<T>(string key, T element) where T : FrameworkElement
+    
+#if !RESIDENT_PANEL_HOST
+partial void ObservePanelHandoff(double progress, int frames, string? failure);
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private T PanelAnchor<T>(string key, T element) where T : FrameworkElement
     { panelMotionAnchors[key] = element; return element; }
+#endif
+
 
     private void AdvancePanelTimeline()
     {
         long now = Stopwatch.GetTimestamp();
         if (panelTimelinePlaying)
         {
-            double delta = Stopwatch.GetElapsedTime(panelFrameTimestamp, now).TotalMilliseconds * panelPlaybackRate / PanelHandoffGeometry.DurationMilliseconds;
-            panelProgress = Math.Clamp(panelProgress + (panelGoalMini ? delta : -delta), 0, 1);
+            panelProgress = OpenRevo.Frontend.PanelTransitionTimeline.Advance(panelProgress,
+                Stopwatch.GetElapsedTime(panelFrameTimestamp, now).TotalMilliseconds, panelGoalMini, panelPlaybackRate);
         }
         panelFrameTimestamp = now;
     }
@@ -81,7 +103,9 @@ public sealed partial class MainWindow
             panelMotionStop?.Token ?? CancellationToken.None);
     }
 
-    private async Task RunPanelHandoff(bool animate)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunPanelHandoff(bool animate)
     {
         bool animationRequested = animate;
         bool sourceMini = mini, sourceMaximized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
@@ -135,9 +159,9 @@ public sealed partial class MainWindow
                 var large = sourceMini ? destinationBounds : sourceBounds;
                 var small = sourceMini ? sourceBounds : destinationBounds;
                 var travel = PanelHandoffGeometry.Travel(large, small, sourceScale > 0 ? sourceScale : 1);
-                var (initialA, initialB) = PanelHandoffGeometry.Opacity(panelProgress);
-                panelLargeSurface!.Paint(initialA, (1 - initialA) * travel.X, (1 - initialA) * travel.Y, !sourceMini);
-                panelMiniSurface!.Paint(initialB, -(1 - initialB) * travel.X, -(1 - initialB) * travel.Y, sourceMini);
+                var initialFrame = OpenRevo.Frontend.PanelTransitionGeometry.Frame(panelProgress, travel.X, travel.Y);
+                panelLargeSurface!.Paint(initialFrame.Full.Opacity, initialFrame.Full.OffsetX, initialFrame.Full.OffsetY, !sourceMini);
+                panelMiniSurface!.Paint(initialFrame.Mini.Opacity, initialFrame.Mini.OffsetX, initialFrame.Mini.OffsetY, sourceMini);
                 panelMiniSurface.Raise(); // Match the preview's fixed layer order in both directions.
                 panelLargeSurface.ConfirmPresentation("large");
                 panelMiniSurface.ConfirmPresentation("mini");
@@ -145,11 +169,11 @@ public sealed partial class MainWindow
                 while (!stop.IsCancellationRequested && !closed && !exitRequested && !trayHidden)
                 {
                     AdvancePanelTimeline();
-                    if (!Design.MotionEnabled) panelProgress = panelGoalMini ? 1 : 0;
-                    var (a, b) = PanelHandoffGeometry.Opacity(panelProgress);
-                    bool miniInput = b >= a;
-                    panelLargeSurface!.Paint(a, (1 - a) * travel.X, (1 - a) * travel.Y, !miniInput);
-                    panelMiniSurface!.Paint(b, -(1 - b) * travel.X, -(1 - b) * travel.Y, miniInput);
+                    if (!MotionDesign.Enabled) panelProgress = panelGoalMini ? 1 : 0;
+                    var frame = OpenRevo.Frontend.PanelTransitionGeometry.Frame(panelProgress, travel.X, travel.Y,
+                        OpenRevo.Frontend.PanelTransitionInputPolicy.MiniWinsOtherwiseFull);
+                    panelLargeSurface!.Paint(frame.Full.Opacity, frame.Full.OffsetX, frame.Full.OffsetY, frame.Full.AcceptsInput);
+                    panelMiniSurface!.Paint(frame.Mini.Opacity, frame.Mini.OffsetX, frame.Mini.OffsetY, frame.Mini.AcceptsInput);
                     lastPanelMotionFrames++;
                     ObservePanelHandoff(panelProgress, lastPanelMotionFrames, null);
                     if (panelProgress == (panelGoalMini ? 1 : 0)) break;
@@ -252,20 +276,26 @@ public sealed partial class MainWindow
                 if (!trayHidden && !exitRequested && mini != panelGoalMini) ToggleMini();
             }
             ObservePanelHandoff(panelProgress, lastPanelMotionFrames, failure);
-            DiagnosticLog.Record("window.handoff_completed", new { mini, frames = lastPanelMotionFrames,
-                durationMs = PanelHandoffGeometry.DurationMilliseconds / panelPlaybackRate, rate = panelPlaybackRate, cloakMs = lastPanelCloakMs,
-                animationRequested, cancelled = stop.IsCancellationRequested, cloakFallback = showFallback,
-                captureOrPresentationFailed = failure != null, finishFailed,
-                activeLayers = activeLayersAfterCleanup, activeLayerBitmapBytes = activeBitmapBytesAfterCleanup });
+            DiagnosticLog.Record("window.handoff_completed", new System.Text.Json.Nodes.JsonObject { ["mini"]=mini,["frames"]=lastPanelMotionFrames,
+                ["durationMs"]=PanelHandoffGeometry.DurationMilliseconds / panelPlaybackRate,["rate"]=panelPlaybackRate,["cloakMs"]=lastPanelCloakMs,
+                ["animationRequested"]=animationRequested,["cancelled"]=stop.IsCancellationRequested,["cloakFallback"]=showFallback,
+                ["captureOrPresentationFailed"]=failure != null,["finishFailed"]=finishFailed,
+                ["activeLayers"]=activeLayersAfterCleanup,["activeLayerBitmapBytes"]=activeBitmapBytesAfterCleanup });
         }
     }
-    private void PlacePanel(RectInt32 bounds)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void PlacePanel(RectInt32 bounds)
     {
         panelTargetPixelWidth = bounds.Width;
         AppWindow.MoveAndResize(bounds);
         PreparePanelLayout(bounds);
         AlignCaption(); ArrangeDesktopViewport(); root.UpdateLayout();
     }
+#endif
+
     private void ConfigurePanelMode(bool targetMini, bool render = true)
     {
         mini = targetMini;

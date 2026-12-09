@@ -6,7 +6,7 @@ using Windows.Foundation;
 
 namespace OpenRevo.Native;
 
-internal sealed class MiniEditItem : ContentControl
+internal sealed partial class MiniEditItem : ContentControl
 {
     internal string? Value { get; init; }
     internal TextBlock? PositionLabel { get; init; }
@@ -25,7 +25,7 @@ internal sealed class MiniEditItem : ContentControl
 }
 
 // Slots are post-layout DIP rectangles, never animated visual bounds.
-internal sealed class MiniEditorBoard(bool horizontal, int? columns = null) : Panel
+internal sealed partial class MiniEditorBoard(bool horizontal, int? columns = null) : Panel
 {
     internal readonly List<MiniEditItem> Order = [];
     private readonly Dictionary<MiniEditItem, Rect> slots = [];

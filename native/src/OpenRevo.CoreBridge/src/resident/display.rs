@@ -1,9 +1,11 @@
 //! Internal-panel control, with the same topology/clone rejection and expected
 //! state comparisons as the managed reference. No virtual/external fallback.
+use openrevo_readonly::display_read::{wide,read_mode};
+#[cfg(test)]
+use openrevo_readonly::display_read::panel_code;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    mem::size_of,
     sync::{
         atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
@@ -13,17 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{w, BSTR, HRESULT, PCWSTR, VARIANT},
+    core::{w, BSTR, PCWSTR, VARIANT},
     Win32::{
-        Devices::{
-            DeviceAndDriverInstallation::{
-                SetupDiCreateDeviceInfoList, SetupDiDestroyDeviceInfoList,
-                SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW,
-                SetupDiOpenDeviceInterfaceW, SP_DEVICE_INTERFACE_DATA, SP_DEVINFO_DATA,
-            },
-            Display::*,
-        },
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, HWND},
+        Foundation::HWND,
         Graphics::Gdi::*,
         System::{
             Com::{
@@ -38,51 +32,9 @@ use windows::{
         },
     },
 };
-fn text(bytes: &[u16]) -> String {
-    String::from_utf16_lossy(&bytes[..bytes.iter().position(|v| *v == 0).unwrap_or(bytes.len())])
-}
-pub fn panel_code(name: &str) -> Option<String> {
-    let normalized = name.replace('#', "\\");
-    let parts: Vec<_> = normalized.split('\\').filter(|s| !s.is_empty()).collect();
-    parts
-        .windows(2)
-        .find(|p| p[0].eq_ignore_ascii_case("DISPLAY") || p[0].eq_ignore_ascii_case("MONITOR"))
-        .map(|p| p[1].to_owned())
-}
-fn monitor_instance(path: &str) -> Option<String> {
-    if path.is_empty() {
-        return None;
-    }
-    unsafe {
-        let set = SetupDiCreateDeviceInfoList(None, HWND::default()).ok()?;
-        let instance = (|| {
-            let path = wide(path);
-            let mut interface = SP_DEVICE_INTERFACE_DATA {
-                cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-            SetupDiOpenDeviceInterfaceW(set, PCWSTR(path.as_ptr()), 0, Some(&mut interface))
-                .ok()?;
-            let mut device = SP_DEVINFO_DATA {
-                cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-                ..Default::default()
-            };
-            let error =
-                SetupDiGetDeviceInterfaceDetailW(set, &interface, None, 0, None, Some(&mut device))
-                    .err()?;
-            if error.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) {
-                return None;
-            }
-            // MAX_DEVICE_ID_LEN includes the trailing null.
-            let mut id = [0u16; 200];
-            SetupDiGetDeviceInstanceIdW(set, &device, Some(&mut id), None).ok()?;
-            let id = text(&id);
-            (!id.is_empty()).then(|| id.to_ascii_uppercase())
-        })();
-        let _ = SetupDiDestroyDeviceInfoList(set);
-        instance
-    }
-}
+
+
+
 fn matches_wmi_instance(name: &str, expected: &str) -> bool {
     name.eq_ignore_ascii_case(expected)
         || name.rsplit_once('_').is_some_and(|(instance, index)| {
@@ -91,26 +43,8 @@ fn matches_wmi_instance(name: &str, expected: &str) -> bool {
                 && index.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
-}
-fn adapter_description(name: &str) -> String {
-    unsafe {
-        for index in 0..64 {
-            let mut device = DISPLAY_DEVICEW {
-                cb: size_of::<DISPLAY_DEVICEW>() as u32,
-                ..Default::default()
-            };
-            if !EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0).as_bool() {
-                break;
-            }
-            if text(&device.DeviceName).eq_ignore_ascii_case(name) {
-                return text(&device.DeviceString);
-            }
-        }
-        String::new()
-    }
-}
+
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PanelState {
@@ -152,164 +86,10 @@ impl PanelState {
         Self::read_with_rates(false)
     }
     fn read_with_rates(include_rates: bool) -> Result<Self, String> {
-        unsafe {
-            let mut paths = Vec::new();
-            let mut read_ok = false;
-            for _ in 0..3 {
-                let (mut path_count, mut mode_count) = (0, 0);
-                let status = GetDisplayConfigBufferSizes(
-                    QDC_ONLY_ACTIVE_PATHS,
-                    &mut path_count,
-                    &mut mode_count,
-                );
-                if status.0 != 0 {
-                    return Err(format!("无法枚举活动显示路径 ({})", status.0));
-                }
-                if path_count > 256 || mode_count > 1024 {
-                    return Err("显示路径超出边界".into());
-                }
-                paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-                let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-                let status = QueryDisplayConfig(
-                    QDC_ONLY_ACTIVE_PATHS,
-                    &mut path_count,
-                    paths.as_mut_ptr(),
-                    &mut mode_count,
-                    modes.as_mut_ptr(),
-                    None,
-                );
-                if status.0 == 122 {
-                    continue;
-                }
-                if status.0 != 0 {
-                    return Err(format!("读取显示路径失败 ({})", status.0));
-                }
-                if path_count as usize > paths.len() {
-                    return Err("显示路径返回边界无效".into());
-                }
-                paths.truncate(path_count as usize);
-                read_ok = true;
-                break;
-            }
-            if !read_ok {
-                return Err("显示拓扑持续变化，请重试".into());
-            }
-            let mut candidates = Vec::new();
-            for path in &paths {
-                if path.flags & 1 == 0
-                    || !path.targetInfo.targetAvailable.as_bool()
-                    || !matches!(path.targetInfo.outputTechnology.0, 6 | 11 | 13 | i32::MIN)
-                {
-                    continue;
-                }
-                let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                        size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                        adapterId: path.sourceInfo.adapterId,
-                        id: path.sourceInfo.id,
-                    },
-                    ..Default::default()
-                };
-                let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
-                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-                        size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
-                        adapterId: path.targetInfo.adapterId,
-                        id: path.targetInfo.id,
-                    },
-                    ..Default::default()
-                };
-                if DisplayConfigGetDeviceInfo(&mut source.header) != 0
-                    || DisplayConfigGetDeviceInfo(&mut target.header) != 0
-                {
-                    continue;
-                }
-                let device = text(&source.viewGdiDeviceName);
-                let name = text(&target.monitorFriendlyDeviceName);
-                let description =
-                    format!("{} {name}", adapter_description(&device)).to_ascii_lowercase();
-                if [
-                    "virtual",
-                    "remote",
-                    "gameviewer",
-                    "easy&light",
-                    "indirect",
-                    "miracast",
-                ]
-                .iter()
-                .any(|s| description.contains(s))
-                {
-                    continue;
-                }
-                let path_name = text(&target.monitorDevicePath);
-                let panel = panel_code(&path_name).unwrap_or_else(|| "未知".into());
-                let shared = paths
-                    .iter()
-                    .filter(|p| {
-                        p.sourceInfo.adapterId == path.sourceInfo.adapterId
-                            && p.sourceInfo.id == path.sourceInfo.id
-                    })
-                    .count()
-                    > 1;
-                candidates.push((
-                    device,
-                    panel,
-                    path_name,
-                    shared,
-                    path.sourceInfo.adapterId,
-                    path.targetInfo.adapterId,
-                ));
-            }
-            if candidates.len() != 1 {
-                return Err(format!(
-                    "活动内置屏候选数量为{}，未选择外接或虚拟屏",
-                    candidates.len()
-                ));
-            }
-            let (device, panel, monitor_path, shared, source_adapter, target_adapter) =
-                candidates.remove(0);
-            if shared {
-                return Err("内置屏共用克隆显示源，未开放控制".into());
-            }
-            let mode = read_mode(&device, ENUM_CURRENT_SETTINGS)?;
-            if mode.dmPelsWidth == 0 || mode.dmPelsHeight == 0 || mode.dmDisplayFrequency <= 1 {
-                return Err("内屏当前模式无效".into());
-            }
-            let mut rates = std::collections::BTreeSet::new();
-            if include_rates {
-                for index in 0..1024 {
-                    let Ok(candidate) = read_mode(&device, ENUM_DISPLAY_SETTINGS_MODE(index)) else {
-                        break;
-                    };
-                    let resolution = candidate.dmPelsWidth == mode.dmPelsWidth
-                        && candidate.dmPelsHeight == mode.dmPelsHeight
-                        || candidate.dmPelsWidth == mode.dmPelsHeight
-                            && candidate.dmPelsHeight == mode.dmPelsWidth;
-                    if resolution
-                        && candidate.dmBitsPerPel == mode.dmBitsPerPel
-                        && candidate.dmDisplayFrequency > 1
-                    {
-                        rates.insert(candidate.dmDisplayFrequency);
-                    }
-                }
-            }
-            if rates.is_empty() {
-                rates.insert(mode.dmDisplayFrequency);
-            }
-            Ok(Self {
-                width: mode.dmPelsWidth,
-                height: mode.dmPelsHeight,
-                hertz: mode.dmDisplayFrequency,
-                rates: rates.into_iter().collect(),
-                device,
-                panel,
-                instance: include_rates.then(|| monitor_instance(&monitor_path)).flatten(),
-                monitor_path,
-                source_adapter,
-                target_adapter,
-            })
-        }
+        let value = openrevo_readonly::display_read::PanelRead::read_with_rates(include_rates)?;
+        Ok(Self { width:value.width,height:value.height,hertz:value.hertz,rates:value.rates,
+            device:value.device,panel:value.panel,monitor_path:value.monitor_path,instance:value.instance,
+            source_adapter:value.source_adapter,target_adapter:value.target_adapter })
     }
     fn change(&self, target: u32) -> Result<Self, String> {
         unsafe {
@@ -352,23 +132,7 @@ impl PanelState {
         }
     }
 }
-unsafe fn read_mode(device: &str, index: ENUM_DISPLAY_SETTINGS_MODE) -> Result<DEVMODEW, String> {
-    let name = wide(device);
-    let mut mode = DEVMODEW {
-        dmSize: size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    if !EnumDisplaySettingsExW(PCWSTR(name.as_ptr()), index, &mut mode, EDS_ROTATEDMODE).as_bool() {
-        mode = DEVMODEW {
-            dmSize: size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        if !EnumDisplaySettingsW(PCWSTR(name.as_ptr()), index, &mut mode).as_bool() {
-            return Err("无法读取内屏显示模式".into());
-        }
-    }
-    Ok(mode)
-}
+
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -599,9 +363,17 @@ fn run_brightness(panel: &PanelState, target: Option<u8>, gate: &AtomicU8) -> Br
             return write;
         }
         let mut last_error = None;
-        for _ in 0..if write.is_ok() { 10 } else { 1 } {
-            if write.is_ok() {
-                thread::sleep(Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for attempt in 0..if write.is_ok() { 10 } else { 1 } {
+            if attempt > 0 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                // The first observation is immediate. Follow-ups give the
+                // driver time to settle within the existing observation window.
+                let wait = Duration::from_millis(if attempt == 1 { 50 } else { 110 });
+                thread::sleep(wait.min(remaining));
             }
             let reading = wmi.read(instance);
             if let Err(error) = panel.check_current() {
@@ -619,7 +391,10 @@ fn run_brightness(panel: &PanelState, target: Option<u8>, gate: &AtomicU8) -> Br
             }
         }
         write?;
-        Err(last_error.unwrap_or_else(|| "亮度回读未确认成功".into()))
+        Err(last_error.unwrap_or_else(|| match actual {
+            Some(value) => format!("亮度回读未确认成功（目标 {level}%，最后读到 {value}%）"),
+            None => "亮度回读未确认成功".into(),
+        }))
     })();
     BrightnessReport { actual, result }
 }
@@ -645,7 +420,7 @@ pub struct Display {
     brightness_read_error: Option<String>,
     brightness_job: Option<BrightnessJob>,
     trial: Option<Trial>,
-    pub last_trial: Option<Value>,
+    pub last_trial: Option<super::state_snapshot::LastTrialFact>,
     low_on_battery: bool,
     applied_ac: Option<bool>,
     was_enabled: bool,
@@ -787,16 +562,15 @@ impl Display {
     pub fn poll_brightness(&mut self) -> bool {
         self.receive_brightness(Duration::ZERO).is_some()
     }
-    pub fn snapshot(&self) -> Value {
-        json!({
-            "Panel":self.panel, "Brightness":self.brightness,
-            "ReadAttempted":self.last_read_attempt.is_some(),
-            "PanelReadError":self.panel.is_none().then_some(self.panel_read_error.as_deref()).flatten(),
-            "BrightnessReadError":self.brightness.is_none().then_some(self.brightness_read_error.as_deref()).flatten(),
-            "Trial":self.trial.as_ref().map(|t|&t.ticket), "LastTrial":self.last_trial,
-            "LowRefreshOnBattery":self.low_on_battery
-        })
+    pub fn snapshot(&self) -> super::state_snapshot::DisplayFacts {
+        super::state_snapshot::DisplayFacts { panel:self.panel.as_ref().map(Into::into), brightness:self.brightness,
+            read_attempted:self.last_read_attempt.is_some(),
+            panel_read_error:self.panel.is_none().then_some(self.panel_read_error.clone()).flatten(),
+            brightness_read_error:self.brightness.is_none().then_some(self.brightness_read_error.clone()).flatten(),
+            trial:self.trial.as_ref().map(|t|t.ticket.clone()), last_trial:self.last_trial.clone(), low_refresh_on_battery:self.low_on_battery }
     }
+    pub fn has_trial(&self) -> bool { self.trial.is_some() }
+    pub fn low_on_battery(&self) -> bool { self.low_on_battery }
     pub fn set_brightness(&mut self, level: u8) -> Result<(), String> {
         if !(10..=100).contains(&level) || self.trial.is_some() {
             return Err("亮度超出范围或刷新率仍在确认".into());
@@ -858,14 +632,14 @@ impl Display {
             if let Some(last) = self
                 .last_trial
                 .as_ref()
-                .filter(|v| v["Id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(id)))
+                .filter(|v| v.id.eq_ignore_ascii_case(id))
             {
-                return match last["Error"].as_str() {
+                return match last.error.as_deref() {
                     Some(error) => Err(error.into()),
-                    None if keep && last["Kept"] == false => {
+                    None if keep && !last.kept => {
                         Err("刷新率试切已恢复，无法再保留".into())
                     }
-                    None if !keep && last["Kept"] == true => {
+                    None if !keep && last.kept => {
                         Err("刷新率试切已确认保留".into())
                     }
                     None => Ok(()),
@@ -895,7 +669,7 @@ impl Display {
             self.brightness = None;
         }
         self.last_trial = Some(
-            json!({"Id":trial.ticket.id,"Kept":retain,"ConfirmedHertz":self.panel.as_ref().map(|p|p.hertz),"Error":result.as_ref().err()}),
+            super::state_snapshot::LastTrialFact { id:trial.ticket.id, kept:retain, confirmed_hertz:self.panel.as_ref().map(|p|p.hertz), error:result.as_ref().err().cloned() },
         );
         result?;
         if keep && !retain {
@@ -1080,3 +854,6 @@ mod tests {
         assert!(!matches_wmi_instance(r"DISPLAY\BOE0A1F\4&abc&0&UID1_other", internal));
     }
 }
+#[cfg(test)]
+#[path = "display_power_contract_checks.rs"]
+mod display_power_contract_checks;

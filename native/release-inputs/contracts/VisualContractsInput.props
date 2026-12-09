@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <VisualBoundaryContractProfile>V15VisualBoundary1</VisualBoundaryContractProfile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="OpenRevo.ResidentContracts">
+      <HintPath>$(MSBuildThisFileDirectory)OpenRevo.ResidentContracts.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

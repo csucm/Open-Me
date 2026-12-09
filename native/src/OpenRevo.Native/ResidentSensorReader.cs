@@ -1,10 +1,21 @@
 using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
+using OpenRevo.Sensors;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+#if !MINI_NATIVE
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+#endif
 using OpenRevo.ResidentProtocol;
 
+#if MINI_NATIVE
+namespace OpenRevo.Mini;
+#else
 namespace OpenRevo.Native;
+#endif
 
 internal readonly record struct ResidentSensorFields(bool CpuMetrics, bool CpuThermal, bool GpuThermal,
     bool GpuMetrics, bool GpuMemory, bool GpuTarget)
@@ -17,64 +28,64 @@ internal sealed record ResidentSensorCapabilities(bool Supported, bool Configura
 internal sealed record ResidentSensorReading(DateTimeOffset At, PanelOverviewCpu? Cpu, int? CpuTemperature,
     int? GpuTemperature, PanelOverviewGpu? Gpu, ResidentSensorCapabilities? Capabilities);
 
-/// <summary>Owns read-only counters and driver connections on one foreground worker thread.</summary>
+internal sealed record ResidentSensorRequest(bool CpuMetrics, bool CpuThermal, bool GpuThermal,
+    bool GpuMetrics, bool GpuMemory, bool SampleGpu, bool AllowGpu, bool? Discrete, int? CoreCpu,
+    ulong Generation, bool ProbeCaps);
+
+[JsonSerializable(typeof(ResidentSensorRequest))]
+[JsonSerializable(typeof(ResidentSensorReading))]
+internal partial class ResidentSensorJsonContext : JsonSerializerContext { }
+
+/// <summary>Owns read-only counters and driver connections on the original background worker thread.</summary>
 internal sealed class ResidentSensorReader : IDisposable
 {
     private readonly BlockingCollection<(PanelSensorPlan Plan, ResidentSensorFields Fields, Action<ResidentSensorReading> Deliver)> pending = new(1);
     private volatile bool stopping;
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate nint Open();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Read(nint state, byte[] request,
-        nuint size, [Out] byte[] buffer, nuint capacity);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void Close(nint state);
+    internal const string DescriptorSha256 = "459096f165e352d2521b972b90c8e4d221092516b2b4ae6939cd41e8439b05d9";
+    private readonly string absoluteRoot, expectedSensorDescriptorSha256;
 
-    internal ResidentSensorReader()
+    internal ResidentSensorReader(string absoluteRoot, string expectedSensorDescriptorSha256)
     {
+        this.absoluteRoot = absoluteRoot;
+        this.expectedSensorDescriptorSha256 = expectedSensorDescriptorSha256;
         new Thread(Run) { IsBackground = true, Name = "OpenRevo panel sensors" }.Start();
     }
 
-    internal bool TryQueue(PanelSensorPlan plan, ResidentSensorFields fields, Action<ResidentSensorReading> deliver) =>
-        !stopping && pending.TryAdd((plan, fields, deliver));
+    internal bool TryQueue(PanelSensorPlan plan, ResidentSensorFields fields, Action<ResidentSensorReading> deliver)
+    {
+        try { return !stopping && pending.TryAdd((plan, fields, deliver)); }
+        catch(InvalidOperationException) when(stopping) { return false; }
+    }
 
     private void Run()
     {
-        nint library = 0;
-        nint state = 0;
-        Close? close = null;
+        SensorLibrary? library = null;
         try
         {
-            var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "openrevo_native_bridge.dll"));
-            library = NativeLibrary.Load(path);
-            close = Marshal.GetDelegateForFunctionPointer<Close>(NativeLibrary.GetExport(library, "or_native_panel_sensor_close"));
-            var open = Marshal.GetDelegateForFunctionPointer<Open>(NativeLibrary.GetExport(library, "or_native_panel_sensor_open"));
-            var read = Marshal.GetDelegateForFunctionPointer<Read>(NativeLibrary.GetExport(library, "or_native_panel_sensor_read"));
-            state = open();
-            if (state == 0) throw new IOException("无法打开面板传感器。");
+            library = new SensorLibrary(absoluteRoot, expectedSensorDescriptorSha256);
             byte[] buffer = new byte[16 * 1024];
             foreach (var (plan, fields, deliver) in pending.GetConsumingEnumerable())
             {
                 if (stopping) break;
-                byte[] request = JsonSerializer.SerializeToUtf8Bytes(new
-                {
+                byte[] request = JsonSerializer.SerializeToUtf8Bytes(new ResidentSensorRequest(
                     fields.CpuMetrics, fields.CpuThermal, fields.GpuThermal, fields.GpuMetrics, fields.GpuMemory,
                     plan.SampleGpu, plan.AllowGpu, plan.Discrete, plan.CoreCpu, plan.Generation,
-                    ProbeCaps = plan.ProbeCaps && fields.GpuTarget
-                });
+                    plan.ProbeCaps && fields.GpuTarget), ResidentSensorJsonContext.Default.ResidentSensorRequest);
                 try
                 {
-                    int size = read(state, request, (nuint)request.Length, buffer, (nuint)buffer.Length);
+                    int size = library.Read(request, buffer);
                     if (size > 0 && size <= buffer.Length && !stopping &&
-                        JsonSerializer.Deserialize<ResidentSensorReading>(buffer.AsSpan(0, size)) is { } reading)
+                        JsonSerializer.Deserialize(buffer.AsSpan(0, size), ResidentSensorJsonContext.Default.ResidentSensorReading) is { } reading)
                         deliver(reading);
                 }
-                catch (Exception error) { DiagnosticLog.Failure("resident.panel.sensor_read", error, throttle: true); }
+                catch (Exception error) { ReportFailure("resident.panel.sensor_read",error); }
             }
         }
-        catch (Exception error) { DiagnosticLog.Failure("resident.panel.sensor_open", error, throttle: true); }
+        catch (Exception error) { ReportFailure("resident.panel.sensor_open",error); }
         finally
         {
-            if (state != 0) close?.Invoke(state);
-            if (library != 0) NativeLibrary.Free(library);
+            library?.Dispose();
         }
     }
 
@@ -82,5 +93,13 @@ internal sealed class ResidentSensorReader : IDisposable
     {
         stopping = true;
         pending.CompleteAdding();
+    }
+    private static void ReportFailure(string operation,Exception error)
+    {
+#if MINI_NATIVE
+        MiniSession.RecordFailure(operation,error);
+#else
+        DiagnosticLog.Failure(operation,error,throttle:true);
+#endif
     }
 }

@@ -14,7 +14,7 @@ public sealed class OsdSettings
         lock (gate)
         {
             if (snapshot.Enabled == enabled) return;
-            var next = AppData.Edit(new { Kind = "OsdEnabled", Value = enabled }, value => value with { OsdEnabled = enabled });
+            var next = AppData.Edit(new System.Text.Json.Nodes.JsonObject { ["Kind"] = "OsdEnabled", ["Value"] = enabled }, value => value with { OsdEnabled = enabled });
             Volatile.Write(ref snapshot, snapshot with { Enabled = next.OsdEnabled });
         }
     }
@@ -24,7 +24,7 @@ public sealed class OsdSettings
         lock (gate)
         {
             var updated = SystemPreferences.Edit(
-                new { Kind = "OsdAppearance", Theme = theme, Scale = scale, Position = position, Motion = motion }, value => value with
+                new System.Text.Json.Nodes.JsonObject { ["Kind"] = "OsdAppearance", ["Theme"] = theme, ["Scale"] = scale, ["Position"] = position, ["Motion"] = motion }, value => value with
             {
                 OsdTheme = theme, OsdScale = scale, OsdPosition = position, MotionSpeed = motion
             });

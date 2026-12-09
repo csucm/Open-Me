@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Media;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private static Button SubpageBack(string destination,RoutedEventHandler action)
+    
+#if !RESIDENT_PANEL_HOST
+private static Button SubpageBack(string destination,RoutedEventHandler action)
     {
         var button=Ui.Button(destination,action);
         button.Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent);button.BorderThickness=new Thickness(0);
@@ -20,4 +22,6 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(button,"返回"+destination);
         return button;
     }
+#endif
+
 }

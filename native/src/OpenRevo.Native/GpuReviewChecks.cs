@@ -4,8 +4,14 @@ using OpenRevo.Core.Hal;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private readonly List<object> gpuUiTimings=[];
-    private async Task RunLiveGpuChecks(Action<string,bool> check)
+    
+#if !RESIDENT_PANEL_HOST
+private readonly List<object> gpuUiTimings=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunLiveGpuChecks(Action<string,bool> check)
     {
         if(!GpuModeControl.IsAdministrator()||upstream==null||!DisplayControl.Read().Active)throw new IOException("GPU review requires an elevated console and active internal panel.");
         var baseline=await Task.Run(upstream.ReadGpuMode);
@@ -48,4 +54,6 @@ public sealed partial class MainWindow
             check("Physical display mode is unchanged during firmware-only roundtrip",displayAfter.DeviceName==displayBefore.DeviceName&&displayAfter.Width==displayBefore.Width&&displayAfter.Height==displayBefore.Height&&displayAfter.Hertz==displayBefore.Hertz);
         }
     }
+#endif
+
 }

@@ -4,13 +4,23 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private bool physicalModeChanging => hardwareRuntime.PerformanceInput.PhysicalModeBusy;
+    
+#if !RESIDENT_PANEL_HOST
+private bool physicalModeChanging => hardwareRuntime.PerformanceInput.PhysicalModeBusy;
+#endif
 
-    private void SynchronizeModeKeyMonitor() => hardwareRuntime.PerformanceInput.SynchronizePhysicalMode(
+
+    
+#if !RESIDENT_PANEL_HOST
+private void SynchronizeModeKeyMonitor() => hardwareRuntime.PerformanceInput.SynchronizePhysicalMode(
         !uiReviewMode && !closed && !exitRequested && !sessionEnding && !settingsDataBusy &&
         !dataStorageExitPending && upstream != null);
+#endif
 
-    private void PresentPhysicalModeResult(PerformanceResult result)
+
+    
+#if !RESIDENT_PANEL_HOST
+private void PresentPhysicalModeResult(PerformanceResult result)
     {
         DispatcherQueue.TryEnqueue(async () =>
         {
@@ -19,4 +29,6 @@ public sealed partial class MainWindow
             await RunPerformance(() => Task.FromResult(result), "机身按键切换档位已回读确认。");
         });
     }
+#endif
+
 }

@@ -14,16 +14,26 @@ public sealed partial class MainWindow
         (1,"核显模式","power-off","iGPU","由集成显卡驱动内屏。适合办公、浏览和电池供电。")
     ];
     private static string OriginalGpuName(int mode)=>originalGpuModes.FirstOrDefault(m=>m.Mode==mode).Title??"待读取";
-    private static FrameworkElement OriginalDeviceGraphic(string name,double size=18)
+    
+#if !RESIDENT_PANEL_HOST
+private static FrameworkElement OriginalDeviceGraphic(string name,double size=18)
     {
         return ApprovedIcons.Create(name switch{"plug"=>"charging","sun"=>"brightness","power-off"=>"gpu-integrated","layers"=>"gpu-hybrid","zap"=>"gpu-discrete","battery"=>"battery","keyboard"=>"keyboard","power"=>"power",_=>"lighting"},size);
     }
-    private static StackPanel OriginalIconLabel(string icon,string text,double size=12)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static StackPanel OriginalIconLabel(string icon,string text,double size=12)
     {
         var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,VerticalAlignment=VerticalAlignment.Center};
         row.Children.Add(OriginalDeviceGraphic(icon));row.Children.Add(Ui.Text(text,size));return row;
     }
-    private Button OriginalGpuCard(int mode,string title,string icon,string chip,string description)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Button OriginalGpuCard(int mode,string title,string icon,string chip,string description)
     {
         var graphic=ApprovedIcons.Create(mode==1?"gpu-integrated":mode==2?"gpu-hybrid":"gpu-discrete",34);
         var name=Ui.Text(title,14);name.TextAlignment=TextAlignment.Center;
@@ -37,4 +47,6 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button,title+"。"+description);
         ToolTipService.SetToolTip(button,description+"\n保存下次启动设置；不自动重启。支持情况以实际硬件回读为准。");return button;
     }
+#endif
+
 }

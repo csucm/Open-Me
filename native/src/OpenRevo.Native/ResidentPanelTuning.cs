@@ -1,6 +1,14 @@
 using System.Diagnostics;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -13,19 +21,61 @@ public sealed partial class MainWindow
     private string? residentDeclaredModel;
     private bool residentHasTuningSelection;
 
-    private bool PaintClassicTuningReady => residentClient != null ? residentTuning?.Classic != null : tuningBaseline != null;
-    private bool PaintClassicCpuTuning => residentClient != null ? residentTuning?.Classic?.Cpu != null : tuningBaseline?.CpuTuning == true;
-    private bool PaintCanCreateTuningPreset => residentClient != null ? residentTuning?.Classic?.CanCreatePreset == true : FactoryBalancedTuningPreset != null;
-    private bool PaintTuningCanApply => PaintClassicTuningReady && tuningDraft != null && !tuningLoading && !tuningApplying &&
+    
+#if RESIDENT_PANEL_HOST
+private bool PaintClassicTuningReady => residentTuning?.Classic != null;
+#else
+private bool PaintClassicTuningReady => residentClient != null ? residentTuning?.Classic != null : tuningBaseline != null;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool PaintClassicCpuTuning => residentTuning?.Classic?.Cpu != null;
+#else
+private bool PaintClassicCpuTuning => residentClient != null ? residentTuning?.Classic?.Cpu != null : tuningBaseline?.CpuTuning == true;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool PaintCanCreateTuningPreset => residentTuning?.Classic?.CanCreatePreset == true;
+#else
+private bool PaintCanCreateTuningPreset => residentClient != null ? residentTuning?.Classic?.CanCreatePreset == true : FactoryBalancedTuningPreset != null;
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private bool PaintTuningCanApply => PaintClassicTuningReady && tuningDraft != null && !tuningLoading && !tuningApplying && (PanelHardwareActive && !PanelTuningBusy);
+#else
+private bool PaintTuningCanApply => PaintClassicTuningReady && tuningDraft != null && !tuningLoading && !tuningApplying &&
         (residentClient != null ? PanelHardwareActive && !PanelTuningBusy : upstream != null && hardware.Active);
-    private DeclaredCpuTuningLimits? PaintDeclaredLimits => residentClient == null ? hardware.DeclaredCpuTuning
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private DeclaredCpuTuningLimits? PaintDeclaredLimits => residentTuning?.Declared is { } p ? new(p.Pl1Min, p.Pl1Max, p.Pl2Min, p.Pl2Max, p.FanCurve) : null;
+#else
+private DeclaredCpuTuningLimits? PaintDeclaredLimits => residentClient == null ? hardware.DeclaredCpuTuning
         : residentTuning?.Declared is { } p ? new(p.Pl1Min, p.Pl1Max, p.Pl2Min, p.Pl2Max, p.FanCurve) : null;
-    private PanelGpuTuning? PaintTuningGpu => residentClient != null ? residentTuning?.Classic?.Gpu
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private PanelGpuTuning? PaintTuningGpu => residentTuning?.Classic?.Gpu;
+#else
+private PanelGpuTuning? PaintTuningGpu => residentClient != null ? residentTuning?.Classic?.Gpu
         : tuningBaseline?.Gpu.Capabilities is { } g ? new(g.Supported, g.ConfigurableBase, g.FloorWatts, g.BaseMaxWatts,
             g.BoostMaxWatts, g.CoreOffsetMax, g.MemoryOffsetMax) : null;
-    private (int? Pl1, int? Pl2, int? Pl4) PaintTuningCpuMax => residentClient != null
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private (int? Pl1, int? Pl2, int? Pl4) PaintTuningCpuMax => (residentTuning?.Classic?.Cpu?.Pl1Max, residentTuning?.Classic?.Cpu?.Pl2Max, residentTuning?.Classic?.Cpu?.Pl4Max);
+#else
+private (int? Pl1, int? Pl2, int? Pl4) PaintTuningCpuMax => residentClient != null
         ? (residentTuning?.Classic?.Cpu?.Pl1Max, residentTuning?.Classic?.Cpu?.Pl2Max, residentTuning?.Classic?.Cpu?.Pl4Max)
         : (tuningBaseline?.Pl1Max, tuningBaseline?.Pl2Max, tuningBaseline?.Pl4Max);
+#endif
+
 
     private void RestoreResidentTuningDraft(PanelTuningEditorDraft? draft)
     {
@@ -45,11 +95,21 @@ public sealed partial class MainWindow
             residentDeclaredDraft, residentDeclaredModel, customTuningOpen, residentHasTuningSelection);
     }
 
-    private void TrackResidentTuningDraft()
+    
+#if RESIDENT_PANEL_HOST
+private void TrackResidentTuningDraft()
+    {
+        if (tuningDraft != null)
+            residentTuningEdits[tuningPresetId ?? ""] = tuningDraft.Copy();
+    }
+#else
+private void TrackResidentTuningDraft()
     {
         if (residentClient != null && tuningDraft != null)
             residentTuningEdits[tuningPresetId ?? ""] = tuningDraft.Copy();
     }
+#endif
+
 
     private void TrackResidentDeclaredDraft(PanelDeclaredProfile profile)
     {
@@ -58,19 +118,38 @@ public sealed partial class MainWindow
         residentDeclaredDraft = profile;
     }
 
-    private TuningProfile FitPaintCpuDraft(TuningProfile draft)
+    
+#if RESIDENT_PANEL_HOST
+private TuningProfile FitPaintCpuDraft(TuningProfile draft)
+    {
+        return residentTuning?.Classic?.Cpu is { } cpu ? TuningSnapshot.FitCpuDraft(draft, cpu.Pl1Max, cpu.Pl2Max, cpu.Pl4Max) : draft;
+    }
+#else
+private TuningProfile FitPaintCpuDraft(TuningProfile draft)
     {
         if (residentClient == null) return tuningBaseline!.FitCpuDraft(draft);
         return residentTuning?.Classic?.Cpu is { } cpu
             ? TuningSnapshot.FitCpuDraft(draft, cpu.Pl1Max, cpu.Pl2Max, cpu.Pl4Max) : draft;
     }
+#endif
 
-    private TuningProfile EditPaintCpuDraft(TuningProfile draft, CpuPowerLimit limit, int value)
+
+    
+#if RESIDENT_PANEL_HOST
+private TuningProfile EditPaintCpuDraft(TuningProfile draft, CpuPowerLimit limit, int value)
+    {
+        var cpu = residentTuning!.Classic!.Cpu!;
+        return TuningSnapshot.EditCpuDraft(draft, limit, value, cpu.Pl1Max, cpu.Pl2Max, cpu.Pl4Max);
+    }
+#else
+private TuningProfile EditPaintCpuDraft(TuningProfile draft, CpuPowerLimit limit, int value)
     {
         if (residentClient == null) return tuningBaseline!.EditCpuDraft(draft, limit, value);
         var cpu = residentTuning!.Classic!.Cpu!;
         return TuningSnapshot.EditCpuDraft(draft, limit, value, cpu.Pl1Max, cpu.Pl2Max, cpu.Pl4Max);
     }
+#endif
+
 
     private void LoadResidentCatalog(PanelTuningSnapshot state)
     {
@@ -311,14 +390,4 @@ public sealed partial class MainWindow
         else await ShowMessage("CPU 调校命令已发送", "设备未提供调校回读。");
     }
 
-    private static PanelTuningProfile EncodeTuning(TuningProfile p) => new(p.Pl1, p.Pl2, p.Pl4, p.TemperatureEnabled,
-        p.TemperatureC, p.GpuSuperPerformance, p.GpuBoostEnabled, p.GpuBoostWatts, p.GpuBaseWatts,
-        p.Offsets is { } o ? new(o.CoreMhz, o.MemoryMhz) : null, p.CustomFans, EncodeCurve(p.CpuCurve),
-        EncodeCurve(p.GpuCurve), p.SmoothFans, p.FanStepMs);
-    private static TuningProfile DecodeTuning(PanelTuningProfile p) => new(p.Pl1, p.Pl2, p.Pl4, p.TemperatureEnabled,
-        p.TemperatureC, p.GpuSuperPerformance, p.GpuBoostEnabled, p.GpuBoostWatts, p.GpuBaseWatts,
-        p.Offsets is { } o ? new(o.CoreMhz, o.MemoryMhz) : null, p.CustomFans, DecodeCurve(p.CpuCurve),
-        DecodeCurve(p.GpuCurve), p.SmoothFans, p.FanStepMs);
-    private static PanelFanPoint[] EncodeCurve(FanPoint[] curve) => curve.Select(p => new PanelFanPoint(p.Celsius, p.Percent)).ToArray();
-    private static FanPoint[] DecodeCurve(PanelFanPoint[] curve) => curve.Select(p => new FanPoint(p.Celsius, p.Percent)).ToArray();
 }

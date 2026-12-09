@@ -1,4 +1,7 @@
 //! Existing plugin workflows, owned by the native actor. No third-party CLR runs here.
+#[cfg(test)]
+#[path = "plugin_contract_checks.rs"]
+mod plugin_contract_checks;
 mod capabilities;
 mod models;
 mod package;
@@ -12,8 +15,13 @@ use crate::resident::{
     runtime::Client,
 };
 pub use models::Action;
+#[cfg(test)]
+pub(super) use models::{parse as parse_fixture_model, View as FixtureView};
+#[cfg(test)]
+pub(super) use session::navigation_destination;
 use models::*;
 use package::Package;
+use crate::transport_contract::{PanelPluginKey, PanelPluginRequest};
 use serde_json::{json, Value};
 use session::Session;
 pub use session::{Lease, Shared};
@@ -22,6 +30,40 @@ use std::{
     path::PathBuf,
     sync::{atomic::Ordering, Arc},
 };
+// Management requests are distinct from Worker actions and retain exact target identity.
+pub(crate) enum PluginCommand {
+    Refresh,
+    Enable { target: PanelPluginKey, grants: Option<Vec<String>> },
+    Disable(PanelPluginKey),
+    Revoke(PanelPluginKey),
+    ReadView(PanelPluginKey),
+    Input { target: PanelPluginKey, control_id: String, value: Option<String> },
+    CloseViews,
+    OpenViews,
+    ReadState,
+    OpenDirectory,
+}
+pub(super) fn plugin_command(request: &PanelPluginRequest) -> Option<PluginCommand> {
+    if !request.valid() { return None; }
+    Some(match request.operation.0 {
+        1 => PluginCommand::Refresh,
+        2 => PluginCommand::Enable {
+            target: request.target.as_ref()?.clone(), grants: request.grants.clone(),
+        },
+        3 => PluginCommand::Disable(request.target.as_ref()?.clone()),
+        4 => PluginCommand::Revoke(request.target.as_ref()?.clone()),
+        5 => PluginCommand::ReadView(request.target.as_ref()?.clone()),
+        6 => PluginCommand::Input {
+            target: request.target.as_ref()?.clone(),
+            control_id: request.control_id.as_ref()?.clone(), value: request.value.clone(),
+        },
+        7 => PluginCommand::CloseViews,
+        8 => PluginCommand::OpenViews,
+        9 => PluginCommand::ReadState,
+        10 => PluginCommand::OpenDirectory,
+        _ => return None,
+    })
+}
 pub struct Manager {
     base: PathBuf,
     root: PathBuf,
@@ -37,6 +79,12 @@ pub struct Manager {
     palette: Value,
     shared: Arc<Shared>,
     client: Client,
+}
+
+/// Projects a previously validated view only. A control or choice in this array
+/// does not establish a live worker lease or authorize a plugin action.
+pub(super) fn project_plugin_controls(view: Option<&View>) -> Vec<Value> {
+    view.map(|v|v.controls.iter().map(|c|json!({"Id":c.id,"Kind":c.kind,"Label":c.label,"Value":c.value,"Enabled":c.enabled,"Choices":c.choices.as_ref().map(|v|v.iter().map(|c|json!({"Value":c.value,"Label":c.label})).collect::<Vec<_>>())})).collect::<Vec<_>>()).unwrap_or_default()
 }
 impl Manager {
     pub fn new(directory: PathBuf, client: Client, shared: Arc<Shared>) -> Self {
@@ -345,34 +393,33 @@ impl Manager {
         r.payload = Some(json!({"Plugins":page.unwrap_or_else(||self.catalog())}));
         r
     }
-    pub fn execute(&mut self, r: Value) -> Receipt {
+    pub fn execute(&mut self, r: PluginCommand) -> Receipt {
         self.reap();
         match self.inner(&r) {
             Ok((outcome, page, message)) => self.reply(outcome, page, message),
             Err(e) => self.reply(Outcome::Rejected, None, Some(e)),
         }
     }
-    fn inner(&mut self, r: &Value) -> Result<(Outcome, Option<Value>, Option<String>), String> {
-        let operation = r["Operation"].as_u64().ok_or("缺少插件操作")?;
-        match operation {
-            1 => {
+    fn inner(&mut self, r: &PluginCommand) -> Result<(Outcome, Option<Value>, Option<String>), String> {
+        let target = match r {
+            PluginCommand::Refresh => {
                 self.refresh()?;
                 if self.shared.foreground.load(Ordering::Acquire) {
                     self.restore(false)?;
                 }
                 return Ok((Outcome::Applied, None, None));
             }
-            7 => {
+            PluginCommand::CloseViews => {
                 self.close_views()?;
                 return Ok((Outcome::Applied, None, None));
             }
-            8 => {
+            PluginCommand::OpenViews => {
                 self.shared.foreground.store(true, Ordering::Release);
                 self.restore(false)?;
                 return Ok((Outcome::Applied, None, None));
             }
-            9 => return Ok((Outcome::Applied, None, None)),
-            10 => {
+            PluginCommand::ReadState => return Ok((Outcome::Applied, None, None)),
+            PluginCommand::OpenDirectory => {
                 let root = self.base.join("plugins");
                 validate_directory(&root)?;
                 std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -382,16 +429,18 @@ impl Manager {
                     None,
                 ));
             }
-            _ => {}
-        }
-        let id = r["Target"]["Id"].as_str().ok_or("缺少插件标识")?;
-        let digest = r["Target"]["Digest"].as_str().ok_or("缺少插件摘要")?;
-        if operation == 5 {
+            PluginCommand::Enable { target, .. } | PluginCommand::Disable(target)
+            | PluginCommand::Revoke(target) | PluginCommand::ReadView(target)
+            | PluginCommand::Input { target, .. } => target,
+        };
+        let id = target.id.as_str();
+        let digest = target.digest.as_str();
+        if matches!(r, PluginCommand::ReadView(_)) {
             let lease = self.shared.matching(id, digest);
             let view = lease
                 .as_ref()
                 .and_then(|l| l.view.lock().unwrap_or_else(|e| e.into_inner()).clone());
-            let controls=view.as_ref().map(|v|v.controls.iter().map(|c|json!({"Id":c.id,"Kind":c.kind,"Label":c.label,"Value":c.value,"Enabled":c.enabled,"Choices":c.choices.as_ref().map(|v|v.iter().map(|c|json!({"Value":c.value,"Label":c.label})).collect::<Vec<_>>())})).collect::<Vec<_>>()).unwrap_or_default();
+            let controls = project_plugin_controls(view.as_ref());
             let fault = lease
                 .as_ref()
                 .and_then(|l| l.fault.lock().unwrap_or_else(|e| e.into_inner()).clone())
@@ -399,17 +448,17 @@ impl Manager {
             return Ok((
                 Outcome::Applied,
                 Some(
-                    json!({"Page":{"Key":r["Target"],"Running":lease.as_ref().is_some_and(|l|l.active.load(Ordering::Acquire)),"Fault":fault,"Title":view.map(|v|v.title),"Controls":controls}}),
+                    json!({"Page":{"Key":{"Id":target.id,"Digest":target.digest},"Running":lease.as_ref().is_some_and(|l|l.active.load(Ordering::Acquire)),"Fault":fault,"Title":view.map(|v|v.title),"Controls":controls}}),
                 ),
                 None,
             ));
         }
-        if operation == 6 {
+        if let PluginCommand::Input { control_id, value, .. } = r {
             if !self.shared.foreground.load(Ordering::Acquire) {
                 return Err("插件页已关闭".into());
             }
             let sent = self.shared.matching(id, digest).is_some_and(|l| {
-                l.input(r["ControlId"].as_str().unwrap_or(""), r["Value"].as_str())
+                l.input(control_id, value.as_deref())
             });
             return if sent {
                 Ok((Outcome::CommandSent, None, None))
@@ -423,10 +472,10 @@ impl Manager {
             .filter(|p| p.digest == digest)
             .cloned()
             .ok_or("插件包已变化，请刷新列表")?;
-        if operation == 3 || operation == 4 {
+        if matches!(r, PluginCommand::Disable(_) | PluginCommand::Revoke(_)) {
             self.disabled.insert(id.into());
             self.stop_one(id)?;
-            if operation == 4 {
+            if matches!(r, PluginCommand::Revoke(_)) {
                 self.store()?.revoke(id)?;
             }
             let choice = self.store()?.choice(&p, false, None);
@@ -440,9 +489,10 @@ impl Manager {
                 choice.err(),
             ));
         }
-        if operation != 2 {
-            return Err("无效插件操作".into());
-        }
+        let selected = match r {
+            PluginCommand::Enable { grants, .. } => grants,
+            _ => return Err("无效插件操作".into()),
+        };
         if !self.shared.foreground.load(Ordering::Acquire) {
             return Err("请先打开插件页".into());
         }
@@ -457,14 +507,6 @@ impl Manager {
         {
             return Ok((Outcome::Applied, None, None));
         }
-        let selected = r["Grants"]
-            .as_array()
-            .map(|v| {
-                v.iter()
-                    .map(|v| v.as_str().map(str::to_owned).ok_or("无效授权".to_string()))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
         let a = match selected.as_ref() {
             Some(g) => p.approve(g)?,
             None => self

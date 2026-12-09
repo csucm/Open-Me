@@ -164,6 +164,10 @@ impl Valid for Preference {
                     && self.enabled.is_none()
                     && !self.confirmed
             }
+            7 => {
+                self.text.as_deref().is_some_and(openrevo_core::system::system_preferences::valid_tray_contents)
+                    && self.number.is_none() && self.enabled.is_none() && !self.confirmed
+            }
             4 | 6 => {
                 self.enabled.is_some()
                     && self.number.is_none()

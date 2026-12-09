@@ -3,7 +3,11 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using System.Numerics;
 using Windows.Foundation;
 using Windows.System;
@@ -14,7 +18,9 @@ public sealed partial class MainWindow
     private List<string>? overviewDraft;
     private OverviewBoard? overviewBoard;
     private readonly Dictionary<string,string> tileTitles=new(){["cpu"]="CPU",["gpu"]="GPU",["vram"]="显存",["fan"]="散热",["performance"]="性能模式",["battery"]="电源与电池",["display"]="屏幕"};
-    private FrameworkElement OverviewEditActions()
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OverviewEditActions()
     {
         if(overviewDraft==null){var edit=Ui.Button("编辑磁贴",(_,_)=>{overviewDraft=[..overviewSaved];Render();});edit.MinHeight=36;edit.Padding=new Thickness(10,5,10,5);edit.Content=SettingsControls(ApprovedIcons.Create("edit-tiles",24),Ui.Text("编辑磁贴"));return edit;}
         var save=IconAction("save-layout","保存磁贴布局",async()=>
@@ -25,11 +31,19 @@ public sealed partial class MainWindow
         var cancel=IconAction("cancel-layout","取消编辑磁贴",()=>{overviewDraft=null;Render();return Task.CompletedTask;});
         return SettingsControls(save,cancel);
     }
-    private static Button IconAction(string icon,string name,Func<Task> action)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static Button IconAction(string icon,string name,Func<Task> action)
     {
         var b=Ui.Button(name,async(_,_)=>await action());b.Content=ApprovedIcons.Create(icon);b.Width=b.Height=34;b.MinWidth=b.MinHeight=0;b.Padding=new Thickness(0);b.CornerRadius=new CornerRadius(11);b.BorderThickness=new Thickness(0);b.Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent);return b;
     }
-    private FrameworkElement Sensor(string id)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement Sensor(string id)
     {
         if(id=="fan")return OverviewCard(SuiteVisuals.Stack(8,Ui.Text("散热",14,true),Ui.Row(Ui.Text("CPU 风扇",12,muted:true),OverviewNumber(OverviewValue("overviewCpuFan",16),"RPM")),Ui.Row(Ui.Text("GPU 风扇",12,muted:true),OverviewNumber(OverviewValue("overviewGpuFan",16),"RPM"))));
         string prefix=id=="vram"?"overviewMemory":"overview"+(id=="cpu"?"Cpu":"Gpu");
@@ -51,13 +65,23 @@ public sealed partial class MainWindow
         var bar=new ProgressBar{Minimum=0,Maximum=100,Height=3};if(id=="cpu")desktopCpuBar=bar;else if(id=="gpu")overviewGpuBar=bar;else overviewVramBar=bar;
         var card=OverviewCard(SuiteVisuals.Stack(8,head,number,foot,bar));card.MinHeight=120;return card;
     }
-    private FrameworkElement OverviewTile(string id)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OverviewTile(string id, out ResidentSensorFields sensorFields)
     {
-        if(id is "cpu" or "gpu" or "vram" or "fan")return Sensor(id);
+        sensorFields = default;
+        if(id is "cpu" or "gpu" or "vram" or "fan")
+        {
+            sensorFields = new(id == "cpu", id == "cpu", id == "gpu", id == "gpu", id == "vram", false);
+            return Sensor(id);
+        }
         if(id=="performance")
         {
+            sensorFields = new(false, false, false, false, false, true);
             var heading=SettingsControls(ApprovedIcons.Create("performance",24),Ui.Text("性能模式",16,true));
-            var target=(TextBlock)Microsoft.UI.Xaml.Markup.XamlReader.Load("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' FontSize='12' TextWrapping='Wrap' Foreground='{ThemeResource SemanticBlue}'/>");live["overviewPowerTarget"]=target;target.HorizontalAlignment=HorizontalAlignment.Right;target.TextAlignment=TextAlignment.Right;
+            var target=XamlProjection.Load<TextBlock>("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' FontSize='12' TextWrapping='Wrap' Foreground='{ThemeResource SemanticBlue}'/>");live["overviewPowerTarget"]=target;target.HorizontalAlignment=HorizontalAlignment.Right;target.TextAlignment=TextAlignment.Right;
             var value=OverviewValue("overviewProfile",14);var content=new Grid{RowSpacing=8};content.RowDefinitions.Add(new(){Height=GridLength.Auto});content.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});content.RowDefinitions.Add(new(){Height=GridLength.Auto});content.Children.Add(heading);var meta=Ui.Row(value,target);meta.VerticalAlignment=VerticalAlignment.Center;Grid.SetRow(meta,1);content.Children.Add(meta);var modes=PerformanceChoices();Grid.SetRow(modes,2);content.Children.Add(modes);var card=OverviewCard(content);card.MinHeight=180;return PanelAnchor("performance",card);
         }
         if(id=="battery")
@@ -79,24 +103,36 @@ public sealed partial class MainWindow
         var autoLabel=OverviewValue("approvedAutoRefresh",12);overviewLowRefresh.Content=Ui.Row(Ui.Text("拔电低刷",12),autoLabel);SuiteVisuals.Flat(overviewLowRefresh);
         return OverviewCard(TileBody(SettingsControls(ApprovedIcons.Create("display",24),Ui.Text("屏幕",16,true)),refresh,Ui.Text("当前刷新率",12,muted:true),SuiteVisuals.Rule(SuiteVisuals.Stack(1,choose,overviewLowRefresh),4)));
     }
+#endif
+
+#if RESIDENT_PANEL_HOST
+    private Border? approvedBatteryMiniFill = null;
+#else
     private Border? approvedBatteryMiniFill;
-    private FrameworkElement MiniBatteryPicture()
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement MiniBatteryPicture()
     {
-        var frame=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='44' Height='20' Padding='2' BorderBrush='{ThemeResource OverviewMuted}' BorderThickness='1.5' CornerRadius='5'/>");
-        approvedBatteryMiniFill=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='36' Height='13' Background='{ThemeResource SemanticGreen}' CornerRadius='2' HorizontalAlignment='Left'/>");frame.Child=approvedBatteryMiniFill;return frame;
+        var frame=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='44' Height='20' Padding='2' BorderBrush='{ThemeResource OverviewMuted}' BorderThickness='1.5' CornerRadius='5'/>");
+        approvedBatteryMiniFill=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='36' Height='13' Background='{ThemeResource SemanticGreen}' CornerRadius='2' HorizontalAlignment='Left'/>");frame.Child=approvedBatteryMiniFill;return frame;
     }
+#endif
+
     private static Grid TileBody(FrameworkElement header,FrameworkElement number,FrameworkElement caption,FrameworkElement controls)
     {
         var grid=new Grid{RowSpacing=8};foreach(var h in new[]{GridLength.Auto,GridLength.Auto,GridLength.Auto,new GridLength(1,GridUnitType.Star)})grid.RowDefinitions.Add(new(){Height=h});
         int row=0;foreach(var child in new[]{header,number,caption,controls}){Grid.SetRow(child,row++);grid.Children.Add(child);}if(controls is FrameworkElement tail)tail.VerticalAlignment=VerticalAlignment.Bottom;return grid;
     }
-    private void RenderApprovedOverview()
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderApprovedOverview()
     {
         overviewBoard=new OverviewBoard{Order=[..(overviewDraft??overviewSaved)]};
         var ids=overviewDraft??overviewSaved;
         foreach(string id in ids)
         {
-            var tile=new Grid{Tag=id};tile.Children.Add(OverviewTile(id));
+            var body=OverviewTile(id,out var sensorFields);var tile=new OverviewTelemetryTile(sensorFields){Tag=id};tile.Children.Add(body);
             if(overviewDraft!=null)
             {
                 tile.Children[0].IsHitTestVisible=false;
@@ -134,6 +170,8 @@ public sealed partial class MainWindow
         }
         var shortcuts=new DesktopTiles{PreferredColumns=3,MinimumItemWidth=0,SingleColumnBelow=639,ColumnSpacing=12,RowSpacing=12};foreach(var group in groups)shortcuts.Children.Add(group);page.Children.Add(shortcuts);UpdateExtraSwitchButtons();UpdateQuickActions();UpdateOverviewValues();
     }
+#endif
+
     private void UpdateApprovedQuickButton(Button b,string key,bool? on,bool busy=false)
     {
         if(mini)return;
@@ -147,9 +185,13 @@ public sealed partial class MainWindow
         b.Content=Ui.Row(leading,tail);b.MinWidth=0;b.MinHeight=46;b.Padding=new Thickness(0,4,0,4);b.HorizontalAlignment=HorizontalAlignment.Stretch;b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.BorderThickness=new Thickness(0);b.Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent);b.ClearValue(FrameworkElement.StyleProperty);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b,name+"，"+sub);
     }
-    private static bool IsWithin(DependencyObject child,DependencyObject parent){for(var x=child;x!=null;x=VisualTreeHelper.GetParent(x))if(ReferenceEquals(x,parent))return true;return false;}
+    
+#if !RESIDENT_PANEL_HOST
+private static bool IsWithin(DependencyObject child,DependencyObject parent){for(var x=child;x!=null;x=VisualTreeHelper.GetParent(x))if(ReferenceEquals(x,parent))return true;return false;}
+#endif
+
 }
-internal sealed class OverviewBoard:Panel
+internal sealed partial class OverviewBoard:Panel
 {
     private readonly List<Rect> slots=[];
     private UIElement[] ordered=[];

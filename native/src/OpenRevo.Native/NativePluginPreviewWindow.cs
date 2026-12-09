@@ -53,10 +53,10 @@ internal sealed class NativePluginPreviewWindow : Window
                 new("memory", "toggle", "显示内存", showMemory ? "true" : "false"),
                 new("ping", "button", "检查按钮响应"),
                 new("count", "text", "本次模拟操作", clicks.ToString())]);
-            surface.Input += input =>
+            surface.Input += (controlId, value) =>
             {
                 if (!summaryEnabled) return;
-                if (input.ControlId == "memory") showMemory = input.Value == "true";
+                if (controlId == "memory") showMemory = value == "true";
                 clicks++; surface.Apply(Document(), summaryEnabled, null, preview: true);
             };
             surface.Apply(Document(), summaryEnabled, null, preview: true);

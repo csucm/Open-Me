@@ -1,0 +1,1307 @@
+{
+  "SchemaVersion": 1,
+  "Domain": "tuning-profile",
+  "Baseline": "11111111-1111-1111-1111-111111111111",
+  "StaleBaseline": "22222222-2222-2222-2222-222222222222",
+  "StateSubstitute": {
+    "Registers": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      45,
+      65,
+      95,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "Gpu": {
+      "Capabilities": {
+        "Name": "synthetic RTX",
+        "Supported": true,
+        "ConfigurableBase": true,
+        "FloorWatts": 60,
+        "BaseMaxWatts": 100,
+        "BoostMaxWatts": 25,
+        "CoreOffsetMax": 200,
+        "MemoryOffsetMax": 500
+      },
+      "Offsets": {
+        "CoreMhz": 0,
+        "MemoryMhz": 0
+      }
+    },
+    "TjMax": 100,
+    "Amd": false,
+    "CpuTuning": true,
+    "CpuCeilings": null,
+    "PerformanceInput": "96 zero table bytes, zero control bytes; synthetic, no factory()/mode()"
+  },
+  "BaseProfile": {
+    "Pl1": 45,
+    "Pl2": 65,
+    "Pl4": 115,
+    "TemperatureEnabled": true,
+    "TemperatureC": 90,
+    "GpuSuperPerformance": false,
+    "GpuBoostEnabled": true,
+    "GpuBoostWatts": 15,
+    "GpuBaseWatts": 80,
+    "Offsets": {
+      "CoreMhz": 0,
+      "MemoryMhz": 0
+    },
+    "CustomFans": false,
+    "CpuCurve": [
+      {
+        "Celsius": 40,
+        "Percent": 22
+      },
+      {
+        "Celsius": 50,
+        "Percent": 30
+      },
+      {
+        "Celsius": 60,
+        "Percent": 45
+      },
+      {
+        "Celsius": 68,
+        "Percent": 55
+      },
+      {
+        "Celsius": 75,
+        "Percent": 65
+      },
+      {
+        "Celsius": 82,
+        "Percent": 75
+      },
+      {
+        "Celsius": 88,
+        "Percent": 85
+      },
+      {
+        "Celsius": 95,
+        "Percent": 100
+      }
+    ],
+    "GpuCurve": [
+      {
+        "Celsius": 40,
+        "Percent": 22
+      },
+      {
+        "Celsius": 50,
+        "Percent": 30
+      },
+      {
+        "Celsius": 60,
+        "Percent": 45
+      },
+      {
+        "Celsius": 68,
+        "Percent": 55
+      },
+      {
+        "Celsius": 75,
+        "Percent": 65
+      },
+      {
+        "Celsius": 82,
+        "Percent": 75
+      },
+      {
+        "Celsius": 88,
+        "Percent": 85
+      },
+      {
+        "Celsius": 95,
+        "Percent": 100
+      }
+    ],
+    "SmoothFans": true,
+    "FanStepMs": 1000
+  },
+  "ProfileValidationCases": [
+    {
+      "Id": "valid-apply",
+      "Patch": {},
+      "Draft": false,
+      "GpuUnknown": false,
+      "ExpectedValid": true
+    },
+    {
+      "Id": "wire-valid-excess-pl1",
+      "Patch": {
+        "Pl1": 100
+      },
+      "Draft": false,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "pl4-gap",
+      "Patch": {
+        "Pl4": 80
+      },
+      "Draft": false,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "fan-step-not-100",
+      "Patch": {
+        "FanStepMs": 150
+      },
+      "Draft": true,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "offset-draft",
+      "Patch": {
+        "Offsets": {
+          "CoreMhz": 100,
+          "MemoryMhz": 200
+        }
+      },
+      "Draft": true,
+      "GpuUnknown": false,
+      "ExpectedValid": true
+    },
+    {
+      "Id": "offset-apply-without-super",
+      "Patch": {
+        "Offsets": {
+          "CoreMhz": 100,
+          "MemoryMhz": 200
+        }
+      },
+      "Draft": false,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "unknown-offset-change",
+      "Patch": {
+        "Offsets": {
+          "CoreMhz": 100,
+          "MemoryMhz": 200
+        }
+      },
+      "Draft": true,
+      "GpuUnknown": true,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "curve-temperature-not-increasing",
+      "Patch": {
+        "CpuCurve": [
+          {
+            "Celsius": 40,
+            "Percent": 22
+          },
+          {
+            "Celsius": 50,
+            "Percent": 30
+          },
+          {
+            "Celsius": 50,
+            "Percent": 45
+          },
+          {
+            "Celsius": 68,
+            "Percent": 55
+          },
+          {
+            "Celsius": 75,
+            "Percent": 65
+          },
+          {
+            "Celsius": 82,
+            "Percent": 75
+          },
+          {
+            "Celsius": 88,
+            "Percent": 85
+          },
+          {
+            "Celsius": 95,
+            "Percent": 100
+          }
+        ]
+      },
+      "Draft": true,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    },
+    {
+      "Id": "curve-terminal-not-full",
+      "Patch": {
+        "GpuCurve": [
+          {
+            "Celsius": 40,
+            "Percent": 22
+          },
+          {
+            "Celsius": 50,
+            "Percent": 30
+          },
+          {
+            "Celsius": 60,
+            "Percent": 45
+          },
+          {
+            "Celsius": 68,
+            "Percent": 55
+          },
+          {
+            "Celsius": 75,
+            "Percent": 65
+          },
+          {
+            "Celsius": 82,
+            "Percent": 75
+          },
+          {
+            "Celsius": 88,
+            "Percent": 85
+          },
+          {
+            "Celsius": 95,
+            "Percent": 99
+          }
+        ]
+      },
+      "Draft": true,
+      "GpuUnknown": false,
+      "ExpectedValid": false
+    }
+  ],
+  "ExpectedCeilingRanges": [
+    [
+      45,
+      70,
+      95
+    ],
+    [
+      65,
+      90,
+      115
+    ],
+    [
+      115,
+      145,
+      175
+    ]
+  ],
+  "ExpectedLimits": [
+    70,
+    90,
+    145
+  ],
+  "CeilingClampSubstitute": {
+    "Pl1": 999,
+    "Pl2": 1,
+    "Pl4": 999
+  },
+  "ExpectedClampedLimits": [
+    65,
+    65,
+    175
+  ],
+  "DeclaredCapabilitiesSubstitute": {
+    "pl1": {
+      "min": 15,
+      "max": 70
+    },
+    "pl2": {
+      "min": 15,
+      "max": 90
+    },
+    "fan_curve": true
+  },
+  "DeclaredManifest": "offline-manifest-v1",
+  "DeclaredProfile": {
+    "Pl1": 45,
+    "Pl2": 65,
+    "Temperature": 90,
+    "CustomFans": false,
+    "CpuCurve": [
+      {
+        "Celsius": 40,
+        "Percent": 22
+      },
+      {
+        "Celsius": 50,
+        "Percent": 30
+      },
+      {
+        "Celsius": 60,
+        "Percent": 45
+      },
+      {
+        "Celsius": 68,
+        "Percent": 55
+      },
+      {
+        "Celsius": 75,
+        "Percent": 65
+      },
+      {
+        "Celsius": 82,
+        "Percent": 75
+      },
+      {
+        "Celsius": 88,
+        "Percent": 85
+      },
+      {
+        "Celsius": 95,
+        "Percent": 100
+      }
+    ],
+    "GpuCurve": [
+      {
+        "Celsius": 40,
+        "Percent": 22
+      },
+      {
+        "Celsius": 50,
+        "Percent": 30
+      },
+      {
+        "Celsius": 60,
+        "Percent": 45
+      },
+      {
+        "Celsius": 68,
+        "Percent": 55
+      },
+      {
+        "Celsius": 75,
+        "Percent": 65
+      },
+      {
+        "Celsius": 82,
+        "Percent": 75
+      },
+      {
+        "Celsius": 88,
+        "Percent": 85
+      },
+      {
+        "Celsius": 95,
+        "Percent": 100
+      }
+    ],
+    "RestoreOnAc": true
+  },
+  "DeclaredCases": [
+    {
+      "Id": "complete",
+      "Patch": {},
+      "ExpectedValid": true
+    },
+    {
+      "Id": "incomplete",
+      "Patch": {
+        "Pl1": null
+      },
+      "ExpectedValid": false
+    },
+    {
+      "Id": "out-of-model-range",
+      "Patch": {
+        "Pl2": 100
+      },
+      "ExpectedValid": false
+    },
+    {
+      "Id": "bad-order",
+      "Patch": {
+        "Pl1": 65,
+        "Pl2": 45
+      },
+      "ExpectedValid": false
+    }
+  ],
+  "Actions": [
+    {
+      "Action": 1,
+      "Request": {
+        "Version": 15,
+        "Id": 1,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 1
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 2,
+      "Request": {
+        "Version": 15,
+        "Id": 2,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 2,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Profile": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Pl4": 115,
+            "TemperatureEnabled": true,
+            "TemperatureC": 90,
+            "GpuSuperPerformance": false,
+            "GpuBoostEnabled": true,
+            "GpuBoostWatts": 15,
+            "GpuBaseWatts": 80,
+            "Offsets": {
+              "CoreMhz": 0,
+              "MemoryMhz": 0
+            },
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "SmoothFans": true,
+            "FanStepMs": 1000
+          }
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 3,
+      "Request": {
+        "Version": 15,
+        "Id": 3,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 3,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Limit": 0,
+          "Watts": 70
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 4,
+      "Request": {
+        "Version": 15,
+        "Id": 4,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 4,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "PresetId": "preset_balance"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 5,
+      "Request": {
+        "Version": 15,
+        "Id": 5,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 5,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Name": "离线调校"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 6,
+      "Request": {
+        "Version": 15,
+        "Id": 6,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 6,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Profile": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Pl4": 115,
+            "TemperatureEnabled": true,
+            "TemperatureC": 90,
+            "GpuSuperPerformance": false,
+            "GpuBoostEnabled": true,
+            "GpuBoostWatts": 15,
+            "GpuBaseWatts": 80,
+            "Offsets": {
+              "CoreMhz": 0,
+              "MemoryMhz": 0
+            },
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "SmoothFans": true,
+            "FanStepMs": 1000
+          },
+          "Name": "离线调校"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 7,
+      "Request": {
+        "Version": 15,
+        "Id": 7,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 7,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "PresetId": "preset_balance"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 8,
+      "Request": {
+        "Version": 15,
+        "Id": 8,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 8,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Profile": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Pl4": 115,
+            "TemperatureEnabled": true,
+            "TemperatureC": 90,
+            "GpuSuperPerformance": false,
+            "GpuBoostEnabled": true,
+            "GpuBoostWatts": 15,
+            "GpuBaseWatts": 80,
+            "Offsets": {
+              "CoreMhz": 0,
+              "MemoryMhz": 0
+            },
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "SmoothFans": true,
+            "FanStepMs": 1000
+          },
+          "PresetId": "preset_balance",
+          "Name": "离线调校"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 9,
+      "Request": {
+        "Version": 15,
+        "Id": 9,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 9,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Bytes": 1
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 10,
+      "Request": {
+        "Version": 15,
+        "Id": 10,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 10,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Profile": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Pl4": 115,
+            "TemperatureEnabled": true,
+            "TemperatureC": 90,
+            "GpuSuperPerformance": false,
+            "GpuBoostEnabled": true,
+            "GpuBoostWatts": 15,
+            "GpuBaseWatts": 80,
+            "Offsets": {
+              "CoreMhz": 0,
+              "MemoryMhz": 0
+            },
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "SmoothFans": true,
+            "FanStepMs": 1000
+          }
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 11,
+      "Request": {
+        "Version": 15,
+        "Id": 11,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 11,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "PresetId": "preset_balance"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 12,
+      "Request": {
+        "Version": 15,
+        "Id": 12,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 12,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Declared": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Temperature": 90,
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "RestoreOnAc": true
+          }
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 13,
+      "Request": {
+        "Version": 15,
+        "Id": 13,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 13,
+          "Baseline": "11111111-1111-1111-1111-111111111111",
+          "Declared": {
+            "Pl1": 45,
+            "Pl2": 65,
+            "Temperature": 90,
+            "CustomFans": false,
+            "CpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "GpuCurve": [
+              {
+                "Celsius": 40,
+                "Percent": 22
+              },
+              {
+                "Celsius": 50,
+                "Percent": 30
+              },
+              {
+                "Celsius": 60,
+                "Percent": 45
+              },
+              {
+                "Celsius": 68,
+                "Percent": 55
+              },
+              {
+                "Celsius": 75,
+                "Percent": 65
+              },
+              {
+                "Celsius": 82,
+                "Percent": 75
+              },
+              {
+                "Celsius": 88,
+                "Percent": 85
+              },
+              {
+                "Celsius": 95,
+                "Percent": 100
+              }
+            ],
+            "RestoreOnAc": true
+          }
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    },
+    {
+      "Action": 14,
+      "Request": {
+        "Version": 15,
+        "Id": 14,
+        "Operation": 34,
+        "Tuning": {
+          "Action": 14,
+          "Baseline": "11111111-1111-1111-1111-111111111111"
+        }
+      },
+      "Execution": "decode/action only; service body source-reviewed"
+    }
+  ],
+  "NameCases": [
+    {
+      "Value": " 离线方案 ",
+      "ExpectedValid": true
+    },
+    {
+      "Value": "",
+      "ExpectedValid": false
+    },
+    {
+      "Value": "xxxxxxxxxxxxx",
+      "ExpectedValid": false
+    },
+    {
+      "Value": "方案\n名",
+      "ExpectedValid": false
+    },
+    {
+      "Value": "😀😀😀😀😀😀😀",
+      "ExpectedValid": false
+    }
+  ],
+  "FileIdCases": [
+    {
+      "Value": "preset_balance",
+      "ExpectedValid": true
+    },
+    {
+      "Value": "user_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ExpectedValid": true
+    },
+    {
+      "Value": "../data",
+      "ExpectedValid": false
+    },
+    {
+      "Value": "user_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "ExpectedValid": false
+    },
+    {
+      "Value": "wire_valid_id",
+      "ExpectedValid": false
+    }
+  ],
+  "EncodingCases": [
+    "utf8",
+    "utf8-bom",
+    "utf16-le",
+    "utf16-be"
+  ],
+  "TemperatureCases": [
+    {
+      "Amd": true,
+      "TjMax": 100,
+      "Enabled": true,
+      "Target": 90,
+      "Factory": 0,
+      "Expected": 218
+    },
+    {
+      "Amd": false,
+      "TjMax": 100,
+      "Enabled": true,
+      "Target": 90,
+      "Factory": 0,
+      "Expected": 138
+    },
+    {
+      "Amd": true,
+      "TjMax": 100,
+      "Enabled": false,
+      "Target": 90,
+      "Factory": 180,
+      "Expected": 95
+    },
+    {
+      "Amd": true,
+      "TjMax": 100,
+      "Enabled": false,
+      "Target": 90,
+      "Factory": 90,
+      "Expected": 90
+    },
+    {
+      "Amd": false,
+      "TjMax": 100,
+      "Enabled": false,
+      "Target": 90,
+      "Factory": 0,
+      "Expected": 5
+    },
+    {
+      "Amd": false,
+      "TjMax": 100,
+      "Enabled": false,
+      "Target": 90,
+      "Factory": 20,
+      "Expected": 20
+    }
+  ],
+  "ProjectionCases": [
+    {
+      "Id": "read",
+      "Outcome": "Applied",
+      "Channel": "classic",
+      "ExpectedWire": 1,
+      "Active": true
+    },
+    {
+      "Id": "export",
+      "Outcome": "Applied",
+      "Channel": "classic-export",
+      "ExpectedWire": 1,
+      "Active": true
+    },
+    {
+      "Id": "apply-confirmed",
+      "Outcome": "ReadbackConfirmed",
+      "Channel": "classic",
+      "ExpectedWire": 2,
+      "Active": true
+    },
+    {
+      "Id": "saved",
+      "Outcome": "ConfigurationSaved",
+      "Channel": "classic",
+      "ExpectedWire": 9,
+      "Active": true
+    },
+    {
+      "Id": "configuration-partial",
+      "Outcome": "ConfigurationSaveFailed",
+      "Channel": "classic",
+      "ExpectedWire": 10,
+      "Active": true
+    },
+    {
+      "Id": "business-rejected",
+      "Outcome": "Rejected",
+      "Channel": "classic",
+      "ExpectedWire": 4,
+      "Active": true
+    },
+    {
+      "Id": "device-unknown",
+      "Outcome": "Unknown",
+      "Channel": "classic",
+      "ExpectedWire": 6,
+      "Active": false
+    },
+    {
+      "Id": "declared-saved",
+      "Outcome": "ConfigurationSaved",
+      "Channel": "declared",
+      "ExpectedWire": 9,
+      "Active": true
+    },
+    {
+      "Id": "declared-sent",
+      "Outcome": "CommandSent",
+      "Channel": "declared",
+      "ExpectedWire": 3,
+      "Active": true
+    }
+  ],
+  "EvidenceLimits": {
+    "Executed": [
+      "strict decode/action for all14; upload bytes count",
+      "pure limits/validate/fit_profile/name/profile_file/parse/export/declared_profile/editor snapshot",
+      "unread/stale baseline real early rejection",
+      "Receipt projection with explicit service inputs"
+    ],
+    "SourceReviewedOnly": [
+      "all14 service bodies",
+      "native_profile/Pascal/original import conversion and local GUID",
+      "actual preset save/select/delete/trash/config errors",
+      "probe/apply/restore/saved-custom/OpenDirectory"
+    ],
+    "NoHardwareOrHostConfigurationRead": true,
+    "ServiceResultsSubstituted": true
+  }
+}

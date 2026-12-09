@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using OpenRevo.PluginHost;
-using OpenRevo.PluginSdk;
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -26,8 +24,7 @@ public sealed partial class MainWindow
         if (snapshot == null || snapshot.Revision <= residentThemeRevision) return;
         try
         {
-            var palette = snapshot.Colors.Length == 0 ? PluginThemePalette.Empty : PluginThemePalette.FromColors(
-                snapshot.Colors.Select(c => new PluginThemeValue(c.Surface, c.Mode, c.Token, c.Value)));
+            var palette = snapshot.Colors.Length == 0 ? PanelPluginPalette.Empty : PanelPluginPalette.FromColors(snapshot.Colors);
             NativePluginThemePalette.Apply(palette);
             residentThemeRevision = snapshot.Revision;
         }
@@ -72,8 +69,8 @@ public sealed partial class MainWindow
             if (!entry.Theme && (entry.Running || entry.HasView || residentPluginViews.ContainsKey(entry.Key)))
             {
                 var view = new NativePluginViewPresenter(entry.Name, showHeading: false);
-                view.Input += input => _ = RunResidentPluginAsync(new(PanelPluginOperation.Input, entry.Key,
-                    ControlId: input.ControlId, Value: input.Value));
+                view.Input += (controlId, value) => _ = RunResidentPluginAsync(new(PanelPluginOperation.Input, entry.Key,
+                    ControlId: controlId, Value: value));
                 residentPluginPresenters[entry.Key] = view;
                 PresentResidentPluginView(entry, view);
                 content = view;
@@ -105,10 +102,7 @@ public sealed partial class MainWindow
     private void PresentResidentPluginView(PanelPluginEntry entry, NativePluginViewPresenter presenter)
     {
         var page = residentPluginViews.GetValueOrDefault(entry.Key);
-        PluginView? view = page?.Title is { } title ? new(title, page.Controls.Select(c => new PluginControl(
-            c.Id, c.Kind, c.Label, c.Value, c.Enabled,
-            c.Choices?.Select(choice => new PluginChoice(choice.Value, choice.Label)).ToArray())).ToArray()) : null;
-        presenter.Apply(view, entry.Running && page?.Running == true && !residentPluginCommand, page?.Fault);
+        presenter.ApplyResident(page, entry.Running && page?.Running == true && !residentPluginCommand, page?.Fault);
     }
 
     private void RefreshResidentPluginPresenters()
@@ -155,7 +149,7 @@ public sealed partial class MainWindow
         var checks = new List<(string Permission, CheckBox Box)>();
         foreach (string permission in entry.Requested)
         {
-            bool required = permission is PluginPermissions.Background or PluginPlatformPermissions.Theme;
+            bool required = PanelPluginRules.RequiredPermission(permission);
             var box = new CheckBox { Content = ResidentPluginPermissionLabel(permission), IsChecked = true, IsEnabled = !required };
             checks.Add((permission, box));
             permissions.Children.Add(box);
@@ -204,9 +198,84 @@ public sealed partial class MainWindow
         if (ResidentPluginPageVisible && residentPluginStatus != null) residentPluginStatus.Text = text;
     }
 
-    private async void SyncResidentPluginPage()
+    
+#if RESIDENT_PANEL_HOST
+private async void SyncResidentPluginPage()
     {
-        if (residentClient == null || !residentFirstFrameReady) return;
+        if (!ResidentFrontendActive)
+            return;
+        if (!residentFirstFrameReady || !ResidentFrontendActive)
+            return;
+        if (mini || PaintRoute != "plugins")
+        {
+            residentPluginCards = null;
+            residentPluginStatus = null;
+            residentPluginPresenters.Clear();
+        }
+
+        if (residentPluginSyncing || residentPluginCommand || closed || residentDetaching || residentSnapshot?.Ready != true)
+            return;
+        bool visible = ResidentPluginPageVisible;
+        if (!visible && !residentPluginPageOpen)
+            return;
+        long catalogRevision = residentSnapshot.PluginCatalogRevision;
+        long viewRevision = residentSnapshot.PluginRevision;
+        if (visible && residentPluginPageOpen && catalogRevision == residentPluginCatalogSeen && viewRevision == residentPluginViewsSeen)
+            return;
+        residentPluginSyncing = true;
+        bool continueSync = false;
+        try
+        {
+            if (visible != residentPluginPageOpen)
+            {
+                var operation = visible ? PanelPluginOperation.OpenViews : PanelPluginOperation.CloseViews;
+                var reply = await SendResidentAsync(PanelOperation.Plugins, backgroundRead: true, plugin: new(operation));
+                RequireResidentResult(reply, PanelOutcome.Applied);
+                residentPluginPageOpen = visible;
+                ApplyResidentPluginReply(reply.Plugins);
+                residentPluginCatalogSeen = catalogRevision;
+                residentPluginViewsSeen = -1;
+            }
+            else if (catalogRevision != residentPluginCatalogSeen)
+            {
+                var reply = await SendResidentAsync(PanelOperation.Plugins, backgroundRead: true, plugin: new(PanelPluginOperation.ReadState));
+                RequireResidentResult(reply, PanelOutcome.Applied);
+                ApplyResidentPluginReply(reply.Plugins);
+                residentPluginCatalogSeen = catalogRevision;
+            }
+
+            if (ResidentPluginPageVisible && residentPluginPageOpen && viewRevision != residentPluginViewsSeen)
+            {
+                foreach (var entry in residentPluginEntries.Where(e => !e.Theme && (e.Running || e.HasView && !residentPluginViews.ContainsKey(e.Key))).ToArray())
+                {
+                    if (!ResidentPluginPageVisible || residentPluginCommand)
+                        break;
+                    var reply = await SendResidentAsync(PanelOperation.Plugins, backgroundRead: true, plugin: new(PanelPluginOperation.ReadView, entry.Key));
+                    ApplyResidentPluginReply(reply.Plugins);
+                }
+
+                if (!residentPluginCommand)
+                    residentPluginViewsSeen = viewRevision;
+            }
+
+            continueSync = true;
+        }
+        catch (Exception error)
+        {
+            SetResidentPluginStatus(error.Message);
+        }
+        finally
+        {
+            residentPluginSyncing = false;
+            if (continueSync)
+                DispatcherQueue.TryEnqueue(() => SyncResidentPluginPage());
+        }
+    }
+#else
+private async void SyncResidentPluginPage()
+    {
+        if (!ResidentFrontendActive) return;
+        if (residentClient == null || !residentFirstFrameReady || !ResidentFrontendActive) return;
         if (mini || PaintRoute != "plugins")
         {
             residentPluginCards = null;
@@ -263,19 +332,8 @@ public sealed partial class MainWindow
                 DispatcherQueue.TryEnqueue(() => SyncResidentPluginPage());
         }
     }
+#endif
 
-    private static string ResidentPluginPermissionLabel(string permission) => permission switch
-    {
-        PluginPlatformPermissions.Theme => "应用静态窗口配色",
-        PluginPermissions.Background => "藏盘后继续运行",
-        PluginPermissions.SummaryRead => "读取系统摘要",
-        PluginPermissions.PowerRead => "读取供电状态",
-        PluginPermissions.Config => "保存插件自己的配置",
-        PluginPermissions.View => "显示插件控件",
-        PluginPermissions.Navigate => "在已打开面板中切换页面",
-        PluginPermissions.Performance => "设置性能档位",
-        PluginPermissions.FanBoost => "设置强冷",
-        PluginPermissions.BatteryLimit => "设置充电上限",
-        _ => permission
-    };
+
+    private static string ResidentPluginPermissionLabel(string permission) => PanelPluginRules.PermissionLabel(permission);
 }

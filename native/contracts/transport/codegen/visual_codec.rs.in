@@ -1,0 +1,91 @@
+
+pub fn valid_atomic(x:&PresentationAtomic)->bool {
+    let registered=matches!(x.window_status.0,1|2);
+    if if registered { x.registration_id<=0||x.geometry_seq<=0 } else { x.registration_id!=0||x.geometry_seq!=0 } {return false;}
+    if (x.window_status.0==2)!=(x.prepared_context_seq>0)||x.prepared_context_seq<0{return false;}
+    let retiring=x.presentation.phase.0==5;
+    if if retiring {x.retire_mode.0==0} else {x.retire_mode.0!=0}{return false;}
+    let deadline=match &x.visual {VisualEdge::BeginEdge(v)=>Some(v.deadline_qpc),VisualEdge::HoldEdge(v)=>Some(v.deadline_qpc),_=>None};
+    let tail=deadline.is_some()&&(x.presentation.phase.0==4||x.retire_mode.0==2);
+    if tail!=x.tail_deadline_qpc.is_some(){return false;}
+    if let Some(t)=x.tail_deadline_qpc {if t<0||Some(t)>deadline{return false;}}
+    x.retire_mode.0!=2 || (x.presentation.role.0==1&&deadline.is_some())
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Admission { Reject, IgnoreStale, Register, Geometry, PreparingReady, ReadonlyPrepared, Reverse, Terminal }
+pub fn classify_control(c:&VisualControl, phase:i32, epoch:i64, authenticated:bool, registered:bool, known_terminal:bool)->Admission {
+    if !c.valid()||!authenticated||!(1..=5).contains(&phase){return Admission::Reject;}
+    let (ce,action,seq)=match c {
+        VisualControl::RegisterWindowControl(v)=>(v.epoch,1,0),VisualControl::GeometryControl(v)=>(v.epoch,2,0),
+        VisualControl::ContentPreparedControl(v)=>(v.epoch,3,0),VisualControl::ReverseIntentControl(v)=>(v.epoch,4,0),
+        VisualControl::EndControl(v)=>(v.epoch,5,v.body.render_sequence),VisualControl::AbortControl(v)=>(v.epoch,6,v.body.render_sequence)
+    };
+    let registration_failure=action==6&&seq==0;
+    if action!=1&&!registration_failure&&!registered{return Admission::Reject;}
+    if registration_failure&&phase!=1{return Admission::Reject;}
+    if ce<epoch {return if registered&&matches!(action,5|6){Admission::Terminal}else{Admission::IgnoreStale};}
+    if ce!=epoch{return Admission::Reject;}
+    if action==4&&known_terminal&&registered{return Admission::IgnoreStale;}
+    match action {
+        1 if phase==1=>Admission::Register,
+        2 if registered&&phase!=5=>Admission::Geometry,
+        3 if registered&&phase==1=>Admission::PreparingReady,
+        3 if registered&&matches!(phase,2|3)=>Admission::ReadonlyPrepared,
+        4 if registered&&matches!(phase,2|3)=>Admission::Reverse,
+        5|6 if registered=>Admission::Terminal,
+        6 if seq==0&&phase==1=>Admission::Terminal,
+        _=>Admission::Reject
+    }
+}
+
+#[derive(Debug)] pub enum CodecError { Invalid }
+#[derive(Clone,Debug)] pub enum Ingress { Business(PanelRequest), Visual(VisualControl) }
+#[derive(Clone,Debug)] pub enum WireFrame { Business(PanelFrame), Attached(VisualAttached), Atomic(PresentationAtomic), Context(PresentationContext) }
+
+// Closed preflight retains number domains and rejects repeated keys before tag dispatch.
+struct StrictValue(serde_json::Value);
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value=StrictValue;
+            fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{f.write_str("strict JSON")}
+            fn visit_bool<E:serde::de::Error>(self,v:bool)->Result<Self::Value,E>{Ok(StrictValue(v.into()))}
+            fn visit_i64<E:serde::de::Error>(self,v:i64)->Result<Self::Value,E>{Ok(StrictValue(v.into()))}
+            fn visit_u64<E:serde::de::Error>(self,v:u64)->Result<Self::Value,E>{Ok(StrictValue(v.into()))}
+            fn visit_f64<E:serde::de::Error>(self,v:f64)->Result<Self::Value,E>{serde_json::Number::from_f64(v).map(|n|StrictValue(n.into())).ok_or_else(||E::custom("nonfinite"))}
+            fn visit_str<E:serde::de::Error>(self,v:&str)->Result<Self::Value,E>{Ok(StrictValue(v.into()))}
+            fn visit_string<E:serde::de::Error>(self,v:String)->Result<Self::Value,E>{Ok(StrictValue(v.into()))}
+            fn visit_unit<E:serde::de::Error>(self)->Result<Self::Value,E>{Ok(StrictValue(serde_json::Value::Null))}
+            fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut a:A)->Result<Self::Value,A::Error>{let mut v=Vec::new();while let Some(StrictValue(x))=a.next_element()?{v.push(x);}Ok(StrictValue(v.into()))}
+            fn visit_map<A:serde::de::MapAccess<'de>>(self,mut a:A)->Result<Self::Value,A::Error>{let mut v=serde_json::Map::new();while let Some(k)=a.next_key::<String>()? {if v.contains_key(&k){return Err(serde::de::Error::custom("duplicate key"));}let StrictValue(x)=a.next_value()?;v.insert(k,x);}Ok(StrictValue(v.into()))}
+        }
+        d.deserialize_any(V)
+    }
+}
+fn strict(bytes:&[u8],limit:usize)->Result<serde_json::Value,CodecError>{
+    if bytes.is_empty()||bytes.len()>limit{return Err(CodecError::Invalid);}
+    let StrictValue(v)=serde_json::from_slice(bytes).map_err(|_|CodecError::Invalid)?;
+    fn depth(v:&serde_json::Value,n:usize)->bool{if n>12{return false;}match v {serde_json::Value::Object(o)=>o.values().all(|x|depth(x,n+1)),serde_json::Value::Array(a)=>a.iter().all(|x|depth(x,n+1)),_=>true}}
+    if !v.is_object()||!depth(&v,0){return Err(CodecError::Invalid);}Ok(v)
+}
+fn typed<T:serde::de::DeserializeOwned>(v:serde_json::Value)->Result<T,CodecError>{serde_json::from_value(v).map_err(|_|CodecError::Invalid)}
+#[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Envelope {#[serde(rename="Version")]version:i32,#[serde(rename="Visual")]visual:VisualControl}
+fn draft_limit(d:&PanelDraft)->usize{if d.tuning.as_ref().is_some_and(|x|x.valid()){1024*1024}else{32*1024}}
+fn request_limit(r:&PanelRequest)->usize{if (r.operation.0==7 || r.operation.0==37&&r.frontend.as_ref().is_some_and(|x|x.action.0==2)) && r.draft.as_ref().and_then(|d|d.tuning.as_ref()).is_some_and(|x|x.valid()){1024*1024}else{32*1024}}
+fn business_limit(f:&PanelFrame)->usize{if f.kind.0==4&&f.maintenance.as_ref().and_then(|x|x.report.as_ref()).is_some_and(|x|!x.is_empty()){8*1024*1024}else if f.kind.0==4&&(f.desktop.is_some()||f.plugins.is_some()||f.tuning.is_some()){1024*1024}else{32*1024}}
+pub fn decode_ingress(bytes:&[u8])->Result<Ingress,CodecError>{
+    let v=strict(bytes,1024*1024)?;
+    if v.get("Visual").is_some(){if bytes.len()>2048{return Err(CodecError::Invalid);}let x:Envelope=typed(v)?;if x.version!=15||!x.visual.valid(){return Err(CodecError::Invalid);}Ok(Ingress::Visual(x.visual))}
+    else{let x:PanelRequest=typed(v)?;if !x.valid()||bytes.len()>request_limit(&x){return Err(CodecError::Invalid);}Ok(Ingress::Business(x))}
+}
+pub fn decode_frame(bytes:&[u8])->Result<WireFrame,CodecError>{
+    let v=strict(bytes,8*1024*1024)?;
+    match v.get("Kind").and_then(|x|x.as_i64()) {
+        Some(1)=>{let x:VisualAttached=typed(v)?;if !x.valid()||bytes.len()>draft_limit(&x.draft){return Err(CodecError::Invalid);}Ok(WireFrame::Attached(x))},
+        Some(7)=>{if bytes.len()>2048||v.get("TailDeadlineQpc").is_some_and(|x|x.is_null()){return Err(CodecError::Invalid);}let x:PresentationAtomic=typed(v)?;if !x.valid(){return Err(CodecError::Invalid);}Ok(WireFrame::Atomic(x))},
+        Some(8)=>{let x:PresentationContext=typed(v)?;if !x.valid()||bytes.len()>draft_limit(&x.draft){return Err(CodecError::Invalid);}Ok(WireFrame::Context(x))},
+        Some(2..=6)=>{let x:PanelFrame=typed(v)?;if !x.valid()||bytes.len()>business_limit(&x){return Err(CodecError::Invalid);}Ok(WireFrame::Business(x))},
+        _=>Err(CodecError::Invalid)
+    }
+}

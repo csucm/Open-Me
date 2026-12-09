@@ -19,12 +19,13 @@ internal static class ResidentTransition
         "panel-native/OpenRevo.ResidentNativePanel.pri"
     ];
     private static readonly string[] ArchivedFiles = [.. LegacyFiles, FormerResident, "OpenRevo.Sensors.exe", .. FormerPanelFiles];
+    internal static IReadOnlyList<string> Retiring => ArchivedFiles;
     private static readonly Dictionary<string, string> ArchivePaths =
         ArchivedFiles.ToDictionary(name => Path.GetFileName(name), StringComparer.OrdinalIgnoreCase);
 
     internal static void RequireStopped()
     {
-        foreach (string name in new[] { "OpenRevo.Native", "OpenRevo.Resident", "RevoCore", "OpenRevo.Sensors", "OpenRevo.ResidentNativePanel", "Open Revo" })
+        foreach (string name in new[] { "OpenRevo.Native", "OpenRevo.Resident", "RevoCore", "OpenRevo.Sensors", "OpenRevo.ResidentNativePanel", "Open Revo", "OpenRevo.Mini.Candidate" })
         {
             var instances = Process.GetProcessesByName(name);
             try
@@ -40,10 +41,11 @@ internal static class ResidentTransition
     {
         RequireStopped();
         string[] retire = InstalledLaunchTasks.RequireResidentBootstrap(path) == "RevoCore.exe" ? ArchivedFiles : LegacyFiles;
-        string backupPath = path + ".openrevo-retired-console";
+        string backupPath = Path.Combine(InstalledStorage.Maintenance(path), "retired-console");
         if (!Directory.Exists(backupPath) && !retire.Any(name => File.Exists(Path.Combine(path, name))))
             return;
 
+        InstalledStorage.PrepareMaintenance(path);
         var backups = ProtectedInstallDirectory.CheckLocation(backupPath);
         if (!backups.Exists) ProtectedInstallDirectory.CreateProtected(backups);
         ProtectedInstallDirectory.Check(backups);

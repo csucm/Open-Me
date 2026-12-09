@@ -55,7 +55,7 @@ struct DeclaredCapabilities {
     fn_lock: bool,
     fn_readback: bool,
     rgb: bool,
-    monochrome: bool,
+    monochrome_levels: Vec<u8>,
     touchpad: bool,
     mux_hybrid: bool,
     mux_discrete: bool,
@@ -79,8 +79,9 @@ fn declared_capabilities() -> &'static DeclaredCapabilities {
             fn_readback: m.actions.contains_key("get_fn_lock"),
             rgb: ["set_keyboard_rgb", "set_keyboard_mode_fixed", "set_keyboard_mode_cyclic", "set_keyboard_mode_off"]
                 .into_iter().all(has),
-            monochrome: caps.rgb_keyboard.as_ref().is_some_and(|k| k.supported && k.keyboard_type == "monochrome_stepped")
-                && (has("set_keyboard_backlight") || m.channels.values().any(|c| matches!(c, ChannelDef::WmiIp3))),
+            monochrome_levels: caps.rgb_keyboard.as_ref()
+                .filter(|_| has("set_keyboard_backlight") || m.channels.values().any(|c| matches!(c, ChannelDef::WmiIp3)))
+                .map(|keyboard| keyboard.monochrome_levels()).unwrap_or_default(),
             touchpad: has("switch_touchpad_on") && has("switch_touchpad_off"),
             mux_hybrid: caps.discrete_gpu && has("set_gpu_mux_hybrid"),
             mux_discrete: caps.discrete_gpu && has("set_gpu_mux_discrete"),
@@ -95,6 +96,8 @@ pub(super) fn declared_touchpad_supported() -> bool {
 pub(super) fn declared_fn_readback() -> bool { declared_capabilities().fn_readback }
 pub(super) fn declared_fn_lock() -> bool { declared_capabilities().fn_lock }
 
+pub(super) fn monochrome_levels() -> &'static [u8] { &declared_capabilities().monochrome_levels }
+
 #[derive(Default)]
 struct ClassicCapabilities {
     fan_boost: bool,
@@ -103,23 +106,29 @@ struct ClassicCapabilities {
     rgb: bool,
 }
 
+// Only the admitted classic EC protocol defines this single-zone support bit.
+// A series manifest or a generic keyboard HID is not evidence for EC RGB writes.
+pub(super) fn classic_single_zone_supported(support2: Option<u8>) -> bool {
+    support2.is_some_and(|value| value & 0x04 != 0)
+}
+
 fn classic_capabilities(manifest: Option<&ModelManifest>) -> ClassicCapabilities {
+    let second = strict_ec_byte(ec::ADDR_SUPPORT_BYTE2);
+    let rgb = classic_single_zone_supported(second);
     if manifest.is_some() {
         let flags = ec::get_hardware_support_flags();
         return ClassicCapabilities { fan_boost: flags.has_fan_boost, battery: flags.has_battery_limit,
-            fn_lock: flags.has_fn_lock, rgb: flags.is_rgb_keyboard };
+            fn_lock: flags.has_fn_lock, rgb };
     }
     // Support bytes are live evidence. Zero or a transport failure must not
     // become the upstream all-enabled fallback for the life of this process.
     let first = strict_ec_byte(ec::ADDR_SUPPORT_BYTE1);
-    let second = strict_ec_byte(ec::ADDR_SUPPORT_BYTE2);
     ClassicCapabilities {
         fan_boost: first.is_some_and(|value| value & 0x80 != 0),
         battery: second.is_some_and(|value| value & 0x40 != 0),
         fn_lock: [first, second].into_iter().flatten().any(|value| value != 0)
             && strict_ec_byte(ec::ADDR_FN_LOCK).is_some(),
-        rgb: second.is_some_and(|value| value & 0x04 != 0)
-            || openrevo_core::driver::ite_lighting::IteLightingManager::probe_keyboard_device_exists(),
+        rgb,
     }
 }
 
@@ -206,7 +215,7 @@ fn probe_impl(include_oem_mode: bool, include_legacy_details: bool) -> Value {
     let mut result = json!({"supported":supported,"ready":ready,"classic_ec":classic,"channel":format!("{:?}",channel),"driver":driver.name(),"manifest":manifest.as_ref().map(|m|&m.id),"project":pid,"reason":reason,
       "mode":mode,"cpu_fan":fans.map(|v|v.0),"gpu_fan":fans.map(|v|v.1),"discrete_gpu":caps.map(|c|c.discrete_gpu),"classic_cpu_tuning":classic_cpu_tuning,
       "fan_boost":fan_boost,
-      "fn_lock_via_ec":caps.is_some_and(|c| c.fn_lock_via_ec),"fn_lock_readback":declared.fn_readback,"keyboard":keyboard,"declared_tuning":tuning,"power_mode_watts":caps.and_then(|c|c.power_mode_watts.as_ref()),"declared_rgb":ready&&declared.rgb,"monochrome_control":ready&&declared.monochrome,
+      "fn_lock_via_ec":caps.is_some_and(|c| c.fn_lock_via_ec),"fn_lock_readback":declared.fn_readback,"keyboard":keyboard,"declared_tuning":tuning,"power_mode_watts":caps.and_then(|c|c.power_mode_watts.as_ref()),"declared_rgb":ready&&declared.rgb,"monochrome_control":ready&&!declared.monochrome_levels.is_empty(),"monochrome_levels":declared.monochrome_levels,
       "touchpad_control":ready&&declared.touchpad,
       "capabilities":{"performance":ready&&mode.is_some()&&(classic||declared.performance),"battery":declared.battery||flags.battery||battery_contract,"fan_boost":declared.fan_boost||flags.fan_boost,"fn_lock":declared.fn_lock||caps.is_some_and(|c|c.fn_lock_via_ec)||flags.fn_lock,"rgb":flags.rgb,"custom_tuning":custom_tuning},
       "cpu_encoding":if openrevo_core::driver::uefi_nvram::get_cpu_info().1{"amd_celsius"}else{"intel_offset"},"tj_max":openrevo_core::system::cpu_monitor::get_cpu_native_tjmax()});
@@ -230,16 +239,18 @@ fn address_allowed(address:u16)->bool {
 }
 
 // Command acknowledgement only: never claim a cached setting is physical readback.
+pub(super) fn set_monochrome(level: u8) -> Result<(), String> {
+    if !monochrome_levels().contains(&level) { return Err("Unsupported monochrome level".into()); }
+    hal::get_hardware_driver().set_monochrome_backlight(level)
+        .map_err(|error| format!("白光发送阶段失败: {error:?}"))
+}
 #[no_mangle]pub extern "C" fn or_native_monochrome_set(level:u32)->i32 {
     std::panic::catch_unwind(||{
         let Ok(level) = u8::try_from(level) else { return -5; };
-        if !declared_capabilities().monochrome { return -5; }
-        if level != 0 && !matched_manifest().and_then(|m| m.capabilities.rgb_keyboard.as_ref())
-            .is_some_and(|keyboard| keyboard.steps.contains(&level)) {
+        if !monochrome_levels().contains(&level) {
             return -5;
         }
-        let driver = hal::get_hardware_driver();
-        if driver.set_monochrome_backlight(level).is_ok(){0}else{-4}
+        if set_monochrome(level).is_ok(){0}else{-4}
     }).unwrap_or(-2)
 }
 #[no_mangle]pub extern "C" fn or_native_ec_write(address:u32,expected:u32,target:u32)->i32 {
@@ -375,8 +386,9 @@ pub(super) fn apply_declared_cpu_profile(request: Value) -> Result<(), String> {
 
 pub(super) fn apply_classic_transaction(request: Value) -> Result<(), String> {
     let battery = request["kind"] == "battery";
+    let checked_read = battery || request["kind"] == "lighting";
     let read = |address| {
-        let value = if battery {
+        let value = if checked_read {
             ec::wmi_batch_read_ec_checked(&[address]).ok().and_then(|bytes| bytes.first().copied())
         } else {
             ec::wmi_read_ec(address)
@@ -418,7 +430,7 @@ pub(super) fn apply_classic_transaction(request: Value) -> Result<(), String> {
             writes.push((ec::ADDR_FAN_BOOST_CLAMP, old, target, 0));
         }
         Some("lighting") => {
-            if read(1894)? & 4 == 0 { return Err("Single-zone lighting is unavailable".into()); }
+            if !classic_single_zone_supported(Some(read(ec::ADDR_SUPPORT_BYTE2)?)) { return Err("Single-zone lighting is unavailable".into()); }
             if read(1989)? & 7 != 0 { return Err("EC fan isolation conflicts with lighting".into()); }
             for (address, field, ignored) in [(1897, "red", 0), (1898, "green", 0), (1899, "blue", 0),
                 (1932, "backlight", 16), (1895, "trigger", 32)] {
@@ -449,7 +461,7 @@ pub(super) fn apply_classic_transaction(request: Value) -> Result<(), String> {
             conflict = !matches(address, current, expected, ignore, false);
             if conflict { current } else { target }
         };
-        let written = if battery {
+        let written = if checked_read {
             ec::wmi_modify_ec_checked(address, compare_and_update)
         } else {
             ec::wmi_modify_ec(address, compare_and_update)

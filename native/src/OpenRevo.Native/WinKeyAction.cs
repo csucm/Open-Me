@@ -1,16 +1,45 @@
-﻿using OpenRevo.Core.Hal;
+﻿
+#if !RESIDENT_PANEL_HOST
+using OpenRevo.Core.Hal;
+#endif
 
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
+#if RESIDENT_PANEL_HOST
+    private bool? requestedWinLocked = null;
+#else
     private bool? requestedWinLocked;
-    private int winStateGeneration;
-    private long requestedWinAt;
-    private Task? winWork;
-    private Func<bool,Task<DeviceSwitchState>>? winWriterOverride;
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+private int winStateGeneration;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private long requestedWinAt;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task? winWork;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Func<bool,Task<DeviceSwitchState>>? winWriterOverride;
+#endif
+
     private sealed record WinUiTiming(bool Target,double QueueMs,double NativeMs,double TotalMs);
-    private readonly List<WinUiTiming> winUiTimings=[];
-    private Task RequestWinToggle()
+    
+#if !RESIDENT_PANEL_HOST
+private readonly List<WinUiTiming> winUiTimings=[];
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Task RequestWinToggle()
     {
         if(closed||exitRequested||upstream==null&&winWriterOverride==null||quickState.WinLocked is not bool confirmed)return Task.CompletedTask;
         requestedWinLocked=!(requestedWinLocked??confirmed);
@@ -20,7 +49,11 @@ public sealed partial class MainWindow
         if(winWork is {IsCompleted:false})return winWork;
         return winWork=ApplyWinRequests();
     }
-    private async Task ApplyWinRequests()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ApplyWinRequests()
     {
         try
         {
@@ -60,8 +93,12 @@ public sealed partial class MainWindow
             if(!closed){UpdateQuickActions();UpdateControlValues();}
         }
     }
+#endif
 
-    private async Task RefreshWindowsWinLock()
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RefreshWindowsWinLock()
     {
         if(upstream==null)return;
         int generation=winStateGeneration;
@@ -73,4 +110,6 @@ public sealed partial class MainWindow
         }
         catch(Exception error){actions.Add("Windows Win 软件锁读取："+error.Message);}
     }
+#endif
+
 }

@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <ContractsAssemblySha256>6263f1a11374bf66dea363c687fe420cb412ce85cdfa8464e78f88acceb434b9</ContractsAssemblySha256>
+    <ContractsInputId>v15-contract2-$(ContractsAssemblySha256)</ContractsInputId>
+    <ContractsManifestSha256>bb473c2cb10c9cebd1fcef7803fb267e1eab911a873f31701e9b4cb4275fd667</ContractsManifestSha256>
+    <ContractsInputDirectory>$(MSBuildThisFileDirectory)../../inputs/contracts/$(ContractsInputId)/</ContractsInputDirectory>
+    <ContractsAssemblyPath>$(ContractsInputDirectory)OpenRevo.ResidentContracts.dll</ContractsAssemblyPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="OpenRevo.ResidentContracts">
+      <HintPath>$(ContractsAssemblyPath)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="CheckContractsInput" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(ContractsInputDirectory)contract-manifest.json') Or !Exists('$(ContractsAssemblyPath)')"
+           Text="The pinned Contracts input is missing. Complete the recorded local intake before building." />
+    <GetFileHash Files="$(ContractsInputDirectory)contract-manifest.json" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ContractsManifestActualHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(ContractsAssemblyPath)" Algorithm="SHA256" HashEncoding="hex">
+      <Output TaskParameter="Hash" PropertyName="_ContractsAssemblyActualHash" />
+    </GetFileHash>
+    <Error Condition="'$(_ContractsManifestActualHash)' != '$(ContractsManifestSha256)' Or '$(_ContractsAssemblyActualHash)' != '$(ContractsAssemblySha256)'"
+           Text="The local Contracts manifest or assembly differs from the pinned input. Refusing to resolve a replacement." />
+  </Target>
+</Project>

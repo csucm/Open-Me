@@ -14,6 +14,7 @@ namespace OpenRevo.Native;
 internal sealed class PanelHandoffSurface : IDisposable
 {
     private readonly nint dc, bitmap, previousBitmap;
+    private readonly nint pixelBits;
     private nint window;
     private readonly Action<uint> command;
     private readonly RectInt32 bounds;
@@ -58,9 +59,15 @@ internal sealed class PanelHandoffSurface : IDisposable
         }
         var pixels = await image.GetPixelsAsync().AsTask(stop);
         stop.ThrowIfCancellationRequested();
-        OpenRevo.Core.DiagnosticLog.Record("window.handoff_capture", new { clientWidth = client.Right, clientHeight = client.Bottom,
-            dipWidth = content.ActualWidth, dipHeight = content.ActualHeight, scale, targetWidth, targetHeight,
-            requestWidth, requestHeight, pixelWidth = image.PixelWidth, pixelHeight = image.PixelHeight });
+        
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("window.handoff_capture", new System.Text.Json.Nodes.JsonObject { ["clientWidth"]=client.Right,["clientHeight"]=client.Bottom,
+            ["dipWidth"]=content.ActualWidth,["dipHeight"]=content.ActualHeight,["scale"]=scale,["targetWidth"]=targetWidth,["targetHeight"]=targetHeight,
+            ["requestWidth"]=requestWidth,["requestHeight"]=requestHeight,["pixelWidth"]=image.PixelWidth,["pixelHeight"]=image.PixelHeight });
         if (Math.Abs(image.PixelWidth - targetWidth) > 1 || Math.Abs(image.PixelHeight - targetHeight) > 1 ||
             image.PixelWidth <= 0 || image.PixelHeight <= 0 ||
             pixels.Length < checked(image.PixelWidth * 4 * image.PixelHeight) ||
@@ -143,6 +150,7 @@ internal sealed class PanelHandoffSurface : IDisposable
             if (dc == 0) throw new InvalidOperationException("Could not create the panel presentation DC.");
             info = Dib(bounds.Width, bounds.Height);
             bitmap = CreateDIBSection(dc, ref info, 0, out nint bits, 0, 0);
+            pixelBits=bits;
             if (bitmap == 0 || bits == 0) ThrowNative();
             previousBitmap = SelectObject(dc, bitmap);
             if (previousBitmap == 0) throw new InvalidOperationException("Could not select the panel presentation bitmap.");
@@ -195,12 +203,18 @@ internal sealed class PanelHandoffSurface : IDisposable
                 }
                 Marshal.Copy(row, 0, bits + y * row.Length, row.Length);
             }
-            OpenRevo.Core.DiagnosticLog.Record("window.handoff_frame_crop", new { frameLeft = frameBounds.Left, frameTop = frameBounds.Top,
-                frameWidth = frameBounds.Right - frameBounds.Left, frameHeight = frameBounds.Bottom - frameBounds.Top,
-                contentLeft = visible.Left, contentTop = visible.Top, contentWidth, contentHeight,
-                preservesXamlAlpha = true, radius, shadowPadding = padding, shadowSharesWindowAlpha = true,
-                xamlBufferBytes = pixels.Length, printBitmapBytes = (long)nativeStride * printHeight,
-                layerBitmapBytes = (long)row.Length * bounds.Height });
+            
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("window.handoff_frame_crop", new System.Text.Json.Nodes.JsonObject { ["frameLeft"]=frameBounds.Left,["frameTop"]=frameBounds.Top,
+                ["frameWidth"]=frameBounds.Right - frameBounds.Left,["frameHeight"]=frameBounds.Bottom - frameBounds.Top,
+                ["contentLeft"]=visible.Left,["contentTop"]=visible.Top,["contentWidth"]=contentWidth,["contentHeight"]=contentHeight,
+                ["preservesXamlAlpha"]=true,["radius"]=radius,["shadowPadding"]=padding,["shadowSharesWindowAlpha"]=true,
+                ["xamlBufferBytes"]=pixels.Length,["printBitmapBytes"]=(long)nativeStride * printHeight,
+                ["layerBitmapBytes"]=(long)row.Length * bounds.Height });
             EnsureWindowClass();
             window = CreateWindowEx(0x08080080, ClassName, "", 0x80000000,
                 bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, GetModuleHandle(null), 0);
@@ -232,6 +246,13 @@ internal sealed class PanelHandoffSurface : IDisposable
         if (!UpdateLayeredWindow(window, 0, ref position, ref size, dc, ref source, 0, ref blend, 2)) ThrowNative();
         if (!shown) { ShowWindow(window, 4); shown = true; }
     }
+    internal OpenRevo.ResidentProtocol.PanelHandoffPixels ExportPixels(double scale)
+    {
+        byte[] data=new byte[checked(bounds.Width*bounds.Height*4)];
+        Marshal.Copy(pixelBits,data,0,data.Length);
+        return new(new(bounds.X,bounds.Y,bounds.Width,bounds.Height),
+            new(bounds.X+shadow.Padding,bounds.Y+shadow.Padding,contentWidth,contentHeight),scale,data);
+    }
 
     internal void Hide() { if (window != 0) ShowWindow(window, 0); }
     internal void Raise() { if (window != 0) SetWindowPos(window, 0, 0, 0, 0, 0, 0x13); }
@@ -239,8 +260,14 @@ internal sealed class PanelHandoffSurface : IDisposable
     {
         int status = GetCloaked(window, 14, out int cloaked, 4);
         bool visible = IsWindowVisible(window);
-        OpenRevo.Core.DiagnosticLog.Record("window.handoff_layer", new { layer, handle = window.ToInt64(),
-            owner = GetWindow(window, 4).ToInt64(), visible, cloakStatus = status, cloaked });
+        
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Record("window.handoff_layer", new System.Text.Json.Nodes.JsonObject { ["layer"]=layer,["handle"]=window.ToInt64(),
+            ["owner"]=GetWindow(window, 4).ToInt64(),["visible"]=visible,["cloakStatus"]=status,["cloaked"]=cloaked });
         if (!visible || status == 0 && cloaked != 0)
             throw new InvalidOperationException($"The {layer} presentation window is hidden (DWM cloak={cloaked}).");
     }
@@ -252,7 +279,13 @@ internal sealed class PanelHandoffSurface : IDisposable
         {
             nint handle = window; window = 0; Surfaces.Remove(handle);
             if (!DestroyWindow(handle))
-                OpenRevo.Core.DiagnosticLog.Event("window.handoff_destroy_failed", "warning", throttle:true);
+                
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Event("window.handoff_destroy_failed", "warning", throttle:true);
         }
         ReleaseBitmapDc(dc, bitmap, previousBitmap, "presentation");
     }
@@ -264,8 +297,14 @@ internal sealed class PanelHandoffSurface : IDisposable
         bool dcReleased = dc == 0 || DeleteDC(dc);
         bool bitmapReleased = bitmap == 0 || DeleteObject(bitmap);
         if (!restored || !dcReleased || !bitmapReleased)
-            OpenRevo.Core.DiagnosticLog.Event("window.handoff_gdi_release_failed", "warning",
-                new { stage, restored, dcReleased, bitmapReleased }, throttle:true);
+            
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Event("window.handoff_gdi_release_failed", "warning",
+                new System.Text.Json.Nodes.JsonObject { ["stage"]=stage,["restored"]=restored,["dcReleased"]=dcReleased,["bitmapReleased"]=bitmapReleased }, throttle:true);
     }
 
     private nint OnMessage(nint hwnd, uint message, nuint wParam, nint lParam)

@@ -10,14 +10,24 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private PanelCompositionGuard? panelReviewGuard;
-    internal void StartPanelShapeReview()
+    
+#if !RESIDENT_PANEL_HOST
+private PanelCompositionGuard? panelReviewGuard;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+internal void StartPanelShapeReview()
     {
         panelReviewGuard = new PanelCompositionGuard(captionWindow);
         if (!panelReviewGuard.Cloaked) throw new IOException("Cannot cloak the isolated review window.");
         AppWindow.Show(false);
     }
-    private async Task RunPanelShapeReview()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunPanelShapeReview()
     {
         var checks = new List<object>(); var samples = new List<object>();var layouts=new List<object>(); bool passed = true;
         void Check(string name, bool result) { checks.Add(new { name, passed = result }); passed &= result; }
@@ -65,7 +75,7 @@ public sealed partial class MainWindow
                         Check($"{theme}/{i}/{targetMini}: same window and completed transition", captionWindow == originalWindow && mini == targetMini && !panelShapeChanging && panelCompositionGuard == null);
                         Check($"{theme}/{i}/{targetMini}: one render and no page fade", renderCount == beforeRender + 1 && page.Opacity == 1);
                         Check($"{theme}/{i}/{targetMini}: input, transforms and layout restored",navigation.IsHitTestVisible&&ElementCompositionPreview.GetElementVisual(navigation).Scale==Vector3.One&&double.IsNaN(root.Width)&&double.IsNaN(root.Height));
-                        Check($"{theme}/{i}/{targetMini}: motion follows system animation preference",!Design.MotionEnabled||lastPanelMotionFrames>0);
+                        Check($"{theme}/{i}/{targetMini}: motion follows system animation preference",!MotionDesign.Enabled||lastPanelMotionFrames>0);
                         var expected=mini?MiniPanelBounds():normalBounds;
                         Check($"{theme}/{i}/{targetMini}: exact destination bounds",AppWindow.Position.X==expected.X&&AppWindow.Position.Y==expected.Y&&AppWindow.Size.Width==expected.Width&&AppWindow.Size.Height==expected.Height);
                         Check($"{theme}/{i}/{targetMini}: outer review cloak preserved", (cloaked & 1) != 0);
@@ -96,6 +106,12 @@ public sealed partial class MainWindow
             sessionEnding = true; desktopRuntimeClosed = true; exitRequested = true; Close();
         }
     }
-    [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+[DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
     private static extern int GetPanelCloak(nint window, uint attribute, out int value, int size);
+#endif
+
 }

@@ -4,11 +4,17 @@ using Microsoft.UI.Xaml.Media;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private static FrameworkElement SemanticGraphic(string key,double size=22)
+    
+#if !RESIDENT_PANEL_HOST
+private static FrameworkElement SemanticGraphic(string key,double size=22)
     {
         return ApprovedIcons.Create(key switch{"overview"=>"home","devices"=>"lighting","tuning"=>"mode-custom","color"=>"lighting","leaf"=>"mode-office","flame"=>"mode-performance","rocket"=>"mode-custom","zap"=>"mode-balanced","star"=>"lighting",_=>key},size);
     }
-    private static ImageIcon NavigationOriginalIcon(string id)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static ImageIcon NavigationOriginalIcon(string id)
     {
         var icon=new ImageIcon();
         FrameworkElement? themeRoot=null;
@@ -34,4 +40,6 @@ public sealed partial class MainWindow
         icon.Unloaded+=(_,_)=>{if(themeRoot!=null)themeRoot.ActualThemeChanged-=ThemeChanged;themeRoot=null;};
         UpdateSource();return icon;
     }
+#endif
+
 }

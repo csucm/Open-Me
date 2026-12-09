@@ -22,7 +22,7 @@ public sealed record MiniLayout(int Version, string[] Top, string?[] Quick)
     private static MiniLayout Read(string path)
     {
         if (new FileInfo(path).Length > 8192) throw new InvalidDataException("小面板布局文件过大，原文件已保留。");
-        var layout = JsonSerializer.Deserialize<MiniLayout>(File.ReadAllText(path)) ?? throw new InvalidDataException("小面板布局为空。");
+        var layout = JsonSerializer.Deserialize(File.ReadAllText(path),PreferenceJsonContext.Default.MiniLayout) ?? throw new InvalidDataException("小面板布局为空。");
         Validate(layout);
         return layout;
     }
@@ -47,7 +47,7 @@ public sealed record MiniLayout(int Version, string[] Top, string?[] Quick)
                 File.Copy(path, path + ".preserved-" + Guid.NewGuid().ToString("N"), false);
             }
         }
-        AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(layout));
+        AtomicPreferenceFile.Write(path, JsonSerializer.Serialize(layout,PreferenceJsonContext.Default.MiniLayout));
     }
 }
 public sealed record MiniLayoutRead(MiniLayout Layout, string? Issue);

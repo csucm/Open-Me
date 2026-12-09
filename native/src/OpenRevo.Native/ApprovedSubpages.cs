@@ -3,7 +3,9 @@ using Microsoft.UI.Xaml.Controls;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private static string SectionIcon(string title)=>title switch
+    
+#if !RESIDENT_PANEL_HOST
+private static string SectionIcon(string title)=>title switch
     {
         "显卡模式"=>"gpu","内置显示器"=>"display","色彩与校准"=>"lighting","电池健康"=>"battery",
         "外观与面板" or "数据与诊断" or "数据目录与维护" or "当前存储"=>"settings",
@@ -13,14 +15,34 @@ public sealed partial class MainWindow
         "网络与应用"=>"wifi","原生扩展" or "内置状态摘要" or "扩展能力" or "原生扩展能力"=>"plugins",
         "网页插件兼容"=>"display","色彩预设" or "色调与饱和度" or "RGB 独立增益"=>"lighting","亮度与对比"=>"display","生效状态"=>"info","关于 Open-Revo"=>"home","诊断报告" or "导出诊断与日志"=>"info",_=>"settings"
     };
-    private Grid? inlineOsdPreview;
-    private TextBlock? inlineOsdCaption;
-    private Button? inlineOsdReplay;
-    private FrameworkElement? inlineOsdSample;
-    private FrameworkElement OsdPreviewCard()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Grid? inlineOsdPreview;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private TextBlock? inlineOsdCaption;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Button? inlineOsdReplay;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement? inlineOsdSample;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement OsdPreviewCard()
     {
         inlineOsdPreview=new Grid{MinHeight=200};
-        var scene=(Border)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource SuitePreviewCanvas}' BorderBrush='{ThemeResource DesignStroke}' BorderThickness='1' CornerRadius='12'/>");scene.Child=inlineOsdPreview;
+        var scene=XamlProjection.Load<Border>("<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource SuitePreviewCanvas}' BorderBrush='{ThemeResource DesignStroke}' BorderThickness='1' CornerRadius='12'/>");scene.Child=inlineOsdPreview;
         inlineOsdCaption=Ui.Text("",12,muted:true);inlineOsdCaption.MinHeight=38;inlineOsdCaption.Margin=new Thickness(0,10,0,0);
         inlineOsdReplay=Ui.Button("预览",(_,_)=>ReplayInlineOsd());
         inlineOsdPreview.SizeChanged+=(_,e)=>{if(Math.Abs(e.NewSize.Width-e.PreviousSize.Width)>.5)UpdateInlineOsdPreview();};
@@ -28,7 +50,11 @@ public sealed partial class MainWindow
         UpdateInlineOsdPreview();
         return DetailSection("效果预览",SuiteVisuals.Stack(0,scene,inlineOsdCaption,SuiteSettingRow("预览提示","进入 180ms，退出 150ms；减少动画时直接显示。",inlineOsdReplay)));
     }
-    private void UpdateInlineOsdPreview()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void UpdateInlineOsdPreview()
     {
         if(inlineOsdPreview==null)return;inlineOsdPreview.Children.Clear();
         var hint=Ui.Text("屏幕示意",12);hint.Foreground=new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White);hint.Opacity=.72;hint.HorizontalAlignment=HorizontalAlignment.Left;hint.VerticalAlignment=VerticalAlignment.Bottom;hint.Margin=new Thickness(12,0,0,10);inlineOsdPreview.Children.Add(hint);
@@ -45,16 +71,30 @@ public sealed partial class MainWindow
         frame.Measure(new Windows.Foundation.Size(double.PositiveInfinity,double.PositiveInfinity));double scale=systemPreferences.OsdScale/100d;if(inlineOsdPreview.ActualWidth>32)scale=Math.Min(scale,Math.Max(.5,(inlineOsdPreview.ActualWidth-32)/Math.Max(1,frame.DesiredSize.Width)));
         frame.RenderTransformOrigin=new Windows.Foundation.Point(systemPreferences.OsdPosition=="top-left"?0:.5,systemPreferences.OsdPosition=="bottom-center"?1:systemPreferences.OsdPosition=="center"?.5:0);frame.RenderTransform=new Microsoft.UI.Xaml.Media.ScaleTransform{ScaleX=scale,ScaleY=scale};inlineOsdPreview.Children.Add(frame);inlineOsdSample=frame;
     }
-    private void ReplayInlineOsd()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ReplayInlineOsd()
     {
-        UpdateInlineOsdPreview();if(!osdEnabled||inlineOsdSample==null||!Design.MotionEnabled)return;
+        UpdateInlineOsdPreview();if(!osdEnabled||inlineOsdSample==null||!MotionDesign.Enabled)return;
         var visual=Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(inlineOsdSample);var opacity=visual.Compositor.CreateScalarKeyFrameAnimation();opacity.InsertKeyFrame(0,0);opacity.InsertKeyFrame(.12f,1);opacity.InsertKeyFrame(.90f,1);opacity.InsertKeyFrame(1,0);opacity.Duration=TimeSpan.FromMilliseconds(1500);visual.StartAnimation("Opacity",opacity);
         var offset=visual.Compositor.CreateVector3KeyFrameAnimation();offset.InsertKeyFrame(0,new(0,5,0));offset.InsertKeyFrame(.12f,System.Numerics.Vector3.Zero);offset.InsertKeyFrame(.9f,System.Numerics.Vector3.Zero);offset.InsertKeyFrame(1,new(0,-3,0));offset.Duration=opacity.Duration;visual.StartAnimation("Offset",offset);
     }
-    private Border SuiteSettingRow(string title,string detail,FrameworkElement control)=>SuiteVisuals.Rule(DetailRow("",title,detail,control,360));
-    private Border SubpageLink(string route,string title,string detail)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Border SuiteSettingRow(string title,string detail,FrameworkElement control)=>SuiteVisuals.Rule(DetailRow("",title,detail,control,360));
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private Border SubpageLink(string route,string title,string detail)
     {
         var button=Ui.Button("查看",(_,_)=>{currentPage=route;Render();});button.Content=SettingsControls(Ui.Text("查看",14),ApprovedIcons.Utility("chevron",13));button.Background=new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);button.BorderThickness=new Thickness(0);
         return SuiteSettingRow(title,detail,button);
     }
+#endif
+
 }

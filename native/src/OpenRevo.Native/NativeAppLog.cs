@@ -1,4 +1,8 @@
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 namespace OpenRevo.Native;
 internal static class NativeAppLog
 {
@@ -15,5 +19,5 @@ internal static class NativeAppLog
 }
 internal sealed class NativeActionLog:List<string>
 {
-    public new void Add(string message){if(Count>=256)RemoveAt(0);base.Add(message);DiagnosticLog.Record("action.recorded",new{message});NativeAppLog.Write(message);}
+    public new void Add(string message){if(Count>=256)RemoveAt(0);base.Add(message);DiagnosticLog.Record("action.recorded",new System.Text.Json.Nodes.JsonObject{["message"]=message});NativeAppLog.Write(message);}
 }

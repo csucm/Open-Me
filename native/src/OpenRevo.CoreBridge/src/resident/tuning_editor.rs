@@ -1,5 +1,11 @@
 //! On-demand tuning editor requests. Hardware applies use the existing session;
 //! preset edits only persist drafts. No editor work or file polling when hidden.
+#[cfg(test)]
+#[path = "tuning_contract_checks.rs"]
+mod tuning_contract_checks;
+#[cfg(test)]
+#[path = "custom_missing_contract_checks.rs"]
+mod custom_missing_contract_checks;
 use super::{FanPoint, HardwareSession, Outcome, Receipt, TuningProfile, TuningSnapshot};
 use crate::resident::{
     gpu::Offsets,
@@ -7,13 +13,117 @@ use crate::resident::{
 };
 use openrevo_core::system::{app_preferences::AppPreferences, config_io};
 use serde::{Deserialize, Serialize};
+use crate::transport_contract as contract;
 use serde_json::{json, Value};
+
+/// Unverified factory bytes are display evidence, never an admitted tuning
+/// baseline. The hardware caller retains every read and guard before projection.
+pub(crate) fn project_unverified_tuning(r: [u8; 9], names: Vec<String>) -> Value {
+    json!({"Baseline":"00000000-0000-0000-0000-000000000000","Unverified":{"Office":{"Pl1":r[0],"Pl2":r[1],"Pl4":r[2]},"Balance":{"Pl1":r[3],"Pl2":r[4],"Pl4":r[5]},"Turbo":{"Pl1":r[6],"Pl2":r[7],"Pl4":r[8]},"Presets":names}})
+}
 use std::{
     fs,
     io::Read,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
+// A baseline and one named editor action cross the actor queue; disk/import JSON stays at its boundary.
+pub(crate) struct TuningCommand {
+    baseline: String,
+    action: TuningAction,
+}
+enum SavePresetTarget {
+    Existing(String),
+    New(String),
+}
+enum TuningAction {
+    Read,
+    Apply(TuningProfile),
+    SetCeiling { limit: usize, watts: i32 },
+    SelectPreset(String),
+    CreatePreset(String),
+    SavePreset { target: SavePresetTarget, profile: TuningProfile },
+    RestorePreset(String),
+    RenamePreset { id: String, name: String, profile: TuningProfile },
+    ImportPreset { bytes: usize },
+    ExportPreset { id: Option<String>, profile: TuningProfile },
+    DeletePreset(String),
+    SaveDeclared(contract::PanelDeclaredProfile),
+    ApplyDeclared(contract::PanelDeclaredProfile),
+    OpenDirectory,
+}
+impl TuningCommand {
+    pub(crate) fn action_code(&self) -> i32 {
+        match &self.action {
+            TuningAction::Read => 1,
+            TuningAction::Apply(_) => 2,
+            TuningAction::SetCeiling { .. } => 3,
+            TuningAction::SelectPreset(_) => 4,
+            TuningAction::CreatePreset(_) => 5,
+            TuningAction::SavePreset { .. } => 6,
+            TuningAction::RestorePreset(_) => 7,
+            TuningAction::RenamePreset { .. } => 8,
+            TuningAction::ImportPreset { .. } => 9,
+            TuningAction::ExportPreset { .. } => 10,
+            TuningAction::DeletePreset(_) => 11,
+            TuningAction::SaveDeclared(_) => 12,
+            TuningAction::ApplyDeclared(_) => 13,
+            TuningAction::OpenDirectory => 14,
+        }
+    }
+}
+fn tuning_profile(profile: &contract::PanelTuningProfile) -> TuningProfile {
+    let curve = |points: &[contract::PanelFanPoint]| points.iter()
+        .map(|p| FanPoint { celsius: p.celsius, percent: p.percent }).collect();
+    TuningProfile {
+        pl1: profile.pl1, pl2: profile.pl2, pl4: profile.pl4,
+        temperature_enabled: profile.temperature_enabled, temperature_c: profile.temperature_c,
+        gpu_super_performance: profile.gpu_super_performance,
+        gpu_boost_enabled: profile.gpu_boost_enabled, gpu_boost_watts: profile.gpu_boost_watts,
+        gpu_base_watts: profile.gpu_base_watts,
+        offsets: profile.offsets.as_ref().map(|v| Offsets {
+            core_mhz: v.core_mhz, memory_mhz: v.memory_mhz,
+        }),
+        custom_fans: profile.custom_fans, cpu_curve: curve(&profile.cpu_curve),
+        gpu_curve: curve(&profile.gpu_curve), smooth_fans: profile.smooth_fans,
+        fan_step_ms: profile.fan_step_ms,
+    }
+}
+pub(crate) fn tuning_command(request: &contract::PanelTuningRequest) -> Option<TuningCommand> {
+    if !request.valid() { return None; }
+    let action = match request.action.0 {
+        1 => TuningAction::Read,
+        2 => TuningAction::Apply(tuning_profile(request.profile.as_ref()?)),
+        3 => TuningAction::SetCeiling {
+            limit: usize::try_from(request.limit?.0).ok()?, watts: request.watts?,
+        },
+        4 => TuningAction::SelectPreset(request.preset_id.as_ref()?.clone()),
+        5 => TuningAction::CreatePreset(request.name.as_ref()?.clone()),
+        6 => TuningAction::SavePreset {
+            target: match (&request.preset_id, &request.name) {
+                (Some(id), None) => SavePresetTarget::Existing(id.clone()),
+                (None, Some(name)) => SavePresetTarget::New(name.clone()),
+                _ => return None,
+            },
+            profile: tuning_profile(request.profile.as_ref()?),
+        },
+        7 => TuningAction::RestorePreset(request.preset_id.as_ref()?.clone()),
+        8 => TuningAction::RenamePreset {
+            id: request.preset_id.as_ref()?.clone(), name: request.name.as_ref()?.clone(),
+            profile: tuning_profile(request.profile.as_ref()?),
+        },
+        9 => TuningAction::ImportPreset { bytes: usize::try_from(request.bytes?).ok()? },
+        10 => TuningAction::ExportPreset {
+            id: request.preset_id.clone(), profile: tuning_profile(request.profile.as_ref()?),
+        },
+        11 => TuningAction::DeletePreset(request.preset_id.as_ref()?.clone()),
+        12 => TuningAction::SaveDeclared(request.declared.as_ref()?.clone()),
+        13 => TuningAction::ApplyDeclared(request.declared.as_ref()?.clone()),
+        14 => TuningAction::OpenDirectory,
+        _ => return None,
+    };
+    Some(TuningCommand { baseline: String::from(request.baseline.clone()), action })
+}
 const BUILTINS: [&str; 4] = [
     "preset_silent_beast",
     "preset_balance",
@@ -431,11 +541,23 @@ impl TuningEditor {
         state.validate(&p.profile, true)?;
         name(&p.name)?;
         let path = profile_file(&self.root, &p.id)?;
-        validate_directory(path.parent().ok_or("无效预设目录")?)?;
-        config_io::atomic_write_with_retry(
-            &path,
-            &serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?,
-        )
+        let content = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
+        self.prepare_profiles_directory()?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || meta.file_attributes() & 0x400 != 0 => {
+                return Err("预设不是普通文件".into());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        config_io::atomic_write_with_retry(&path, &content)
+    }
+    fn prepare_profiles_directory(&self) -> Result<(), String> {
+        let directory = self.root.join("profiles");
+        validate_directory(&directory)?;
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        validate_directory(&directory)
     }
     fn publish(&mut self, prefs: &mut Value, p: Preset) -> Result<(), String> {
         let id = p.id.clone();
@@ -512,13 +634,30 @@ impl TuningEditor {
         if let (Some(caps), Some(manifest)) = (&self.declared, &self.manifest) {
             let saved = &prefs["DeclaredTuning"];
             let saved = if saved["Manifest"] == *manifest {
-                let mut value = saved.clone();
+                // Saved is a public profile. Persisted Manifest/extension keys
+                // stay private; omitted values and explicit null remain distinct.
+                let mut value = json!({});
+                for key in ["Pl1", "Pl2", "Temperature", "CustomFans", "CpuCurve", "GpuCurve", "RestoreOnAc"] {
+                    if let Some(field) = saved.get(key) {
+                        value[key] = field.clone();
+                    }
+                }
                 for key in ["CpuCurve", "GpuCurve"] {
                     if !value[key]
                         .as_array()
                         .is_some_and(|a| a.len() == 8 && a.iter().all(|p| p.is_object()))
                     {
                         value[key] = json!(default_curve());
+                    } else {
+                        for point in value[key].as_array_mut().unwrap() {
+                            let mut observed = json!({});
+                            for field in ["Celsius", "Percent"] {
+                                if let Some(number) = point.get(field) {
+                                    observed[field] = number.clone();
+                                }
+                            }
+                            *point = observed;
+                        }
                     }
                 }
                 Some(value)
@@ -589,17 +728,13 @@ impl HardwareSession {
     pub fn tuning_editor_command(
         &mut self,
         editor: &mut TuningEditor,
-        request: &Value,
+        request: &TuningCommand,
         upload: Option<&[u8]>,
         prefs: &mut Value,
     ) -> Receipt {
-        let action = request["Action"].as_i64().unwrap_or(0);
-        if action != 1
-            && !editor.baseline.as_ref().is_some_and(|id| {
-                request["Baseline"]
-                    .as_str()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(id))
-            })
+        let action = &request.action;
+        if !matches!(action, TuningAction::Read)
+            && !editor.baseline.as_ref().is_some_and(|id| request.baseline.eq_ignore_ascii_case(id))
         {
             return Receipt::error(Outcome::Rejected, "调校读数已失效，请重新读取");
         }
@@ -609,7 +744,7 @@ impl HardwareSession {
         let mut configuration = false;
         let mut apply_warning = None;
         let result = (|| -> Result<Outcome, String> {
-            if action == 1 {
+            if matches!(action, TuningAction::Read) {
                 editor.reset();
                 self.tuning_baseline = None;
                 if self.active() && self.admission["declared_tuning"].is_object() {
@@ -647,9 +782,7 @@ impl HardwareSession {
                                 })
                             })
                             .unwrap_or_default();
-                        unverified = Some(
-                            json!({"Baseline":"00000000-0000-0000-0000-000000000000","Unverified":{"Office":{"Pl1":r[0],"Pl2":r[1],"Pl4":r[2]},"Balance":{"Pl1":r[3],"Pl2":r[4],"Pl4":r[5]},"Turbo":{"Pl1":r[6],"Pl2":r[7],"Pl4":r[8]},"Presets":names}}),
-                        );
+                        unverified = Some(project_unverified_tuning(r, names));
                         return Ok(Outcome::Applied);
                     }
                     Err(error) => return Err(error),
@@ -664,9 +797,11 @@ impl HardwareSession {
                 }
                 return Ok(Outcome::Applied);
             }
-            if matches!(action, 12 | 13) {
-                let p = editor.declared_profile(&request["Declared"])?;
-                if action == 12 {
+            if let TuningAction::SaveDeclared(profile) | TuningAction::ApplyDeclared(profile) = action {
+                // This is the existing persisted/manifest-qualified declared-profile boundary.
+                let profile = serde_json::to_value(profile).map_err(|e| e.to_string())?;
+                let p = editor.declared_profile(&profile)?;
+                if matches!(action, TuningAction::SaveDeclared(_)) {
                     configuration = true;
                     editor.save_settings(prefs, "DeclaredTuning", p)?;
                     return Ok(Outcome::ConfigurationSaved);
@@ -682,9 +817,8 @@ impl HardwareSession {
                 .clone()
                 .filter(|_| self.active() && self.supports("custom_tuning"))
                 .ok_or("当前调校通道不可用，请重新读取")?;
-            if action == 2 {
-                let profile: TuningProfile = serde_json::from_value(request["Profile"].clone())
-                    .map_err(|e| e.to_string())?;
+            if let TuningAction::Apply(profile) = action {
+                let profile = profile.clone();
                 let result = self.apply_tuning(
                     editor.baseline.as_deref().ok_or("缺少调校基线")?,
                     profile.clone(),
@@ -702,18 +836,12 @@ impl HardwareSession {
                 }
                 return Err(result.message.unwrap_or_else(|| "调校应用未完成".into()));
             }
-            if action == 3 {
+            if let TuningAction::SetCeiling { limit, watts } = action {
                 if !state.cpu_tuning {
                     return Err("本机未开放CPU调校".into());
                 }
-                let index = request["Limit"]
-                    .as_u64()
-                    .filter(|v| *v <= 2)
-                    .ok_or("无效功耗项")? as usize;
-                let watts = request["Watts"]
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or("无效功耗值")?;
+                let index = *limit;
+                let watts = *watts;
                 let (min, _, max) = state.ceiling_range(index);
                 if !(min..=max).contains(&watts) {
                     return Err("软件上限超出本机范围".into());
@@ -734,11 +862,21 @@ impl HardwareSession {
                 editor.classic = Some(next);
                 return Ok(Outcome::ConfigurationSaved);
             }
-            let id = request["PresetId"].as_str();
-            let title = request["Name"].as_str();
+            let (id, title, profile) = match action {
+                TuningAction::SelectPreset(id) | TuningAction::RestorePreset(id)
+                | TuningAction::DeletePreset(id) => (Some(id.as_str()), None, None),
+                TuningAction::CreatePreset(title) => (None, Some(title.as_str()), None),
+                TuningAction::SavePreset { target, profile } => match target {
+                    SavePresetTarget::Existing(id) => (Some(id.as_str()), None, Some(profile)),
+                    SavePresetTarget::New(title) => (None, Some(title.as_str()), Some(profile)),
+                },
+                TuningAction::RenamePreset { id, name, profile } =>
+                    (Some(id.as_str()), Some(name.as_str()), Some(profile)),
+                TuningAction::ExportPreset { id, profile } => (id.as_deref(), None, Some(profile)),
+                _ => (None, None, None),
+            };
             let preset_draft = |editor: &TuningEditor| -> Result<Preset, String> {
-                let profile: TuningProfile = serde_json::from_value(request["Profile"].clone())
-                    .map_err(|e| e.to_string())?;
+                let profile = profile.ok_or("缺少调校草稿")?.clone();
                 state.validate(&profile, true)?;
                 if let Some(id) = id {
                     let mut p = editor.find(id)?;
@@ -758,25 +896,23 @@ impl HardwareSession {
                     })
                 }
             };
-            if action == 10 {
+            if matches!(action, TuningAction::ExportPreset { .. }) {
                 let p = preset_draft(editor)?;
                 exported = Some(export(&p)?);
                 exported_name = Some(p.name);
                 return Ok(Outcome::Applied);
             }
-            if action == 14 {
-                let path = editor.root.join("profiles");
-                validate_directory(&path)?;
-                fs::create_dir_all(path).map_err(|e| e.to_string())?;
+            if matches!(action, TuningAction::OpenDirectory) {
+                editor.prepare_profiles_directory()?;
                 return Ok(Outcome::Applied);
             }
             match action {
-                4 => {
+                TuningAction::SelectPreset(_) => {
                     let p = editor.find(id.ok_or("缺少预设标识")?)?;
                     configuration = true;
                     editor.select(prefs, Some(p.id))?;
                 }
-                5 => {
+                TuningAction::CreatePreset(_) => {
                     let mut p = editor
                         .defaults
                         .iter()
@@ -802,14 +938,14 @@ impl HardwareSession {
                     editor.save(&p, &state)?;
                     editor.publish(prefs, p)?;
                 }
-                6 | 8 => {
+                TuningAction::SavePreset { .. } | TuningAction::RenamePreset { .. } => {
                     let p = preset_draft(editor)?;
                     state.validate(&p.profile, true)?;
                     configuration = true;
                     editor.save(&p, &state)?;
                     editor.publish(prefs, p)?;
                 }
-                7 => {
+                TuningAction::RestorePreset(_) => {
                     let mut p = editor
                         .defaults
                         .iter()
@@ -822,9 +958,9 @@ impl HardwareSession {
                     editor.save(&p, &state)?;
                     editor.publish(prefs, p)?;
                 }
-                9 => {
+                TuningAction::ImportPreset { bytes } => {
                     let b = upload.ok_or("方案文件传输不完整")?;
-                    if b.len() > 1024 * 1024 || request["Bytes"].as_u64() != Some(b.len() as u64) {
+                    if b.len() > 1024 * 1024 || *bytes != b.len() {
                         return Err("方案文件长度无效".into());
                     };
                     let v: Value = parse(b)?;
@@ -865,7 +1001,7 @@ impl HardwareSession {
                     editor.save(&p, &state)?;
                     editor.publish(prefs, p)?;
                 }
-                11 => {
+                TuningAction::DeletePreset(_) => {
                     let p = editor.find(id.ok_or("缺少预设标识")?)?;
                     if p.built_in || BUILTINS.contains(&p.id.as_str()) {
                         return Err("内置方案不可删除".into());
@@ -916,7 +1052,7 @@ impl HardwareSession {
         receipt
     }
     pub fn select_saved_custom(&mut self, editor: &mut TuningEditor, prefs: &mut Value) -> Receipt {
-        let read = json!({"Action":1});
+        let read = TuningCommand { baseline: String::new(), action: TuningAction::Read };
         let mut result = self.tuning_editor_command(editor, &read, None, prefs);
         if !matches!(result.outcome, Outcome::Applied) {
             return result;

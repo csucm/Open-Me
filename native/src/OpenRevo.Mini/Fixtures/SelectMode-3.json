@@ -1,0 +1,112 @@
+{
+  "Version": 15,
+  "Kind": 4,
+  "RequestId": 1,
+  "Snapshot": {
+    "Revision": 10,
+    "Ready": true,
+    "Active": true,
+    "Mode": 3,
+    "CanSelectMode": true,
+    "CanSetBatteryLimit": true,
+    "CanToggleFanBoost": true,
+    "BatteryLimit": 80,
+    "FanBoost": false,
+    "RequestedFanBoost": false,
+    "KeepAwake": false,
+    "WaitingForTakeover": false,
+    "Gpu": {
+      "Fresh": false,
+      "Declared": true,
+      "FirmwareMode": 2,
+      "RuntimeMode": 2,
+      "RestartPending": false,
+      "Integrated": true,
+      "Hybrid": true,
+      "Discrete": true
+    },
+    "Switches": {
+      "Camera": true,
+      "Microphone": true,
+      "WinLock": false,
+      "Wifi": null,
+      "Bluetooth": null,
+      "Touchpad": true,
+      "FnLock": null,
+      "CameraAvailable": true
+    },
+    "Display": {
+      "Hertz": 165,
+      "Rates": [
+        60,
+        165
+      ],
+      "Brightness": 60,
+      "Active": true,
+      "Width": 2560,
+      "Height": 1600,
+      "Device": "OFFLINE",
+      "Panel": "离线内屏"
+    },
+    "RunningBackgroundPlugins": 0,
+    "Osd": {
+      "Enabled": true,
+      "Appearance": {
+        "Theme": "cinema",
+        "Scale": 100,
+        "Position": "bottom-center",
+        "Motion": "normal"
+      }
+    },
+    "PluginRevision": 0,
+    "Preferences": {
+      "Theme": 1,
+      "SampleSeconds": 2,
+      "WakeMode": "mini",
+      "MiniAutoHide": false,
+      "BatteryOverride": false
+    },
+    "Layouts": {
+      "Overview": [
+        "cpu",
+        "gpu",
+        "performance",
+        "battery",
+        "display"
+      ],
+      "Mini": {
+        "Top": [
+          "performance",
+          "battery",
+          "gpu",
+          "refresh",
+          "brightness",
+          "keyboard"
+        ],
+        "Quick": [
+          "touchpad",
+          "win",
+          "fn",
+          "camera",
+          "mic",
+          "osd"
+        ]
+      },
+      "MiniIssue": null
+    },
+    "LowRefreshOnBattery": false,
+    "Device": {
+      "Board": "OFFLINE · 合成机型",
+      "Product": "协议夹具",
+      "Processor": "合成 CPU",
+      "Declared": true,
+      "IntegratedOnly": false,
+      "SupportsCustomTuning": true,
+      "SupportsFnLock": true,
+      "CanSendFnLock": false,
+      "SupportsTouchpad": true
+    }
+  },
+  "Outcome": 2,
+  "Message": "离线样本：狂暴已回读确认"
+}

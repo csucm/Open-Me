@@ -1,6 +1,6 @@
 //! Battery policy owns the configured target and the last verified EC reading.
 //! Other controls use their own snapshots and do not depend on these registers.
-use super::{startup_factory_mode::Device, ControlState, HardwareSession, Outcome, Receipt};
+use super::{startup_factory_mode::Device, ControlState, DeviceExecution, HardwareSession, Outcome, PersistenceFact, PersistenceTarget, Receipt, SettlementFacts};
 use crate::{
     native_admission,
     resident::platform::{validate_directory, OperationLock},
@@ -16,6 +16,9 @@ use std::{
 };
 
 const FILE: &str = "battery-limit.json";
+#[cfg(test)]
+#[path = "battery_contract_checks.rs"]
+mod contract_checks;
 #[derive(Deserialize, Serialize)]
 struct Target {
     schema: u8,
@@ -281,6 +284,7 @@ impl HardwareSession {
         }
         let mut observed = None;
         let mut attempted = false;
+        let mut readback_confirmed = false;
         let result = (|| {
             let _lock = OperationLock::enter()?;
             self.guard()?;
@@ -311,7 +315,7 @@ impl HardwareSession {
                 }
                 return Err("限充阈值已复位，缺少同设备已确认的限充设置".into());
             };
-            self.apply_battery(&control, &before, target.percent, true, &mut attempted)?;
+            self.apply_battery(&control, &before, target.percent, true, &mut attempted, &mut readback_confirmed)?;
             Ok(Outcome::ReadbackConfirmed)
         })();
         self.finish_battery(result, attempted, observed)
@@ -320,6 +324,7 @@ impl HardwareSession {
     pub(super) fn set_classic_battery(&mut self, percent: u8) -> Receipt {
         let mut observed = None;
         let mut attempted = false;
+        let mut readback_confirmed = false;
         let result = (|| {
             let _lock = OperationLock::enter()?;
             self.ready("battery")?;
@@ -345,23 +350,43 @@ impl HardwareSession {
             if !supported {
                 return Err("当前限充状态不符合受支持的控制协议".into());
             }
-            self.apply_battery(&control, &before, percent, false, &mut attempted)?;
+            self.apply_battery(&control, &before, percent, false, &mut attempted, &mut readback_confirmed)?;
             Ok(Outcome::ReadbackConfirmed)
         })();
-        let mut receipt = self.finish_battery(result, attempted, observed);
-        if matches!(receipt.outcome, Outcome::ReadbackConfirmed) {
-            if let Err(error) = self
+        let device = if readback_confirmed { DeviceExecution::ReadbackConfirmed }
+            else if attempted { DeviceExecution::Unknown } else { DeviceExecution::Rejected };
+        let mut receipt = self.finish_battery(result, attempted, observed)
+            .with_facts(SettlementFacts::completed(device, PersistenceFact::NotAttempted));
+        // An audit failure after readback retains the old Unknown/stop and must
+        // not start a target save merely because a readback was observed.
+        if matches!(receipt.facts().map(|f| f.device), Some(DeviceExecution::ReadbackConfirmed))
+            && matches!(receipt.effective_outcome(), Outcome::ReadbackConfirmed) {
+            let mut persistence = PersistenceFact::Failed {
+                target: PersistenceTarget::BatteryTargetFile, write_attempted: false,
+            };
+            let saved = self
                 .state
                 .as_ref()
                 .ok_or_else(|| "缺少接管快照".to_string())
                 .and_then(|control| Target::for_device(control, percent))
-                .and_then(|target| target.save(&self.root))
-            {
-                let _ = self.audit("battery-target-save-failed", json!({"error":error}));
-                receipt.warning = Some("限充已回读确认，但无法保存目标供下次恢复".into());
-            }
+                .and_then(|target| {
+                    persistence = PersistenceFact::Failed {
+                        target: PersistenceTarget::BatteryTargetFile, write_attempted: true,
+                    };
+                    target.save(&self.root)
+                });
+            if saved.is_ok() { persistence = PersistenceFact::Saved(PersistenceTarget::BatteryTargetFile); }
+            receipt.record_persistence(persistence);
+            self.finish_target_save(&mut receipt, saved);
         }
         receipt
+    }
+
+    fn finish_target_save(&self, receipt: &mut Receipt, saved: Result<(), String>) {
+        if let Err(error) = saved {
+            let _ = self.audit("battery-target-save-failed", json!({"error":error}));
+            receipt.warning = Some("限充已回读确认，但无法保存目标供下次恢复".into());
+        }
     }
 
     // Caller owns the existing operation queue and operation lock.
@@ -372,6 +397,7 @@ impl HardwareSession {
         percent: u8,
         restoring: bool,
         attempted: &mut bool,
+        readback_confirmed: &mut bool,
     ) -> Result<(), String> {
         let desired = before.desired(percent);
         let selector_can_revert =
@@ -407,6 +433,7 @@ impl HardwareSession {
         {
             return Err(format!("限充回读未确认：{}", after.audit_sample()));
         }
+        *readback_confirmed = true;
         self.state = Some(after_control.clone());
         self.battery_state = Some(after.clone());
         self.admission["capabilities"]["battery"] = json!(after.supported(&after_control));

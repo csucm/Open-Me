@@ -5,7 +5,9 @@ namespace OpenRevo.Native;
 
 public sealed partial class MainWindow
 {
-    private CheckBox StartupCheckBox()
+    
+#if !RESIDENT_PANEL_HOST
+private CheckBox StartupCheckBox()
     {
         var box = new CheckBox { Content = "开机自启", FontSize = 12, MinWidth = 0 };
         try { box.IsChecked = StartupRegistration.IsEnabled(); }
@@ -17,4 +19,6 @@ public sealed partial class MainWindow
         };
         return box;
     }
+#endif
+
 }

@@ -72,8 +72,9 @@ internal static class PaintPageSchema
                 new("settings-0-0","应用主题","保存后保持选择。","select",""),
                 new("settings-0-1","唤醒面板形态","","select",""),
                 new("settings-0-2","mini 点击外部收起","完整面板不受影响。","toggle",""),
-                new("settings-0-4","动效速度","支持更快、更慢或关闭。Windows 减少动画优先。","select",""),
+                new("settings-0-4","面板切换动效","调整完整面板与迷你面板之间的切换。总览磁贴跟随 Windows 动画设置。","select",""),
                 new("settings-0-3","OSD 屏幕提示","风格、大小、位置与预览","link",""),
+                new("settings-0-6","托盘内容","显示、隐藏和排列快捷操作","link",""),
                 new("settings-0-5","小面板自定义","排列磁贴与六个快捷位置","link",""),
             ]),
             new("运行与设备","power",1,false,[
@@ -89,8 +90,8 @@ internal static class PaintPageSchema
                 new("settings-2-2","修复 / 重置计划","先备份，再重建内置计划。","button",""),
             ]),
             new("数据与诊断","settings",1,false,[
-                new("settings-3-0","数据存储管理","打开目录、迁移与清除","link",""),
-                new("settings-3-1","诊断与日志","导出诊断、额外调试日志","link",""),
+                new("settings-3-0","数据存储管理","安装目录内保存、打开与清除","link",""),
+                new("settings-3-1","诊断与日志","诊断导出、更新安装记录与调试日志","link",""),
                 new("settings-3-2","后台与托盘","关闭窗口后继续运行。","button",""),
                 new("settings-3-3","退出程序","退出后释放防休眠状态。","button",""),
             ]),
@@ -114,27 +115,29 @@ internal static class PaintPageSchema
         ],
         ["storage"]=[
             new("当前存储","settings",2,false,[
-                new("storage-0-0","数据目录","正式产品显示完整路径；预览不读取本机目录。","status",""),
+                new("storage-0-0","数据目录","固定保存在安装目录的 data 子目录。","status",""),
                 new("storage-0-1","打开目录","","button",""),
-                new("storage-0-2","迁移存储","复制并校验，保留原目录；重启后使用新目录。","button",""),
             ]),
             new("重置本版数据","settings",2,false,[
-                new("storage-1-0","清除数据","配置、方案和诊断移到相邻备份后退出。","button",""),
+                new("storage-1-0","清除数据","配置、方案和诊断备份到安装目录内，再退出程序。","button",""),
                 new("storage-1-1","保留范围","不删除官方控制台数据，不取消 Windows 自启任务，不重置硬件档位。","status",""),
             ]),
         ],
         ["diagnostics"]=[
             new("诊断报告","settings",2,false,[
-                new("diagnostics-0-0","导出范围","设备信息、运行状态、异常和审计；按现有导出实现。","status",""),
+                new("diagnostics-0-0","导出范围","均脱敏；标准诊断保留运行、异常和审计，完整诊断另含调试日志。","select",""),
                 new("diagnostics-0-1","打开默认目录","","button",""),
                 new("diagnostics-0-2","选择位置并导出","取消选择不产生文件。","button",""),
                 new("diagnostics-0-3","提交 Bug","在 GitHub 填写问题并上传日志文件。","button",""),
+            ]),
+            new("更新与安装日志","settings",2,false,[
+                new("diagnostics-3-0","下载与安装日志","查看更新下载、校验和安装过程的记录。","button",""),
             ]),
             new("额外调试日志","settings",1,false,[
                 new("diagnostics-1-0","日志等级","","select",""),
                 new("diagnostics-1-1","模块过滤","","select",""),
                 new("diagnostics-1-2","查看日志","","button",""),
-                new("diagnostics-1-3","关闭隐藏","仅隐藏额外调试区域，基础诊断继续保留。","button",""),
+                new("diagnostics-1-3","关闭调试日志","等级置为关闭；该区域始终保留。","button",""),
             ]),
             new("机型形态与能力预览","display",1,false,[
                 new("diagnostics-2-0","开发者预览","","select",""),

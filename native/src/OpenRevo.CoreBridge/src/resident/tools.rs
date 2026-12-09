@@ -1,4 +1,7 @@
 //! Existing managed file/update tools run briefly on demand; they own no hardware runtime.
+//! The caller owns request/worker lifetime; Tools owns file/update execution.
+//! Preserve operation-specific cancellation and errors: context can be committing
+//! storage, while update-install intentionally outlives the resident's job.
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
@@ -186,7 +189,7 @@ pub fn context() -> Result<Value, String> {
     let result = call(
         "context",
         json!({}),
-        Some(Duration::from_secs(30)),
+        None, // First launch can finish a verified data import; never kill it mid-commit.
         None,
         |_| {},
     )?;

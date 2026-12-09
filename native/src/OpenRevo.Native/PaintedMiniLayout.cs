@@ -1,8 +1,16 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
@@ -10,7 +18,13 @@ namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private MiniLayoutRead? miniLayoutRead;
-    private MiniLayout MiniSaved => (miniLayoutRead ??= MiniLayout.Load()).Layout;
+    
+#if RESIDENT_PANEL_HOST
+private MiniLayout MiniSaved => (miniLayoutRead ?? new(MiniLayout.Default, null)).Layout;
+#else
+private MiniLayout MiniSaved => (miniLayoutRead ??= MiniLayout.Load()).Layout;
+#endif
+
     private static string MiniName(string id) => id switch
     {
         "performance" => "性能模式", "gpu" => "显卡模式", "refresh" => "屏幕刷新率", "brightness" => "屏幕亮度",
@@ -23,7 +37,14 @@ public sealed partial class MainWindow
 
     // Availability for the catalogue is deliberately independent of action readiness.
     // Only an identified, ready declaration can exclude a hardware feature.
-    private bool MiniSupported(string id)
+    
+#if RESIDENT_PANEL_HOST
+private bool MiniSupported(string id)
+    {
+        return ResidentMiniSupported(id);
+    }
+#else
+private bool MiniSupported(string id)
     {
         if (uiReviewMode) return true;
         if (residentClient != null) return ResidentMiniSupported(id);
@@ -37,6 +58,8 @@ public sealed partial class MainWindow
             "touchpad" => hardware.SupportsTouchpad, _ => true
         };
     }
+#endif
+
     private string MiniAvailability(string id)
     {
         if (!MiniSupported(id)) return "当前机型不支持 · 布局记录保留";
@@ -61,7 +84,128 @@ public sealed partial class MainWindow
     private PaintButton MiniButton(string name, Func<Task> action, bool readOnly, bool hardwareAction = true) =>
         readOnly ? new PaintButton(name) : PB(name, action, hardwareAction);
 
-    private FrameworkElement PaintMiniTile(string id, bool readOnly = false)
+    
+#if RESIDENT_PANEL_HOST
+private FrameworkElement PaintMiniTile(string id, bool readOnly = false)
+    {
+        switch (id)
+        {
+            case "performance":
+                return MiniGroup("performance", () => "性能模式：" + PerformanceName, () => "CPU " + (temperature.Cpu?.ToString() ?? "—") + "°C · fans " + (ec.CpuFan?.ToString() ?? "—") + " RPM", PaintModes(true, readOnly: readOnly));
+            case "gpu":
+                return MiniGroup("gpu", () => PaintIntegratedOnly ? "显卡模式：集成显卡" : "显卡模式：" + gpuModeLabel, () => PaintIntegratedOnly ? "" : "GPU " + (temperature.Gpu?.ToString() ?? "—") + "°C · fans " + (ec.GpuFan?.ToString() ?? "—") + " RPM", PaintModes(true, true, readOnly));
+            case "refresh":
+                var rates = new List<FrameworkElement>();
+                var low = MiniButton("拔电低刷", async () =>
+                {
+                    {
+                        await ToggleResidentLowRefreshAsync();
+                        return;
+                    }
+                }, readOnly, false);
+                low.Padding = new(3);
+                low.MinHeight = 30;
+                rates.Add(low);
+                paintBindings.Add(() =>
+                {
+                    low.Selected = lowRefreshOnBattery;
+                    low.IsEnabled = !PanelActionBusy(PanelOperation.Desktop, typeof(PanelSetLowRefresh));
+                });
+                foreach (bool high in new[]
+                {
+                    false,
+                    true
+                }
+
+                )
+                {
+                    int hz = 0;
+                    string fallback = high ? "最高刷新率" : "最低刷新率";
+                    var label = Paint.Text(fallback);
+                    var b = MiniButton(fallback, () => ChangeRefresh(hz), readOnly);
+                    b.Content = label;
+                    b.MinHeight = 30;
+                    b.Padding = new(3);
+                    paintBindings.Add(() =>
+                    {
+                        hz = displayState?.Rates is { Length: > 0 } values ? (high ? values.Max() : values.Min()) : 0;
+                        string text = hz > 0 ? $"{hz} Hz" : fallback;
+                        if (label.Text != text)
+                        {
+                            label.Text = text;
+                            AutomationProperties.SetName(b, text);
+                        }
+
+                        b.IsEnabled = hz > 0 && displayState?.Active == true && !displayBusy;
+                        b.Selected = displayState?.Hertz == hz;
+                    });
+                    rates.Add(b);
+                }
+
+                return MiniGroup("display", () => "屏幕刷新率：" + (DisplayedRefreshHertz?.ToString() ?? "—") + " Hz", () => DisplayedRefreshPanel ?? "内置屏待识别", PaintColumns(rates.ToArray()));
+            case "brightness":
+                var presets = Paint.Inline(4);
+                foreach (int n in new[]
+                {
+                    25,
+                    60,
+                    100
+                }
+
+                )
+                {
+                    string label = n == 25 ? "暗光25%" : n == 60 ? "室内60%" : "户外100%";
+                    var b = MiniButton(label, () => SetCompactBrightness(n), readOnly);
+                    b.MinHeight = 23;
+                    b.Padding = new(4, 1, 4, 1);
+                    b.Content = Paint.Text(label, 12);
+                    paintBindings.Add(() => b.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy && !residentExiting);
+                    presets.Children.Add(b);
+                }
+
+                var brightness = new PaintSlider("屏幕亮度", 10, 100, screenBrightness ?? 100, 1, readOnly ? null : async v =>
+                {
+                    await SetCompactBrightness((int)v, coalesce: true);
+                });
+                AttachFinalRangeCommit(brightness,"display-1-0");
+                paintBindings.Add(() =>
+                {
+                    brightness.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy && !residentExiting;
+                    brightness.Value = DisplayedScreenBrightness ?? 100;
+                });
+                return Paint.Card(Paint.Stack(0, Paint.Between(Paint.Inline(6, Paint.Icon("brightness", 24), PT(() => "屏幕亮度：" + (DisplayedScreenBrightness?.ToString() ?? "—") + "%", 12, true)), presets, 4), brightness), 7, 12);
+            case "keyboard":
+                return PaintMiniLighting(readOnly);
+            case "battery":
+                var charge = new List<FrameworkElement>();
+                foreach (var(name, cap)in new[]
+                {
+                    ("工作站", 60),
+                    ("平衡", 80),
+                    ("长效", 100)
+                }
+
+                )
+                {
+                    var b = MiniButton(name, () => SetChargeLimit(cap), readOnly);
+                    b.MinHeight = 30;
+                    b.Padding = new(4);
+                    b.Content = Paint.Text(name, 12);
+                    paintBindings.Add(() =>
+                    {
+                        b.IsEnabled = PanelHardwareActive && PanelSupportsBattery && !PanelHardwareActionBusy(PanelOperation.SetBatteryLimit);
+                        b.Selected = PanelBatteryLimit == cap;
+                    });
+                    charge.Add(b);
+                }
+
+                return MiniGroup("battery", () => "电池健康", () => PanelBatteryLimit is int n ? "上限 " + n + "%" : "上限 —", PaintColumns(charge.ToArray()));
+            default:
+                throw new ArgumentOutOfRangeException(nameof(id));
+        }
+    }
+#else
+private FrameworkElement PaintMiniTile(string id, bool readOnly = false)
     {
         switch (id)
         {
@@ -110,10 +254,11 @@ public sealed partial class MainWindow
                 {
                     string label = n == 25 ? "暗光25%" : n == 60 ? "室内60%" : "户外100%";
                     var b = MiniButton(label, () => SetCompactBrightness(n), readOnly); b.MinHeight = 23; b.Padding = new(4, 1, 4, 1); b.Content = Paint.Text(label, 12);
-                    paintBindings.Add(() => b.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy); presets.Children.Add(b);
+                    paintBindings.Add(() => b.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy && !residentExiting); presets.Children.Add(b);
                 }
                 var brightness = new PaintSlider("屏幕亮度", 10, 100, screenBrightness ?? 100, 1, readOnly ? null : async v => { if (!uiReviewMode) await SetCompactBrightness((int)v, coalesce: true); });
-                paintBindings.Add(() => { brightness.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy; brightness.Value = DisplayedScreenBrightness ?? 100; });
+                AttachFinalRangeCommit(brightness,"display-1-0");
+                paintBindings.Add(() => { brightness.IsEnabled = displayState?.Active == true && screenBrightness.HasValue && !displayBusy && !residentExiting; brightness.Value = DisplayedScreenBrightness ?? 100; });
                 return Paint.Card(Paint.Stack(0, Paint.Between(Paint.Inline(6, Paint.Icon("brightness", 24), PT(() => "屏幕亮度：" + (DisplayedScreenBrightness?.ToString() ?? "—") + "%", 12, true)), presets, 4), brightness), 7, 12);
             case "keyboard": return PaintMiniLighting(readOnly);
             case "battery":
@@ -133,6 +278,8 @@ public sealed partial class MainWindow
             default: throw new ArgumentOutOfRangeException(nameof(id));
         }
     }
+#endif
+
     private void RenderPaintedMini()
     {
         page.Spacing = 6; page.Padding = new(12, 4, 12, 6);

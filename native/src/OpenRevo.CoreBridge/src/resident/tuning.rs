@@ -1,6 +1,15 @@
 //! Classic tuning belongs to the same session and actor as factory commands.
 //! Normal entry preserves the boost state; an incomplete transaction requests
 //! forced cooling and faults the session instead of continuing later writes.
+#[cfg(test)]
+#[test]
+fn tuning_temperature_contract() {
+    let source: serde_json::Value = serde_json::from_str(include_str!("../../../../contracts/tuning-profile/v1/cases.json")).unwrap();
+    for c in source["TemperatureCases"].as_array().unwrap() {
+        assert_eq!(serde_json::json!(encode_temperature(c["Amd"]==true,c["TjMax"].as_i64().unwrap() as i32,
+            c["Enabled"]==true,c["Target"].as_i64().unwrap() as i32,c["Factory"].as_u64().unwrap() as u8)),c["Expected"]);
+    }
+}
 use super::{read, ControlState, HardwareSession, Outcome, PerformanceState, Receipt};
 use crate::native_admission as admission;
 use crate::resident::{
@@ -8,8 +17,9 @@ use crate::resident::{
     platform::{ac_online, OperationLock},
 };
 use openrevo_core::driver::wmi_ec::{
-    wmi_modify_ec, ADDR_CUSTOM_MODE, ADDR_CUSTOM_PL1, ADDR_CUSTOM_PL2, ADDR_CUSTOM_PL4,
-    ADDR_FAN_BOOST_CLAMP, FAN_BOOST_CLAMP_BIT,
+    wmi_batch_read_ec_checked, wmi_modify_ec, ADDR_CUSTOM_MODE, ADDR_CUSTOM_PL1, ADDR_CUSTOM_PL2,
+    ADDR_CUSTOM_PL4, ADDR_FAN_BOOST_CLAMP, ADDR_FAN_ISOLATED, ADDR_MODE_INDEX, ADDR_TURBO_PL1,
+    ADDR_TURBO_PL2, ADDR_TURBO_PL4, FAN_BOOST_CLAMP_BIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -185,8 +195,54 @@ fn encode_temperature(amd: bool, tj_max: i32, enabled: bool, target: i32, factor
 }
 const TUNING_CLAMP_MASK: u8 = 0xb0;
 
+fn read_live_cpu_limits() -> Result<[u8; 3], String> {
+    let values = wmi_batch_read_ec_checked(&[ADDR_CUSTOM_PL1, ADDR_CUSTOM_PL2, ADDR_CUSTOM_PL4])
+        .map_err(|address| format!("CPU 功耗寄存器读取未确认 ({address:#06x})"))?;
+    values.try_into().map_err(|_| "CPU 功耗寄存器读取不完整".into())
+}
+
 fn valid_live_cpu_limits([pl1, pl2, pl4]: [u8; 3]) -> bool {
     pl1 >= 15 && pl1 <= pl2 && u16::from(pl4) >= u16::from(pl2) + 20
+}
+
+fn factory_cpu_seed(live: [u8; 3], turbo: [u8; 3], factory_turbo: bool) -> Option<[u8; 3]> {
+    (factory_turbo && live == [0; 3] && valid_live_cpu_limits(turbo)).then_some(turbo)
+}
+
+fn verify_factory_cpu_staging(
+    performance: &PerformanceState,
+    live: [u8; 3],
+    turbo: [u8; 3],
+) -> Result<(), String> {
+    let sample = wmi_batch_read_ec_checked(&[
+        ADDR_CUSTOM_MODE,
+        ADDR_MODE_INDEX,
+        ADDR_FAN_ISOLATED,
+        ADDR_FAN_BOOST_CLAMP,
+        ADDR_CUSTOM_PL1,
+        ADDR_CUSTOM_PL2,
+        ADDR_CUSTOM_PL4,
+        ADDR_TURBO_PL1,
+        ADDR_TURBO_PL2,
+        ADDR_TURBO_PL4,
+    ])
+    .map_err(|address| format!("原厂 CPU 功耗暂存读取未确认 ({address:#06x})"))?;
+    let expected = [
+        performance.custom,
+        performance.index,
+        performance.isolated,
+        performance.clamp,
+        live[0],
+        live[1],
+        live[2],
+        turbo[0],
+        turbo[1],
+        turbo[2],
+    ];
+    if sample != expected {
+        return Err("原厂档状态或 CPU 功耗暂存回读不一致".into());
+    }
+    Ok(())
 }
 
 fn tuning_fans(current: &PerformanceState, p: &TuningProfile) -> Result<PerformanceState, String> {
@@ -255,12 +311,12 @@ impl HardwareSession {
         }
         let cpu = self.admission["classic_cpu_tuning"] != false;
         let integrated = self.admission["discrete_gpu"] == false;
-        let addresses = [
-            1923, 1924, 1925, 1926, 1859, 1861, 1862, 1860, 1959, 1960, 1961, 2010, 1844, 1845,
-            1846, 1840, 1841, 1842,
-        ];
+        let addresses = [1926, 1859, 1861, 1862, 1860, 1959, 1960, 1961, 2010, 1844, 1845, 1846, 1840, 1841, 1842];
         let mut registers = [0; 18];
-        for (index, address) in addresses.into_iter().enumerate() {
+        if cpu {
+            registers[..3].copy_from_slice(&read_live_cpu_limits()?);
+        }
+        for (index, address) in (3..).zip(addresses) {
             if (4..8).contains(&index) {
                 if !integrated {
                     registers[index] = read(address)?;
@@ -358,11 +414,25 @@ impl HardwareSession {
                 });
             }
             before.validate(&profile, false)?;
-            if before.cpu_tuning
-                && !valid_live_cpu_limits([before.registers[0], before.registers[1], before.registers[2]])
-            {
-                return Err("当前 CPU 功耗组合未确认，未进入极客档".into());
-            }
+            let live = [before.registers[0], before.registers[1], before.registers[2]];
+            let seed = if before.cpu_tuning && !valid_live_cpu_limits(live) {
+                let turbo = [before.registers[8], before.registers[9], before.registers[10]];
+                let factory_turbo = replace_oem
+                    && self.admission["cpu_encoding"] == "intel_offset"
+                    && before.performance.mode(Some(&root)) == 3;
+                let Some(seed) = factory_cpu_seed(live, turbo, factory_turbo) else {
+                    let _ = self.audit("custom-tuning-cpu-baseline-failed", json!({
+                        "project":root.project,"platform":root.platform,
+                        "customModeRegister":before.performance.custom,"modeIndexRegister":before.performance.index,
+                        "isolatedRegister":before.performance.isolated,
+                        "livePlWatts":live,"targetPlWatts":[profile.pl1,profile.pl2,profile.pl4],
+                    }));
+                    return Err("当前 CPU 功耗组合未确认，未进入极客档".into());
+                };
+                Some(seed)
+            } else {
+                None
+            };
             self.check_tuning_power()?;
             let mut target = tuning_fans(&before.performance, &profile)?;
             if !target.recognized(false) {
@@ -389,6 +459,27 @@ impl HardwareSession {
                 json!({"before":before,"profile":profile}),
             )?;
             self.check_tuning_power()?;
+            if let Some(seed) = seed {
+                // Seed only the inactive custom limits. The original turbo profile
+                // is still selected and the requested draft is applied after entry.
+                self.check_root(&ControlState::read()?)?;
+                verify_factory_cpu_staging(old, live, seed)?;
+                let mut staged = live;
+                attempted = true;
+                let addresses = [ADDR_CUSTOM_PL1, ADDR_CUSTOM_PL2, ADDR_CUSTOM_PL4];
+                for (index, address) in addresses.into_iter().enumerate() {
+                    self.controls(root.project, &[(address, seed[index], 0)])?;
+                    staged[index] = seed[index];
+                    verify_factory_cpu_staging(old, staged, seed)?;
+                }
+                self.audit("custom-tuning-factory-cpu-seed-confirmed", json!({
+                    "project":root.project,"platform":root.platform,"livePlWatts":staged,
+                    "customModeRegister":old.custom,"modeIndexRegister":old.index,
+                }))?;
+                self.check_tuning_power()?;
+                self.check_root(&ControlState::read()?)?;
+                verify_factory_cpu_staging(old, seed, seed)?;
+            }
             attempted = true;
             self.controls(
                 root.project,
@@ -420,11 +511,7 @@ impl HardwareSession {
                 );
                 // The mode flag is now set. Keep every intermediate limit
                 // combination valid if the firmware applies writes immediately.
-                let current = [
-                    read(ADDR_CUSTOM_PL1)?,
-                    read(ADDR_CUSTOM_PL2)?,
-                    read(ADDR_CUSTOM_PL4)?,
-                ];
+                let current = read_live_cpu_limits()?;
                 if !valid_live_cpu_limits(current) {
                     return Err("切入极客档后 CPU 功耗组合未确认".into());
                 }
@@ -572,6 +659,18 @@ impl HardwareSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn factory_seed_requires_all_zero_custom_limits_and_valid_factory_turbo() {
+        assert_eq!(factory_cpu_seed([0; 3], [130, 130, 200], true), Some([130, 130, 200]));
+        assert_eq!(factory_cpu_seed([0; 3], [130, 130, 200], false), None);
+        for live in [[0, 130, 0], [130, 0, 0], [0, 0, 200], [103, 130, 162]] {
+            assert_eq!(factory_cpu_seed(live, [130, 130, 200], true), None);
+        }
+        for turbo in [[0; 3], [14, 130, 200], [131, 130, 200], [130, 130, 149]] {
+            assert_eq!(factory_cpu_seed([0; 3], turbo, true), None);
+        }
+    }
+
     #[test]
     fn cpu_temperature_encoding_keeps_platform_contract() {
         assert_eq!(encode_temperature(true, 100, true, 90, 95), 218);

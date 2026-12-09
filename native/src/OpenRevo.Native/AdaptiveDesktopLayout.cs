@@ -5,7 +5,7 @@ using Windows.Foundation;
 namespace OpenRevo.Native;
 
 // A measured panel avoids changing Grid definitions from SizeChanged/layout callbacks.
-internal sealed class DesktopTiles : Panel
+internal sealed partial class DesktopTiles : Panel
 {
     internal int PreferredColumns{get;init;}=2;
     internal double MinimumItemWidth{get;init;}=340;
@@ -53,7 +53,7 @@ internal sealed class DesktopTiles : Panel
         return final;
     }
 }
-internal sealed class DesktopSurface : Panel
+internal sealed partial class DesktopSurface : Panel
 {
     private readonly ScaleTransform scaleTransform=new();
     internal double ContentScale{get;private set;}=1;

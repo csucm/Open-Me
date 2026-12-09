@@ -1,0 +1,51 @@
+<Project>
+ <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;bin*/**;obj*/**</DefaultItemExcludes>
+  <DefineConstants>$(DefineConstants);VISUAL_BOUNDARY_CANDIDATE</DefineConstants>
+  <ContractsAssemblySha256>09b07de952137a8d613e8363fba4de0a74dc8a48ee9bdb7c0dc504342504bb43</ContractsAssemblySha256>
+  <ContractsManifestSha256>3bdf51dc9b7a7409dcaccbee19e65aac4046a73c0e64a5cf667e015035ee91da</ContractsManifestSha256>
+ </PropertyGroup>
+ <Import Project="$(MSBuildThisFileDirectory)../release-inputs/contracts/VisualContractsInput.props" />
+ <Import Project="$(MSBuildThisFileDirectory)../release-inputs/readonly/ReadonlyInput.props" Condition="'$(VisualBoundaryImportsReadonly)'=='true'" />
+ <Target Name="VerifyVisualCandidateInput" BeforeTargets="ResolveAssemblyReferences">
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/contracts/OpenRevo.ResidentContracts.dll" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualAssemblyActual" /></GetFileHash>
+  <Error Condition="'$(_VisualAssemblyActual)'!='$(ContractsAssemblySha256)'" Text="Immutable VisualBoundary1 assembly identity mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/contracts/contract-manifest.json" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin0" /></GetFileHash>
+  <Error Condition="'$(_VisualPin0)'!='3bdf51dc9b7a7409dcaccbee19e65aac4046a73c0e64a5cf667e015035ee91da'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/contracts/VisualContractsInput.props" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin1" /></GetFileHash>
+  <Error Condition="'$(_VisualPin1)'!='87559f33cb2499f236a2c97b8f1e6bf4f7a822aa8f021e9d4fb8d5f278003896'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/package-manifest.json" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin2" /></GetFileHash>
+  <Error Condition="'$(_VisualPin2)'!='3a4054b6e414b4dc78fa0eee2f46bc6a4aca6b887fc1efb5e17cad7a63f964c9'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/ReadonlyInput.props" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin3" /></GetFileHash>
+  <Error Condition="'$(_VisualPin3)'!='e9475390e4668df5df728139b6a12666b00ce7ee8ab66513dbf1494b89f72791'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/native/openrevo_native_bridge.dll" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin4" /></GetFileHash>
+  <Error Condition="'$(_VisualPin4)'!='11b0ea06c435bbc1fe4b04d00f89554a30bb1c3e7b14e4062b047d18e88f6808'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/native/projection-contract-manifest.json" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin5" /></GetFileHash>
+  <Error Condition="'$(_VisualPin5)'!='59602461c17783dc8e051e7392c1b6135676108a54b9d994fa9b22b39c0b5fd9'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/native/sensor-contract-manifest.json" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin6" /></GetFileHash>
+  <Error Condition="'$(_VisualPin6)'!='459096f165e352d2521b972b90c8e4d221092516b2b4ae6939cd41e8439b05d9'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/sources/csharp/ProjectionLibrary.cs" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin7" /></GetFileHash>
+  <Error Condition="'$(_VisualPin7)'!='7cfe8c1dd6361965d32645132294a444598b08900b1e75a81844e418b23e54ce'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/sources/csharp/SensorLibrary.cs" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin8" /></GetFileHash>
+  <Error Condition="'$(_VisualPin8)'!='cf7fac549e5095729605a735d546f1109ff6fbaeb914c5eaa96b0b05194888ad'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/sources/generated/csharp/SensorContract.g.cs" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin9" /></GetFileHash>
+  <Error Condition="'$(_VisualPin9)'!='bb18d9eb1248fbc2ece3c35ec81b818a8f8a2fd7ec28bf612aeb8dd77882745a'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+  <GetFileHash Files="$(MSBuildThisFileDirectory)../release-inputs/readonly/sources/generated/csharp/TelemetryProjection.g.cs" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="_VisualPin10" /></GetFileHash>
+  <Error Condition="'$(_VisualPin10)'!='786e8c859c949986fa185f502a03974b469483cf9eefd03faecf2875d26b59df'" Text="Immutable VisualBoundary1/Readonly source input mismatch." />
+ </Target>
+ <ItemGroup>
+  <None Remove="bin/**;obj/**;bin*/**;obj*/**" />
+  <Compile Remove="bin/**;obj/**;bin*/**;obj*/**" />
+ </ItemGroup>
+ <Target Name="VerifyResolvedResidentContracts" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CoreCompile">
+  <ItemGroup>
+   <_ResolvedResidentContracts Remove="@(_ResolvedResidentContracts)" />
+   <_ResolvedResidentContracts Include="@(ReferencePath)" Condition="'%(ReferencePath.Filename)'=='OpenRevo.ResidentContracts'" />
+  </ItemGroup>
+  <Error Condition="'@(_ResolvedResidentContracts->Count())'!='1'" Text="Exactly one pinned ResidentContracts reference is required." />
+  <GetFileHash Files="@(_ResolvedResidentContracts)" Algorithm="SHA256">
+   <Output TaskParameter="Hash" PropertyName="_ResolvedResidentContractsHash" />
+  </GetFileHash>
+  <Error Condition="'$(_ResolvedResidentContractsHash)'!='$(ContractsAssemblySha256)'" Text="Resolved ResidentContracts differs from the pinned assembly." />
+ </Target>
+</Project>

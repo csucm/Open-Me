@@ -6,9 +6,19 @@ using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private NativeExtensionHost? extensionHost;
-    private NativeExtensionClient? summaryExtension;
-    private void EnsureExtensionHost()
+    
+#if !RESIDENT_PANEL_HOST
+private NativeExtensionHost? extensionHost;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private NativeExtensionClient? summaryExtension;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void EnsureExtensionHost()
     {
         if (extensionHost != null) return;
         extensionHost = new NativeExtensionHost(Path.Combine(AppData.DirectoryPath, "extensions"), destination =>
@@ -18,7 +28,11 @@ public sealed partial class MainWindow
         });
         summaryExtension = extensionHost.Register("builtin-system-summary", 1);
     }
-    private void RenderPlugins()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderPlugins()
     {
 #if NATIVE_PLUGIN_FOLDER_ENTRY
         RenderNativePluginFolders();
@@ -87,4 +101,6 @@ public sealed partial class MainWindow
             SuiteSettingRow("内置示例的硬件控制","此示例只读取状态。",Ui.Text("未开放",12,muted:true)))));
 #endif
     }
+#endif
+
 }

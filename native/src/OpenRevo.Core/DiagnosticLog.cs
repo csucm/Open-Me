@@ -32,17 +32,24 @@ public sealed class DiagnosticJournal
                 int suppressed=0;
                 if(throttle)
                 {
-                    string key=name+":"+error?.GetType().Name+":"+error?.HResult;
+                    string key=name+":"+error?.GetType().Name+":"+error?.HResult+":"+error?.Message;
                     if(repeated.TryGetValue(key,out var prior)&&DateTimeOffset.UtcNow-prior.at<TimeSpan.FromSeconds(30)){repeated[key]=(prior.at,prior.suppressed+1);return;}
                     if(repeated.TryGetValue(key,out prior))suppressed=prior.suppressed;
                     if(repeated.Count>128)repeated.Clear();repeated[key]=(DateTimeOffset.UtcNow,0);
                 }
-                var entry=JsonSerializer.SerializeToElement(new{schema=1,at=DateTimeOffset.UtcNow,session=Session,pid=Environment.ProcessId,thread=Environment.CurrentManagedThreadId,level,eventId=Limit(name,100),operation,suppressed,data=SafeData(data),exception=ExceptionData(error)});
+                var fields=new JsonObject
+                {
+                    ["schema"]=1,["at"]=DateTimeOffset.UtcNow,["session"]=Session,["pid"]=Environment.ProcessId,
+                    ["thread"]=Environment.CurrentManagedThreadId,["level"]=level,["eventId"]=Limit(name,100),
+                    ["operation"]=operation,["suppressed"]=suppressed,["data"]=SafeData(data),["exception"]=ExceptionData(error)
+                };
+                var entry=JsonSerializer.SerializeToElement(fields,DiagnosticJsonContext.Default.JsonObject);
                 if(recent.Count>=256)recent.Dequeue();recent.Enqueue(entry);
                 if(!diskWrites||FilePath==null)return;
                 try
                 {
                     Directory.CreateDirectory(DirectoryPath!);
+                    bool newSession=!File.Exists(FilePath);
                     byte[] bytes=Encoding.UTF8.GetBytes(entry.GetRawText()+"\n");
                     if(File.Exists(FilePath)&&new FileInfo(FilePath).Length+bytes.Length>maxBytes)
                     {
@@ -50,7 +57,7 @@ public sealed class DiagnosticJournal
                         File.Move(FilePath,FilePath+".1",true);
                     }
                     using(var stream=new FileStream(FilePath,FileMode.Append,FileAccess.Write,FileShare.ReadWrite)){stream.Write(bytes);stream.Flush();}
-                    LastWriteError=null;Prune();
+                    LastWriteError=null;if(newSession)Prune();
                 }
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException or System.Security.SecurityException){LastWriteError=$"{e.GetType().Name} 0x{e.HResult:X8}: {Scrub(e.Message)}";}
             }
@@ -64,12 +71,13 @@ public sealed class DiagnosticJournal
             if(!group.Key.EndsWith("session-"+Session,StringComparison.Ordinal))
                 foreach(string path in group)try{File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
-    public object Snapshot()
+    public JsonObject Snapshot()
     {
         lock(gate)
         {
             int bytes=0;var events=new List<JsonElement>();foreach(var entry in recent.Reverse()){int size=Encoding.UTF8.GetByteCount(entry.GetRawText());if(bytes+size>256*1024)break;bytes+=size;events.Add(entry);}events.Reverse();
-            return new{schema=1,Session,directory=DirectoryPath,file=FilePath,LastWriteError,memoryCapacity=256,eventsTruncated=events.Count<recent.Count,exportLimitBytes=256*1024,events};
+            var items=new JsonArray();foreach(var entry in events)items.Add(JsonNode.Parse(entry.GetRawText()));
+            return new JsonObject{["schema"]=1,["Session"]=Session,["directory"]=DirectoryPath,["file"]=FilePath,["LastWriteError"]=LastWriteError,["memoryCapacity"]=256,["eventsTruncated"]=events.Count<recent.Count,["exportLimitBytes"]=256*1024,["events"]=items};
         }
     }
     public static string Scrub(string? text,int limit=16000)
@@ -82,19 +90,32 @@ public sealed class DiagnosticJournal
         return Limit(value,limit);
     }
     private static string Limit(string text,int size)=>text.Length<=size?text:text[..size]+"…<truncated>";
-    private static object? ExceptionData(Exception? error)
+    private static JsonArray? ExceptionData(Exception? error)
     {
-        if(error==null)return null;var chain=new List<object>();
+        if(error==null)return null;var chain=new JsonArray();
         for(Exception? e=error;e!=null&&chain.Count<8;e=e.InnerException)
-            chain.Add(new{type=e.GetType().FullName,message=Scrub(e.Message),hresult=$"0x{e.HResult:X8}",win32=e is System.ComponentModel.Win32Exception w?(int?)w.NativeErrorCode:null,stack=Scrub(e.StackTrace)});
+            chain.Add((JsonNode)new JsonObject{["type"]=e.GetType().FullName,["message"]=Scrub(e.Message),["hresult"]=$"0x{e.HResult:X8}",["win32"]=e is System.ComponentModel.Win32Exception w?(int?)w.NativeErrorCode:null,["stack"]=Scrub(e.StackTrace)});
         return chain;
     }
-    private static object? SafeData(object? data)
+    internal static JsonNode? DataNode(object? data)
     {
         if(data==null)return null;
         try
         {
-            var node=JsonSerializer.SerializeToNode(data,new JsonSerializerOptions{MaxDepth=16});
+            if(data is JsonNode json)return JsonSerializer.SerializeToNode(json,DiagnosticJsonContext.Default.JsonNode);
+            if(data is JsonElement element)return JsonSerializer.SerializeToNode(element,DiagnosticJsonContext.Default.JsonElement);
+            return JsonSerializer.SerializeToNode(data,new JsonSerializerOptions{MaxDepth=16});
+        }
+        catch(Exception e){return new JsonObject{["serializationFailed"]=e.GetType().Name};}
+    }
+    internal static JsonNode? SafeData(object? data)
+    {
+        if(data==null)return null;
+        try
+        {
+            // Installed callers supply explicit JSON. The object path remains for
+            // ordinary JIT consumers pending their separately tracked migration.
+            var node=DataNode(data);
             JsonNode? Clean(JsonNode? current,int depth)
             {
                 if(current==null)return null;if(depth>10)return JsonValue.Create("<depth-limit>");
@@ -102,9 +123,9 @@ public sealed class DiagnosticJournal
                 if(current is JsonArray array){var result=new JsonArray();foreach(var item in array.Take(128))result.Add(Clean(item?.DeepClone(),depth+1));return result;}
                 if(current is JsonValue value&&value.TryGetValue<string>(out var s))return JsonValue.Create(Scrub(s));return current;
             }
-            var clean=Clean(node,0);if(clean?.ToJsonString().Length>48000)return new{truncated=true,summary=Scrub(clean.ToJsonString())};return clean;
+            var clean=Clean(node,0);if(clean?.ToJsonString().Length>48000)return new JsonObject{["truncated"]=true,["summary"]=Scrub(clean.ToJsonString())};return clean;
         }
-        catch(Exception e){return new{serializationFailed=e.GetType().Name};}
+        catch(Exception e){return new JsonObject{["serializationFailed"]=e.GetType().Name};}
     }
 }
 
@@ -113,19 +134,19 @@ public static class DiagnosticLog
     private static DiagnosticJournal journal=new(null);
     private static readonly AsyncLocal<string?> correlation=new();
     public static DiagnosticJournal Current=>Volatile.Read(ref journal);
-    // The authenticated panel must not resolve or adopt a hardware/settings
-    // directory. Shared temporary diagnostics are included by Collect().
+    // The panel uses only the fixed log path; it does not read settings or data pointers.
     public static void StartPanelProcess()
     {
         string? directory=null;
         try
         {
-            directory=Path.Combine(Path.GetTempPath(),"OpenRevoNative","diagnostics","runtime");
+            directory=Path.Combine(AppData.InstallationDirectory,"data","diagnostics","runtime");
+            UserDataStore.ValidateDirectory(directory);
             Directory.CreateDirectory(directory);
         }
         catch { directory=null; }
         Interlocked.Exchange(ref journal,new(directory));
-        Record("process.started",new{mode="resident-panel",version=System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString()});
+        Record("process.started",new JsonObject{["mode"]="resident-panel",["version"]=System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString()});
     }
     public static void StartProcess(string mode,bool sharedTempFallback=true)
     {
@@ -135,12 +156,10 @@ public static class DiagnosticLog
         {
             failure=e.GetType().Name+": "+e.Message;
             directory=null;
-            if(sharedTempFallback)
-                try{directory=Path.Combine(Path.GetTempPath(),"OpenRevoNative","diagnostics","runtime");Directory.CreateDirectory(directory);}catch{directory=null;}
         }
         Interlocked.Exchange(ref journal,new(directory));
         bool? administrator=null;try{administrator=Hal.GpuModeControl.IsAdministrator();}catch{}
-        Record("process.started",new{mode,version=System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(),os=Environment.OSVersion.VersionString,architecture=RuntimeInformation.ProcessArchitecture.ToString(),framework=RuntimeInformation.FrameworkDescription,administrator,logPathResolutionFailure=failure});
+        Record("process.started",new JsonObject{["mode"]=mode,["version"]=System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(),["os"]=Environment.OSVersion.VersionString,["architecture"]=RuntimeInformation.ProcessArchitecture.ToString(),["framework"]=RuntimeInformation.FrameworkDescription,["administrator"]=administrator,["logPathResolutionFailure"]=failure});
     }
     public static void Record(string name,object? data=null)=>Current.Write(name,data:data,operation:correlation.Value);
     public static void Event(string name,string level,object? data=null,bool throttle=false)=>Current.Write(name,level,data,operation:correlation.Value,throttle:throttle);
@@ -150,16 +169,16 @@ public static class DiagnosticLog
     {
         private readonly string name,id=Guid.NewGuid().ToString("N")[..12];private readonly string? parent=correlation.Value;
         private readonly Stopwatch timer=Stopwatch.StartNew();private bool finished;
-        internal Operation(string name,object? data){this.name=name;correlation.Value=id;Current.Write(name+".started",data:new{parent,details=data},operation:id);}
-        public void Complete(object? data=null,string outcome="success"){if(finished)return;finished=true;Current.Write(name+".finished",data:new{outcome,elapsedMs=timer.ElapsedMilliseconds,details=data},operation:id);}
-        public void Fail(Exception error,object? data=null){if(finished)return;finished=true;Current.Write(name+".failed","error",new{elapsedMs=timer.ElapsedMilliseconds,details=data},error,id);}
+        internal Operation(string name,object? data){this.name=name;correlation.Value=id;Current.Write(name+".started",data:new JsonObject{["parent"]=parent,["details"]=DiagnosticJournal.DataNode(data)},operation:id);}
+        public void Complete(object? data=null,string outcome="success"){if(finished)return;finished=true;Current.Write(name+".finished",data:new JsonObject{["outcome"]=outcome,["elapsedMs"]=timer.ElapsedMilliseconds,["details"]=DiagnosticJournal.DataNode(data)},operation:id);}
+        public void Fail(Exception error,object? data=null){if(finished)return;finished=true;Current.Write(name+".failed","error",new JsonObject{["elapsedMs"]=timer.ElapsedMilliseconds,["details"]=DiagnosticJournal.DataNode(data)},error,id);}
         public void Dispose(){if(!finished)Complete(outcome:"interrupted");correlation.Value=parent;}
     }
-    public static object Collect(string diagnosticsDirectory,bool includeSharedTemp=true)
+    public static JsonObject Collect(string diagnosticsDirectory,bool includeSharedTemp=true)
     {
-        var files=new List<object>();int budget=1024*1024;
+        var files=new JsonArray();int budget=1024*1024;
         var names=new List<string>();string runtime=Path.Combine(diagnosticsDirectory,"runtime");
-        string? shared=includeSharedTemp?Path.Combine(Path.GetTempPath(),"OpenRevoNative","diagnostics","runtime"):null;
+        string? shared=includeSharedTemp?Path.Combine(AppData.InstallationDirectory,"data","diagnostics","runtime"):null;
         foreach(string dir in new[]{runtime,Current.DirectoryPath,shared}.OfType<string>().Distinct())
         {
             try
@@ -170,10 +189,11 @@ public static class DiagnosticLog
             catch(Exception error){Failure("logs.collect.enumeration",error);}
         }
         names=names.Distinct().OrderByDescending(File.GetLastWriteTimeUtc).Take(8).ToList();
-        names.AddRange(new[]{"startup-failure.txt","native.log"}.Select(n=>Path.Combine(diagnosticsDirectory,n)));
+        names.AddRange(new[]{"startup-failure.txt","native.log","core.log","boot.log","mini-runtime-failure.txt","mini-startup-failure.txt"}.Select(n=>Path.Combine(diagnosticsDirectory,n)));
+        if(Directory.Exists(diagnosticsDirectory))names.AddRange(Directory.GetFiles(diagnosticsDirectory,"mini-presentation-*.log").OrderByDescending(File.GetLastWriteTimeUtc).Take(8));
         // HardwareSession writes the audit beside diagnostics, in the data root.
         string dataDirectory=Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(diagnosticsDirectory)))??diagnosticsDirectory;
-        names.Insert(0,Path.Combine(dataDirectory,"hardware-audit.jsonl"));
+        names.InsertRange(0,Enumerable.Range(0,4).Select(i=>Path.Combine(dataDirectory,"hardware-audit.jsonl"+(i==0?"":"."+i))));
         foreach(string path in names)
         {
             if(budget<=0)break;
@@ -181,12 +201,49 @@ public static class DiagnosticLog
             {
                 if(!File.Exists(path)||!includeSharedTemp&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)continue;
                 using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                int size=(int)Math.Min(stream.Length,Math.Min(128*1024,budget));bool truncated=stream.Length>size;stream.Seek(-size,SeekOrigin.End);byte[] bytes=new byte[size];int count=stream.Read(bytes,0,size);budget-=count;
-                string content=Encoding.UTF8.GetString(bytes,0,count);if(truncated&&path.Contains(".jsonl",StringComparison.Ordinal)){int line=content.IndexOf('\n');content=line<0?"":content[(line+1)..];}
-                files.Add(new{name=Path.GetFileName(path),bytes=stream.Length,truncated,content=DiagnosticJournal.Scrub(content,128*1024)});
+                int size=(int)Math.Min(stream.Length,Math.Min(128*1024,budget));bool truncated=stream.Length>size;
+                long offset=stream.Length-size;stream.Seek(offset,SeekOrigin.Begin);byte[] bytes=new byte[size];int count=0;
+                while(count<size){int read=stream.Read(bytes,count,size-count);if(read==0)break;count+=read;}budget-=count;
+                bool jsonLines=path.Contains(".jsonl",StringComparison.Ordinal);int start=0,end=count;
+                if(jsonLines)
+                {
+                    if(offset>0){int first=Array.IndexOf(bytes,(byte)'\n',0,count);start=first<0?count:first+1;}
+                    int last=Array.LastIndexOf(bytes,(byte)'\n',count-1,count);end=last<start?start:last+1;
+                    truncated|=start>0||end<count;
+                }
+                string content=DiagnosticJournal.Scrub(Encoding.UTF8.GetString(bytes,start,end-start),int.MaxValue);
+                files.Add((JsonNode)new JsonObject{["name"]=Path.GetFileName(path),["modifiedAtUtc"]=File.GetLastWriteTimeUtc(path),["bytes"]=stream.Length,["truncated"]=truncated,["omittedPrefixBytes"]=offset+start,
+                    ["omittedSuffixBytes"]=count-end,["exportedBytes"]=Encoding.UTF8.GetByteCount(content),["content"]=content});
             }
-            catch(Exception e)when(e is IOException or UnauthorizedAccessException){files.Add(new{name=Path.GetFileName(path),readError=DiagnosticJournal.Scrub(e.Message),hresult=$"0x{e.HResult:X8}"});}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException){files.Add((JsonNode)new JsonObject{["name"]=Path.GetFileName(path),["readError"]=DiagnosticJournal.Scrub(e.Message),["hresult"]=$"0x{e.HResult:X8}"});}
         }
-        return new{schema=1,current=Current.Snapshot(),files,totalReadLimitBytes=1024*1024};
+        return new JsonObject{["schema"]=2,["collectorPid"]=Environment.ProcessId,["collectedAtUtc"]=DateTimeOffset.UtcNow,["current"]=Current.Snapshot(),["files"]=files,["totalReadLimitBytes"]=1024*1024};
+    }
+
+    // Called only by the ordinary-privilege panel. Tools must not adopt or
+    // enumerate an unauthenticated shared temporary directory on its behalf.
+    public static JsonObject CollectPanel() => Current.DirectoryPath is { } directory
+        ? Collect(Path.GetDirectoryName(directory)!,includeSharedTemp:false)
+        : new JsonObject{["schema"]=1,["current"]=Current.Snapshot(),["files"]=new JsonArray(),["totalReadLimitBytes"]=1024*1024};
+
+    public static void SanitizeReport(JsonNode? node)
+    {
+        if(node is JsonObject fields)
+        {
+            foreach(string key in fields.Select(p=>p.Key).ToArray())
+            {
+                if(Regex.IsMatch(key,"password|token|secret|cookie|authorization|credential|^(sid|userId|userName|account|serial|serialNumber)$",RegexOptions.IgnoreCase))
+                    fields[key]="<redacted>";
+                else if(fields[key] is JsonValue value&&value.TryGetValue<string>(out var text))
+                    // File content has already been bounded at complete-line
+                    // boundaries by Collect. Redaction must not cut it again.
+                    fields[key]=DiagnosticJournal.Scrub(text,key=="content"?int.MaxValue:8192);
+                else SanitizeReport(fields[key]);
+            }
+        }
+        else if(node is JsonArray items)
+            for(int i=0;i<items.Count;i++)
+                if(items[i] is JsonValue value&&value.TryGetValue<string>(out var text))items[i]=DiagnosticJournal.Scrub(text,8192);
+                else SanitizeReport(items[i]);
     }
 }

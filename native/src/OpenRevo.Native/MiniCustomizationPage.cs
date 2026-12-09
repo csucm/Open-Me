@@ -3,7 +3,11 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using Windows.System;
 
 namespace OpenRevo.Native;
@@ -151,7 +155,46 @@ public sealed partial class MainWindow
         if (!closed && PaintRoute=="minicustomization" && !mini) RenderMiniEditorPreservingScroll();
         FocusMiniPosition(group, index);
     }
-    private async Task<bool> SaveMiniLayout(bool render = true)
+    
+#if RESIDENT_PANEL_HOST
+private async Task<bool> SaveMiniLayout(bool render = true)
+    {
+        if (miniDraft == null || MiniEditorBusy)
+            return false;
+        miniSaving = true;
+        RefreshPaintedState();
+        var next = miniDraft.Copy();
+        try
+        {
+            await SaveResidentLayoutAsync(new(Mini: new(next.Top, next.Quick), ReplaceUnrecognized: miniReplaceUnrecognized));
+            if (closed)
+                return false;
+            miniLayoutRead = new(next.Copy(), null);
+            miniDraft = null;
+            miniUndo.Clear();
+            miniUndoPools.Clear();
+            miniSelection = null;
+            miniReplaceUnrecognized = false;
+            miniEditorNotice = "小面板布局已保存。";
+            if (render)
+                RenderMiniEditorPreservingScroll();
+            return true;
+        }
+        catch (Exception error)
+        {
+            miniEditorNotice = "保存失败 · 草稿已保留：" + error.Message;
+            RefreshPaintedState();
+            await ShowMessage("小面板布局未保存", error.Message + "\n草稿仍在本页，可以重试保存。");
+            return false;
+        }
+        finally
+        {
+            miniSaving = false;
+            RefreshPaintedState();
+        }
+    }
+#else
+private async Task<bool> SaveMiniLayout(bool render = true)
     {
         if (miniDraft == null || MiniEditorBusy) return false;
         miniSaving = true; RefreshPaintedState();
@@ -172,6 +215,8 @@ public sealed partial class MainWindow
         }
         finally { miniSaving = false; RefreshPaintedState(); }
     }
+#endif
+
     private void DiscardMiniDraft()
     { miniDraft = null; miniUndo.Clear(); miniUndoPools.Clear(); miniSelection = null; miniReplaceUnrecognized = false; miniEditorNotice = "已取消，保留上次保存的布局。"; }
     private async Task ResetMiniDraft()
@@ -205,8 +250,18 @@ public sealed partial class MainWindow
         if (!await CanLeaveMiniEditor() || closed) { SyncMiniNavigation(); return; }
         PaintNavigate(route);
     }
-    private async Task ToggleMiniFromEditor()
+    
+#if RESIDENT_PANEL_HOST
+private async Task ToggleMiniFromEditor()
+    {
+        if (await CanLeaveMiniEditor() && !closed)
+            ToggleMini();
+    }
+#else
+private async Task ToggleMiniFromEditor()
     { if (await CanLeaveMiniEditor() && !closed) ToggleMini(); }
+#endif
+
     private void SyncMiniNavigation()
     {
         syncingNavigation = true; navigation.SelectedItem = navigation.MenuItems.OfType<PaintNavItem>().FirstOrDefault(i => i.Id == "settings"); syncingNavigation = false;
@@ -402,7 +457,7 @@ public sealed partial class MainWindow
 }
 
 // Preserve the original 400 DIP geometry; scale the entire drawing and its hit tree.
-internal sealed class MiniPreviewScale : Panel
+internal sealed partial class MiniPreviewScale : Panel
 {
     internal const double Factor = .75;
     private readonly FrameworkElement child;
@@ -422,7 +477,7 @@ internal sealed class MiniPreviewScale : Panel
 }
 
 // Stack the library only when the scaled preview and catalogue cannot fit side by side.
-internal sealed class MiniEditorWorkspace : Panel
+internal sealed partial class MiniEditorWorkspace : Panel
 {
     private readonly UIElement stage, library;
     private bool sideBySide;

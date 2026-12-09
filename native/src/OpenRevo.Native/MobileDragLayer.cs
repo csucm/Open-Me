@@ -70,7 +70,13 @@ internal sealed class MobileDragLayer(FrameworkElement root,Action failed):IDisp
         catch(Exception error)
         {
             if(!Current(entry,stamp))return;
-            OpenRevo.Core.DiagnosticLog.Failure("drag.overlay.capture.failed",error);
+            
+#if RESIDENT_PANEL_HOST
+OpenRevo.Native.ResidentSupport.DiagnosticLog
+#else
+OpenRevo.Core.DiagnosticLog
+#endif
+.Failure("drag.overlay.capture.failed",error);
             root.DispatcherQueue.TryEnqueue(()=>{if(Current(entry,stamp))failed();});
         }
     }

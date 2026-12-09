@@ -71,7 +71,7 @@ public sealed partial class ReleaseUpdater
             try { return await CheckDomesticCatalogAsync(current, budget.Token); }
             catch (Exception error) when (!budget.IsCancellationRequested && error is IOException or HttpRequestException or
                 OperationCanceledException or JsonException or FormatException or CryptographicException or KeyNotFoundException or InvalidOperationException)
-            { DiagnosticLog.Record("update.catalog.github.fallback", new { reason = error.Message }); }
+            { DiagnosticLog.Record("update.catalog.github.fallback", new System.Text.Json.Nodes.JsonObject { ["reason"] = error.Message }); }
             for (int attempt = 0; ; attempt++)
             {
                 try

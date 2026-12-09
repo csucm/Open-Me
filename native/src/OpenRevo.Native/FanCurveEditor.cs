@@ -4,11 +4,15 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Microsoft.UI.Xaml.Automation;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using Windows.Foundation;
 using Windows.System;
 namespace OpenRevo.Native;
-internal sealed class FanCurveEditor:StackPanel
+internal sealed partial class FanCurveEditor:StackPanel
 {
     private FanPoint[] points;
     private readonly Canvas graph=new(){Height=148,MinWidth=220,HorizontalAlignment=HorizontalAlignment.Stretch};
@@ -24,7 +28,7 @@ internal sealed class FanCurveEditor:StackPanel
     private double PlotHeight=>Math.Max(1,graph.Height-Top-Bottom);
     private int MinTemp=>Math.Min(40,points[0].Celsius);
     private int MaxTemp=>Math.Max(95,points[^1].Celsius);
-    private static T Shape<T>(string xaml)where T:FrameworkElement=>(T)Microsoft.UI.Xaml.Markup.XamlReader.Load("<"+xaml+" xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'/>");
+    private static T Shape<T>(string xaml)where T:FrameworkElement=>XamlProjection.Load<T>("<"+xaml+" xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'/>");
     public FanCurveEditor(FanPoint[] curve,Action<FanPoint[]> changed,List<NumberBox> validation,bool gpu=false)
     {
         if(curve.Length!=8)throw new ArgumentException("风扇曲线需要8个节点。");points=curve.ToArray();this.changed=changed;Spacing=8;
@@ -37,7 +41,7 @@ internal sealed class FanCurveEditor:StackPanel
         for(int i=0;i<8;i++)
         {
             int index=i;nodes.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
-            var thumb=new Thumb{Width=16,Height=16,IsTabStop=true,Template=(ControlTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Thumb'><Grid Background='Transparent'><Ellipse Width='8' Height='8' Fill='{ThemeResource DesignCardFill}' Stroke='{ThemeResource SemanticCyan}' StrokeThickness='1.8'/></Grid></ControlTemplate>")};
+            var thumb=new Thumb{Width=16,Height=16,IsTabStop=true,Template=Paint.ProjectTemplate(Application.Current.Resources["FanCurveThumbTemplate"])};
             AutomationProperties.SetName(thumb,$"{(gpu?"GPU":"CPU")}节点{i+1}，上下方向键调整转速");handles.Add(thumb);graph.Children.Add(thumb);double duty=points[i].Percent;
             thumb.DragStarted+=(_,_)=>duty=points[index].Percent;thumb.DragDelta+=(_,e)=>{if(index==7)return;duty=Math.Clamp(duty-e.VerticalChange/PlotHeight*100,0,100);Update(index,(int)Math.Round(duty));};
             thumb.KeyDown+=(_,e)=>{if(e.Key is VirtualKey.Up or VirtualKey.Down){Update(index,points[index].Percent+(e.Key==VirtualKey.Up?1:-1));e.Handled=true;}};

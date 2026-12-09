@@ -8,7 +8,13 @@ pub fn set_data_root(path:&str)->Result<(),String>{
     if let Some(current)=NATIVE_ROOT.get(){if current!=&root{return Err("Native data root is fixed for this session; restart required".into());}return Ok(());}
     NATIVE_ROOT.set(root).map_err(|_|"Native data root already configured".to_string())?;Ok(())
 }
-pub fn root_dir()->PathBuf{NATIVE_ROOT.get().cloned().unwrap_or_else(||PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("OpenRevoNative"))}
+pub fn configured_root()->Option<PathBuf>{NATIVE_ROOT.get().cloned()}
+pub fn root_dir()->PathBuf{configured_root().unwrap_or_else(||{
+    let executable=std::env::current_exe().expect("Native executable path unavailable");
+    let base=executable.parent().expect("Native executable has no parent");
+    let installation=if matches!(base.file_name().and_then(|s|s.to_str()),Some("panel-native"|"panel")){base.parent().expect("Native panel has no installation root")}else{base};
+    installation.join("data")
+})}
 pub fn data_dir()->PathBuf{root_dir().join("desktop-services")}
 fn lighting()->&'static IteLightingManager {
     static LIGHT:OnceLock<IteLightingManager>=OnceLock::new();

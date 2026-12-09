@@ -1,17 +1,37 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using OpenRevo.ResidentProtocol;
 using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private TuningRegisters? rejectedTuningRegisters;
-    private string[] readOnlyTuningPresetNames=[];
+    
+#if !RESIDENT_PANEL_HOST
+private TuningRegisters? rejectedTuningRegisters;
+#endif
 
-    private static object FactoryTuningReadback(TuningRegisters r)=>new{
+    
+#if !RESIDENT_PANEL_HOST
+private string[] readOnlyTuningPresetNames=[];
+#endif
+
+
+    
+#if !RESIDENT_PANEL_HOST
+private static object FactoryTuningReadback(TuningRegisters r)=>new{
         r.OfficePl1,r.OfficePl2,r.OfficePl4,r.BalancePl1,r.BalancePl2,r.BalancePl4,r.TurboPl1,r.TurboPl2,r.TurboPl4};
+#endif
+
 
     private void LoadPaintedPresetDraft(TuningPreset preset)
     {
@@ -20,7 +40,46 @@ public sealed partial class MainWindow
         tuningStatus=tuningDraft==source?"方案已载入草稿，尚未应用。":"已按当前功耗上限调整草稿，尚未保存或应用。";
     }
 
-    private async Task PaintAdjustCpuCeiling(CpuPowerLimit limit)
+    
+#if RESIDENT_PANEL_HOST
+private async Task PaintAdjustCpuCeiling(CpuPowerLimit limit)
+    {
+        if (tuningLoading || tuningApplying || !PaintClassicCpuTuning || tuningDraft == null)
+            return;
+        var remote = residentTuning;
+        int min, current, max, defaultValue;
+        {
+            if (remote?.Classic?.Cpu is not { } cpu)
+                return;
+            var ceiling = limit switch
+            {
+                CpuPowerLimit.Pl1 => cpu.Pl1,
+                CpuPowerLimit.Pl2 => cpu.Pl2,
+                _ => cpu.Pl4
+            };
+            (min, current, max, defaultValue) = (ceiling.Minimum, ceiling.Value, ceiling.Maximum, ceiling.Default);
+        }
+
+        var input = new PaintTextEntry(current.ToString());
+        var content = Paint.Stack(8, Paint.Text($"可设 {min}–{max} W，默认 {defaultValue} W。", 13), input);
+        if (!await PaintDialog($"调整 {limit} 上限", content, "保存", "取消"))
+            return;
+        if (closed || residentDetaching || tuningLoading || tuningApplying || tuningDraft == null)
+            return;
+        if (!int.TryParse(input.Text, out int value) || value < min || value > max)
+        {
+            await Task.Yield();
+            await ShowMessage("上限无效", $"请输入 {min}–{max} W 范围内的整数。");
+            return;
+        }
+
+        {
+            await SaveResidentCpuCeilingAsync(remote!, limit, value);
+            return;
+        }
+    }
+#else
+private async Task PaintAdjustCpuCeiling(CpuPowerLimit limit)
     {
         if(uiReviewMode||tuningLoading||tuningApplying||!PaintClassicCpuTuning||tuningDraft==null)return;
         var state=tuningBaseline;
@@ -63,8 +122,22 @@ public sealed partial class MainWindow
         tuningStatus="已保存软件上限，尚未应用硬件。";
         RefreshPaintedState();
     }
+#endif
 
-    private async Task PaintReadTuning(bool automatic=false)
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task PaintReadTuning(bool automatic = false)
+    {
+        if (closed || tuningLoading || tuningApplying)
+            return;
+        {
+            await ReadResidentTuningAsync(automatic);
+            return;
+        }
+    }
+#else
+private async Task PaintReadTuning(bool automatic=false)
     {
         if(closed||tuningLoading||tuningApplying||uiReviewMode)return;
         if(residentClient!=null){await ReadResidentTuningAsync(automatic);return;}
@@ -130,9 +203,15 @@ public sealed partial class MainWindow
             if(!closed&&!mini&&customTuningOpen)Render();
         }
     }
-    private FrameworkElement PaintUnverifiedTuning(TuningRegisters r) => PaintUnverifiedTuning(
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private FrameworkElement PaintUnverifiedTuning(TuningRegisters r) => PaintUnverifiedTuning(
         new(r.OfficePl1,r.OfficePl2,r.OfficePl4),new(r.BalancePl1,r.BalancePl2,r.BalancePl4),
         new(r.TurboPl1,r.TurboPl2,r.TurboPl4),readOnlyTuningPresetNames);
+#endif
+
 
     private FrameworkElement PaintUnverifiedTuning(PanelFactoryPower office,PanelFactoryPower balance,
         PanelFactoryPower turbo,string[] presetNames)
@@ -150,7 +229,17 @@ public sealed partial class MainWindow
         return PaintSection("方案与出厂读数","tuning",rows);
     }
 
-    private async Task PaintApplyTuning()
+    
+#if RESIDENT_PANEL_HOST
+private async Task PaintApplyTuning()
+    {
+        {
+            await ApplyResidentClassicTuningAsync();
+            return;
+        }
+    }
+#else
+private async Task PaintApplyTuning()
     {
         if(residentClient!=null){await ApplyResidentClassicTuningAsync();return;}
         if(uiReviewMode||tuningLoading||tuningApplying||rejectedTuningRegisters!=null||tuningDraft==null||tuningBaseline==null||upstream==null||!hardware.Active)return;
@@ -169,7 +258,53 @@ public sealed partial class MainWindow
         }
         finally{tuningApplying=false;if(!closed)Render();}
     }
-    private FrameworkElement PaintFanCurves()
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private FrameworkElement PaintFanCurves()
+    {
+        if (!PaintClassicTuningReady || tuningDraft is not { } p)
+            return Paint.Text("风扇曲线待读取。", 12, muted: true);
+        Func<bool>? canCommit = () => !residentDetaching && !closed;
+        var cpu = Paint.Card(Paint.Stack(8, Paint.Text("CPU 风扇曲线"), new PaintFanEditor(p.CpuCurve, next =>
+        {
+            tuningDraft = tuningDraft!with
+            {
+                CpuCurve = next
+            };
+            PaintDraftChanged();
+            RefreshPaintedState();
+        }, canCommit)), 14, 12, true);
+        var gpu = Paint.Card(Paint.Stack(8, Paint.Text("GPU 风扇曲线"), new PaintFanEditor(p.GpuCurve, next =>
+        {
+            tuningDraft = tuningDraft!with
+            {
+                GpuCurve = next
+            };
+            PaintDraftChanged();
+            RefreshPaintedState();
+        }, canCommit)), 14, 12, true);
+        var grid = new DesktopTiles
+        {
+            PreferredColumns = 2,
+            MinimumItemWidth = 0,
+            ViewportBreakpoint = 960,
+            ColumnSpacing = 16,
+            RowSpacing = 16
+        };
+        grid.Children.Add(cpu);
+        grid.Children.Add(gpu);
+        var host = new ContentControl
+        {
+            Content = grid,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        paintBindings.Add(() => host.IsEnabled = !tuningLoading && !tuningApplying && (!PanelTuningBusy));
+        return host;
+    }
+#else
+private FrameworkElement PaintFanCurves()
     {
         if(!PaintClassicTuningReady||tuningDraft is not{} p)return Paint.Text("风扇曲线待读取。",12,muted:true);
         Func<bool>? canCommit=residentClient==null?null:()=>!residentDetaching&&!closed;
@@ -177,7 +312,60 @@ public sealed partial class MainWindow
         var gpu=Paint.Card(Paint.Stack(8,Paint.Text("GPU 风扇曲线"),new PaintFanEditor(p.GpuCurve,next=>{tuningDraft=tuningDraft! with{GpuCurve=next};PaintDraftChanged();RefreshPaintedState();},canCommit)),14,12,true);
         var grid=new DesktopTiles{PreferredColumns=2,MinimumItemWidth=0,ViewportBreakpoint=960,ColumnSpacing=16,RowSpacing=16};grid.Children.Add(cpu);grid.Children.Add(gpu);var host=new ContentControl{Content=grid,HorizontalContentAlignment=HorizontalAlignment.Stretch};paintBindings.Add(()=>host.IsEnabled=!tuningLoading&&!tuningApplying&&(residentClient==null||!PanelTuningBusy));return host;
     }
-    private FrameworkElement PaintTools(string route)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private FrameworkElement PaintTools(string route)
+    {
+        var tools = new SuiteWrapPanel();
+        if (route == "color")
+        {
+            tools.Children.Add(PB("导入", async () =>
+            {
+                await PaintImportColor();
+            }));
+            tools.Children.Add(PB("导出", async () =>
+            {
+                if (colorDraft != null)
+                    await SaveJsonFile("色彩方案.json", colorDraft.Export());
+            }));
+            tools.Children.Add(PB("重置", async () =>
+            {
+                if (colorDraft == null)
+                    return;
+                {
+                    await ResetResidentColorAsync();
+                    return;
+                }
+            }));
+            return tools;
+        }
+
+        foreach (var(label, command)in new[]
+        {
+            ("新建", "new"),
+            ("保存", "save"),
+            ("恢复内置", "restore"),
+            ("重命名", "rename"),
+            ("导入", "import"),
+            ("导出", "export"),
+            ("打开目录", "folder"),
+            ("删除", "delete")
+        }
+
+        )
+        {
+            string name = command;
+            var button = PB(label, () => PaintPresetAction(name));
+            paintBindings.Add(() => button.IsEnabled = PaintClassicTuningReady && tuningDraft != null && !tuningLoading && !tuningApplying && (!PanelTuningBusy) && (name != "new" || PaintCanCreateTuningPreset) && (name != "restore" || SelectedTuningPreset?.BuiltIn == true) && (name != "rename" || SelectedTuningPreset != null) && (name != "delete" || SelectedTuningPreset?.BuiltIn == false));
+            tools.Children.Add(button);
+        }
+
+        return tools;
+    }
+#else
+private FrameworkElement PaintTools(string route)
     {
         var tools=new SuiteWrapPanel();if(route=="color")
         {
@@ -193,7 +381,20 @@ public sealed partial class MainWindow
         foreach(var(label,command)in new[]{("新建","new"),("保存","save"),("恢复内置","restore"),("重命名","rename"),("导入","import"),("导出","export"),("打开目录","folder"),("删除","delete")})
         {string name=command;var button=PB(label,()=>PaintPresetAction(name));paintBindings.Add(()=>button.IsEnabled=PaintClassicTuningReady&&tuningDraft!=null&&!tuningLoading&&!tuningApplying&&(residentClient==null||!PanelTuningBusy)&&(name!="new"||PaintCanCreateTuningPreset)&&(name!="restore"||SelectedTuningPreset?.BuiltIn==true)&&(name!="rename"||SelectedTuningPreset!=null)&&(name!="delete"||SelectedTuningPreset?.BuiltIn==false));tools.Children.Add(button);}return tools;
     }
-    private async Task PaintPresetAction(string command)
+#endif
+
+    
+#if RESIDENT_PANEL_HOST
+private async Task PaintPresetAction(string command)
+    {
+        {
+            await RunResidentPresetActionAsync(command);
+            return;
+        }
+
+    }
+#else
+private async Task PaintPresetAction(string command)
     {
         if(residentClient!=null){await RunResidentPresetActionAsync(command);return;}
         if(tuningDraft==null||tuningBaseline is not{} state)return;
@@ -222,6 +423,8 @@ public sealed partial class MainWindow
         }
         AppData.Update(p=>p with{SelectedTuningPreset=tuningPresetId});Render();
     }
+#endif
+
     private async Task PaintImportColor()
     {
         var open=new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);open.FileTypeFilter.Add(".json");var file=await open.PickSingleFileAsync();if(file==null)return;if(new FileInfo(file.Path).Length>1024*1024)throw new IOException("方案文件不能超过1MiB。");if(colorDraft==null)throw new IOException("请先读取色彩预设。");

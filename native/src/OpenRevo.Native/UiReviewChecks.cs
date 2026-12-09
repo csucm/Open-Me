@@ -8,7 +8,9 @@ public sealed partial class MainWindow
 {
     // In-process WinUI checks. Default is read-only; explicit per-device live
     // flags may write and must restore their baseline. No OS input injection.
-    private async Task RunUiReviewChecks()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunUiReviewChecks()
     {
         var results=new List<object>();var skipped=new List<object>();bool passed=true,hardwareSettersInvoked=false;
         void Check(string name,bool success){results.Add(new{name,passed=success});passed&=success;}
@@ -114,4 +116,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"ui-review.json"),JsonSerializer.Serialize(new{at=DateTimeOffset.Now,version=typeof(App).Assembly.GetName().Version?.ToString(3),administratorToken=OpenRevo.Core.Hal.GpuModeControl.IsAdministrator(),allPassed=passed,hardwareSettersInvoked,display=displayState,gpuRuntime,gpuBoot,gpuUiTimings,winUiTimings,tests=results,skipped},new JsonSerializerOptions{WriteIndented=true}));
         }
     }
+#endif
+
 }

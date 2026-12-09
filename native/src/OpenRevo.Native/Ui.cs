@@ -10,7 +10,7 @@ internal static class Ui
 {
     public static TextBlock Text(string text,double size=14,bool strong=false,bool muted=false)
     {
-        var block=muted?(TextBlock)Microsoft.UI.Xaml.Markup.XamlReader.Load("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Foreground='{ThemeResource OverviewMuted}'/>"):new TextBlock();
+        var block=muted?XamlProjection.Load<TextBlock>("<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Foreground='{ThemeResource OverviewMuted}'/>"):new TextBlock();
         block.Text=text;block.FontSize=Design.FontSize(size);block.LineHeight=block.FontSize==24?30:block.FontSize*1.5;block.LineStackingStrategy=LineStackingStrategy.BlockLineHeight;block.FontFamily=new FontFamily("Segoe UI");block.TextWrapping=TextWrapping.Wrap;block.FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal;return block;
     }
     public static StackPanel Stack(params UIElement[] children)
@@ -83,7 +83,7 @@ internal static class Ui
         }
         else if (geometry != null) geometry = path(geometry);
         if (geometry == null) return new Viewbox { Width = size, Height = size, Child = new FontIcon { FontFamily = new FontFamily("Segoe Fluent Icons"), Glyph = glyph, FontSize = 24 } };
-        var icon = (FrameworkElement)Microsoft.UI.Xaml.Markup.XamlReader.Load($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Canvas Width='24' Height='24'>{geometry}</Canvas></Viewbox>");
+        var icon = XamlProjection.Load<FrameworkElement>($"<Viewbox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Canvas Width='24' Height='24'>{geometry}</Canvas></Viewbox>");
         icon.Width = size; icon.Height = size; return icon;
     }
 }

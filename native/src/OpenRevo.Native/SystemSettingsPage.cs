@@ -1,19 +1,31 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core.Hal;
+#endif
+
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
+#if RESIDENT_PANEL_HOST
+    private bool settingsDataBusy,dataStorageExitPending;
+#else
     private bool settingsDataBusy,settingsPowerBusy,dataStorageExitPending;
+#endif
     private readonly bool debugSettingsVisible=Environment.GetCommandLineArgs().Any(a=>a.StartsWith("--debug",StringComparison.OrdinalIgnoreCase)||a=="--log-errors"||a=="--ui-settings-checks");
-    private bool debugSettingsHidden;
     private string developerShape="real";
-    private string? dataMigrationTarget;
-    private async Task InitializeSystemSettingsRuntime()
+    
+#if !RESIDENT_PANEL_HOST
+private async Task InitializeSystemSettingsRuntime()
     {
         if(uiReviewMode)return;
         try{UserDataStore.EnsureMarker();}catch(Exception error){actions.Add("数据目录："+error.Message);}
@@ -24,7 +36,11 @@ public sealed partial class MainWindow
             try{await ConfigureDebugLog();}catch(Exception error){actions.Add("调试日志："+error.Message);}
         }
     }
-    private async Task SaveSystemSettings(SystemPreferences next)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task SaveSystemSettings(SystemPreferences next)
     {
         if(uiReviewMode){systemPreferences=next;MotionDesign.Configure(next.MotionSpeed);UpdateInlineOsdPreview();return;}
         bool changed=next.OsdTheme!=systemPreferences.OsdTheme||next.OsdScale!=systemPreferences.OsdScale||next.OsdPosition!=systemPreferences.OsdPosition;
@@ -32,16 +48,24 @@ public sealed partial class MainWindow
         if(changed)UpdateInlineOsdPreview();
         await Task.CompletedTask;
     }
-    private async Task ConfigureDebugLog()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ConfigureDebugLog()
     {
         NativeAppLog.Level=systemPreferences.LogLevel;NativeAppLog.Filter=systemPreferences.LogFilter;
         DiagnosticLog.Record("logging.debug_configured",new{level=systemPreferences.LogLevel,filterConfigured=!string.IsNullOrEmpty(systemPreferences.LogFilter)});
         if(upstream!=null)await Task.Run(()=>upstream.ExecuteFeature(9,new{level=systemPreferences.LogLevel,filter=systemPreferences.LogFilter}));
         NativeAppLog.Write("[ui] logging configuration active");
     }
+#endif
+
     private static StackPanel SettingsControls(params UIElement[] controls)
     {var panel=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,VerticalAlignment=VerticalAlignment.Center};foreach(var c in controls){if(c is FrameworkElement element)element.VerticalAlignment=VerticalAlignment.Center;panel.Children.Add(c);}return panel;}
-    private void RenderSystemSettings()
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderSystemSettings()
     {
         var rows=Ui.Stack();rows.Spacing=8;
         string Scope(string title)=>title.Contains("OSD")?"osdsettings":title.Contains("数据存储")?"storage":title.Contains("诊断")?"diagnostics":"settings";
@@ -78,13 +102,13 @@ public sealed partial class MainWindow
         }
         if(currentPage=="storage")
         {
-            var open=Ui.Button("打开目录",(_,_)=>OpenLocalFolder(AppData.DirectoryPath));var migrate=Ui.Button("迁移",async(_,_)=>await MigrateDataStorage());var clear=Ui.Button("清除",async(_,_)=>await ClearDataStorage());
-            page.Children.Add(DetailGrid(DetailSection("当前存储",SuiteVisuals.Stack(0,SuiteSettingRow("数据目录","",Ui.Text(AppData.DirectoryPath,12,muted:true)),SuiteSettingRow("打开目录","查看配置、方案和诊断文件。",open),SuiteSettingRow("迁移存储","复制并校验；原目录保留。",migrate))),DetailSection("备份保护与清理",SuiteVisuals.Stack(0,SuiteSettingRow("清除数据","备份到相邻目录后恢复默认。",clear),SuiteSettingRow("清理范围","不删除官方控制台数据，不自动改变硬件档位。",Ui.Text("仅本版本",12,muted:true))))));return;
+            var open=Ui.Button("打开目录",(_,_)=>OpenLocalFolder(AppData.DirectoryPath));var clear=Ui.Button("清除",async(_,_)=>await ClearDataStorage());
+            page.Children.Add(DetailGrid(DetailSection("当前存储",SuiteVisuals.Stack(0,SuiteSettingRow("数据目录","固定保存在安装目录的 data 子目录。",Ui.Text(AppData.DirectoryPath,12,muted:true)),SuiteSettingRow("打开目录","查看配置、方案和诊断文件。",open))),DetailSection("备份保护与清理",SuiteVisuals.Stack(0,SuiteSettingRow("清除数据","备份到安装目录内后恢复默认。",clear),SuiteSettingRow("清理范围","不删除官方控制台数据，不自动改变硬件档位。",Ui.Text("仅本版本",12,muted:true))))));return;
         }
         if(currentPage=="diagnostics")
         {
-            page.Children.Add(DetailSection("诊断报告",SuiteVisuals.Stack(0,SuiteSettingRow("导出范围","设备、能力、状态、配置摘要与脱敏日志。",Ui.Text("脱敏导出",12,muted:true)),SuiteSettingRow("打开默认目录","",Ui.Button("打开目录",(_,_)=>OpenLocalFolder(AppData.DiagnosticsPath))),SuiteSettingRow("选择位置并导出","取消不会留下不完整文件。",Ui.Button("导出",async(_,_)=>await Export())),SuiteSettingRow("提交 Bug","在 GitHub 填写问题并上传日志文件。",Ui.Button("提交 Bug",async(_,_)=>await SubmitBugReport())))));
-            if(debugSettingsVisible&&!debugSettingsHidden){var extra=Ui.Stack();RenderDebugSettings(extra,Choice,Switch);var items=extra.Children.ToArray();extra.Children.Clear();foreach(var item in items)page.Children.Add(item);}return;
+            page.Children.Add(DetailSection("诊断报告",SuiteVisuals.Stack(0,SuiteSettingRow("导出范围","设备、能力、状态、配置摘要与脱敏日志。",Choice("导出范围",["基础诊断（设备与状态）","标准诊断（含运行与异常日志）","完整诊断（含调试日志）"],(int)diagnosticExportScope,i=>{diagnosticExportScope=(DiagnosticExportScope)i;return Task.CompletedTask;},260)),SuiteSettingRow("打开默认目录","",Ui.Button("打开目录",(_,_)=>OpenLocalFolder(AppData.DiagnosticsPath))),SuiteSettingRow("选择位置并导出","取消不会留下不完整文件。",Ui.Button("导出",async(_,_)=>await Export())),SuiteSettingRow("提交 Bug","在 GitHub 填写问题并上传日志文件。",Ui.Button("提交 Bug",async(_,_)=>await SubmitBugReport())))));
+            {var extra=Ui.Stack();RenderDebugSettings(extra,Choice,Switch);var items=extra.Children.ToArray();extra.Children.Clear();foreach(var item in items)page.Children.Add(item);}return;
         }
         Add("\uE790","应用主题","保存到本机；重新启动和托盘唤醒后保持所选主题。",Choice("应用主题",["跟随 Windows","浅色","深色"],selectedTheme,ChangeApplicationTheme,180));
         Add("\uE7E8","开机自动启动（最小化至托盘）","登录后启动后台控制；从托盘点击唤醒面板。",StartupCheckBox());
@@ -134,7 +158,7 @@ public sealed partial class MainWindow
         var planControls=SettingsControls(resetPlans,planChoice,refreshPlans);planControls.Tag="power-plan-controls";
         Add("\uE945","Windows 基础电源方案","保留自建方案，可独立于硬件性能档位切换；修复前自动备份。",planControls,980);if(currentPage=="settings")_=ReadPlans();
         Add("\uE713","后台与托盘","关闭或最小化面板后继续运行；点击托盘图标唤醒，右键菜单退出。",Ui.Button("退出程序",async(_,_)=>await ExitFromTray()));
-        if(currentPage=="diagnostics"&&debugSettingsVisible&&!debugSettingsHidden)RenderDebugSettings(rows,Choice,Switch);
+        if(currentPage=="diagnostics")RenderDebugSettings(rows,Choice,Switch);
         var groups=rows.Children.Cast<FrameworkElement>().ToArray();rows.Children.Clear();
         FrameworkElement[] Pick(params string[] titles)=>groups.Where(g=>g.Tag is string key&&titles.Contains(key)).ToArray();
         var appearance=Ui.Stack(Pick("应用主题","唤醒面板形态","迷你面板点击外部自动收起").Cast<UIElement>().ToArray());appearance.Spacing=0;appearance.Children.Add(SubpageLink("osdsettings","OSD 屏幕提示","风格、大小、位置与预览"));
@@ -142,40 +166,38 @@ public sealed partial class MainWindow
         planControls.Children.Clear();
         var plans=SuiteVisuals.Stack(0,SuiteSettingRow("当前方案","列表以系统实际枚举为准。",planChoice),SuiteSettingRow("刷新列表","",refreshPlans),SuiteSettingRow("修复 / 重置计划","先备份，再重建内置计划。",resetPlans));
         var trayButton=Ui.Button("查看菜单",(_,_)=>TrayMenu());var exit=Ui.Button("退出",async(_,_)=>await ExitFromTray());
-        var data=SuiteVisuals.Stack(0,SubpageLink("storage","数据存储管理","打开目录、迁移与清除"),SubpageLink("diagnostics","诊断与日志","导出诊断、额外调试日志"),SuiteSettingRow("后台与托盘","关闭窗口后继续运行。",trayButton),SuiteSettingRow("退出程序","退出后释放防休眠状态。",exit));
+        var data=SuiteVisuals.Stack(0,SubpageLink("storage","数据存储管理","安装目录内保存、打开与清除"),SubpageLink("diagnostics","诊断与日志","导出诊断、更新安装记录与调试日志"),SuiteSettingRow("后台与托盘","关闭窗口后继续运行。",trayButton),SuiteSettingRow("退出程序","退出后释放防休眠状态。",exit));
         page.Children.Add(DetailGrid(DetailSection("外观与面板",appearance),DetailSection("运行与设备",runtime),DetailSection("Windows 基础电源方案",plans),DetailSection("数据与诊断",data)));
         page.Children.Add(DetailSection("关于 Open-Revo",Ui.Stack(CommunityRepositoryInfo(),SuiteSettingRow("开源许可","基于 faintonce/open-revo / openrevo-core",Ui.Text("GPL-3.0-or-later",12,muted:true)))));
     }
+#endif
 
-    private static void OpenLocalFolder(string directory)
+
+    
+#if !RESIDENT_PANEL_HOST
+private static void OpenLocalFolder(string directory)
     {Directory.CreateDirectory(directory);var info=new ProcessStartInfo("explorer.exe"){UseShellExecute=true};info.ArgumentList.Add(directory);Process.Start(info);}
-    private async Task MigrateDataStorage()
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task ClearDataStorage()
     {
         if(settingsDataBusy||uiReviewMode)return;
-        try
-        {
-            var picker=new Microsoft.Windows.Storage.Pickers.FolderPicker(AppWindow.Id);var folder=await picker.PickSingleFolderAsync();if(folder==null)return;
-            string destination=Path.Combine(folder.Path,"OpenRevoNative");
-            if(!await Confirm("迁移数据存储？","将完整复制并校验到："+destination+"。保留原目录；迁移并校验后退出程序，重新启动使用新目录。"))return;
-            RememberPanelShape();
-            await PauseForDataMaintenance(async()=>{if(upstream!=null)await Task.Run(upstream.StopDesktopServices);dataMigrationTarget=await Task.Run(()=>UserDataStore.Migrate(AppData.DirectoryPath,destination));desktopRuntimeClosed=true;dataStorageExitPending=true;});
-            if(!closed){await ShowMessage("数据已复制并校验","原目录保持完整。关闭此提示后退出程序，请重新打开以使用新目录："+destination);exitRequested=true;Close();}
-        }
-        catch(Exception error){await InitializeDesktopServicesRuntime();await ShowMessage("迁移未完成",error.Message);}
-    }
-    private async Task ClearDataStorage()
-    {
-        if(settingsDataBusy||uiReviewMode)return;
-        if(!await Confirm("清除本版用户数据？","将本版配置、方案和诊断目录移至相邻备份，恢复空目录后退出程序；不删除官方控制台数据，不取消Windows自启任务，也不自动重置硬件性能档位。下次启动使用默认设置。"))return;
+        if(!await Confirm("清除本版用户数据？","将本版配置、方案和诊断目录移至安装目录内的备份，恢复空目录后退出程序；不删除官方控制台数据，不取消Windows自启任务，也不自动重置硬件性能档位。下次启动使用默认设置。"))return;
         try
         {
             string backup="";
-            await PauseForDataMaintenance(async()=>{if(upstream!=null)await Task.Run(upstream.StopDesktopServices);backup=await Task.Run(()=>UserDataStore.Reset(AppData.DirectoryPath));desktopRuntimeClosed=true;dataStorageExitPending=true;});
+            await PauseForDataMaintenance(async()=>{if(upstream!=null)await Task.Run(upstream.StopDesktopServices);backup=await Task.Run(()=>File.Exists(Path.Combine(AppData.InstallationDirectory,"unins000.exe"))?UserDataStore.ResetInstalledPortable(AppData.InstallationDirectory):UserDataStore.Reset(AppData.DirectoryPath));desktopRuntimeClosed=true;dataStorageExitPending=true;});
             await ShowMessage("数据已备份并清空","原数据保留在："+backup+"。关闭提示后退出程序。");exitRequested=true;Close();
         }
         catch(Exception error){await InitializeDesktopServicesRuntime();await ShowMessage("数据未清除",error.Message);}
     }
-    private async Task PauseForDataMaintenance(Func<Task> action)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private async Task PauseForDataMaintenance(Func<Task> action)
     {
         settingsDataBusy=true;SynchronizeModeKeyMonitor();navigation.IsEnabled=false;if(themeToggle!=null)themeToggle.IsEnabled=false;if(panelToggle!=null)panelToggle.IsEnabled=false;
         timer.Stop();powerTimer?.Stop();
@@ -189,12 +211,17 @@ public sealed partial class MainWindow
         }
         finally{if(entered)operationQueue.Release();settingsDataBusy=false;if(!closed&&!dataStorageExitPending){SynchronizeModeKeyMonitor();navigation.IsEnabled=true;if(themeToggle!=null)themeToggle.IsEnabled=true;if(panelToggle!=null)panelToggle.IsEnabled=true;UpdatePolling();if(pollingActive)timer.Start();powerTimer?.Start();}}
     }
-    private void RenderDebugSettings(StackPanel rows,Func<string,string[],int,Func<int,Task>,double,ComboBox> choice,Func<string,bool,Func<bool,Task>,ToggleSwitch> toggle)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void RenderDebugSettings(StackPanel rows,Func<string,string[],int,Func<int,Task>,double,ComboBox> choice,Func<string,bool,Func<bool,Task>,ToggleSwitch> toggle)
     {
         var levels=choice("调试日志等级",["关闭","仅错误","所有日志"],systemPreferences.LogLevel,async i=>{await SaveSystemSettings(systemPreferences with{LogLevel=i});await ConfigureDebugLog();},130);
         var filters=choice("日志模块过滤",["全部模块","外置水冷","自定义追踪","RGB 与推流","电源与风扇","底层 EC","设备外设","窗口与系统"],Math.Max(0,Array.IndexOf(new[]{"","cooler","custom","light","power","ec","device","ui"},systemPreferences.LogFilter)),async i=>{await SaveSystemSettings(systemPreferences with{LogFilter=new[]{"","cooler","custom","light","power","ec","device","ui"}[i]});await ConfigureDebugLog();},140);
-        var logRow=DetailRow("\uE9D9","运行与异常调试日志","基础诊断与硬件审计自动保留；此处仅控制额外调试日志。",SettingsControls(levels,filters,Ui.Button("查看日志",(_,_)=>OpenLocalFolder(AppData.DiagnosticsPath)),Ui.Button("关闭隐藏",async(_,_)=>{await SaveSystemSettings(systemPreferences with{LogLevel=0});await ConfigureDebugLog();debugSettingsHidden=true;Render();})),1100);
+        var logRow=DetailRow("\uE9D9","运行与异常调试日志","基础诊断与硬件审计自动保留；此处仅控制额外调试日志。",SettingsControls(levels,filters,Ui.Button("查看日志",(_,_)=>OpenLocalFolder(AppData.DiagnosticsPath)),Ui.Button("关闭调试日志",async(_,_)=>{await SaveSystemSettings(systemPreferences with{LogLevel=0});await ConfigureDebugLog();Render();})),1100);
         rows.Children.Add(DetailInset(logRow));
+        if(!debugSettingsVisible)return;
         var preview=new StackPanel{Spacing=8};
         void FillPreview()
         {
@@ -205,4 +232,6 @@ public sealed partial class MainWindow
         var shape=choice("机型形态预览",["真实本机","星耀14轻薄本","游戏本形态"],Array.IndexOf(new[]{"real","thin_light","gaming"},developerShape),i=>{developerShape=new[]{"real","thin_light","gaming"}[i];FillPreview();return Task.CompletedTask;},180);
         FillPreview();rows.Children.Add(ReplicaCard("settings","机型形态与能力预览（开发者）",preview,shape));
     }
+#endif
+
 }

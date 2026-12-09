@@ -10,7 +10,7 @@ namespace OpenRevo.Native;
 internal static class Design
 {
     private static readonly ConditionalWeakTable<Button,object> MotionButtons=new();
-    internal static bool MotionEnabled=>MotionDesign.Enabled;
+    internal static bool MotionEnabled => MotionDesign.SystemEnabled;
     internal static double FontSize(double requested)=>requested<=12?12:requested<=14?14:requested<=20?16:24;
     internal static void Typography(DependencyObject parent)
     {
@@ -32,7 +32,7 @@ internal static class Design
             if(release)
             {
                 var spring=visual.Compositor.CreateSpringVector3Animation();
-                spring.FinalValue=Vector3.One;spring.DampingRatio=1;spring.Period=TimeSpan.FromMilliseconds(MotionDesign.Duration(MotionDesign.Release));
+                spring.FinalValue=Vector3.One;spring.DampingRatio=1;spring.Period=TimeSpan.FromMilliseconds(MotionDesign.ControlDuration(MotionDesign.Release));
                 visual.StartAnimation("Scale",spring);
             }
             else
@@ -50,9 +50,19 @@ internal static class Design
 
 public sealed partial class MainWindow
 {
-    private int designGeneration;
-    private string lastDesignSurface="";
-    private void ApplyPageDesign()
+    
+#if !RESIDENT_PANEL_HOST
+private int designGeneration;
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private string lastDesignSurface="";
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private void ApplyPageDesign()
     {
         int generation=++designGeneration;
         bool shapeChange=panelShapeChanging;
@@ -73,10 +83,16 @@ public sealed partial class MainWindow
             MotionDesign.Surface(page,false,0);
         });
     }
-    private static IconElement PageIcon(string id)
+#endif
+
+    
+#if !RESIDENT_PANEL_HOST
+private static IconElement PageIcon(string id)
     {
         IconElement icon=ApprovedIcons.Create(id switch{"overview"=>"home","devices"=>"lighting",_=>id},40);
         icon.HorizontalAlignment=HorizontalAlignment.Center;icon.VerticalAlignment=VerticalAlignment.Center;
         return icon;
     }
+#endif
+
 }

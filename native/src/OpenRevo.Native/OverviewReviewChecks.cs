@@ -6,7 +6,9 @@ using Windows.Foundation;
 namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
-    private async Task RunOverviewLayoutChecks(Action<string,bool> check,bool capture)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunOverviewLayoutChecks(Action<string,bool> check,bool capture)
     {
         var bounds=new Windows.Graphics.RectInt32(AppWindow.Position.X,AppWindow.Position.Y,AppWindow.Size.Width,AppWindow.Size.Height);
         bool pane=navigation.IsPaneOpen;var samples=new List<object>();
@@ -68,4 +70,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"overview-layout.json"),System.Text.Json.JsonSerializer.Serialize(samples,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
         }
     }
+#endif
+
 }

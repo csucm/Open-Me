@@ -12,7 +12,9 @@ public sealed partial class MainWindow
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++)
         {var child=VisualTreeHelper.GetChild(parent,i);yield return child;foreach(var nested in DetailDescendants(child))yield return nested;}
     }
-    private async Task RunDetailReplicaChecks(Action<string,bool> check,bool capture)
+    
+#if !RESIDENT_PANEL_HOST
+private async Task RunDetailReplicaChecks(Action<string,bool> check,bool capture)
     {
         var bounds=new Windows.Graphics.RectInt32(AppWindow.Position.X,AppWindow.Position.Y,AppWindow.Size.Width,AppWindow.Size.Height);
         bool pane=navigation.IsPaneOpen;var theme=root.RequestedTheme;var samples=new List<object>();
@@ -103,4 +105,6 @@ public sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory,"detail-replica-layout.json"),System.Text.Json.JsonSerializer.Serialize(samples,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
         }
     }
+#endif
+
 }

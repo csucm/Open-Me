@@ -1,12 +1,21 @@
+using OpenRevo.Projection;
 using Microsoft.UI.Xaml;
+
+#if !RESIDENT_PANEL_HOST
 using OpenRevo.Core;
+#endif
+
 using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Native;
 
 public partial class App : Application
 {
-    private const string InstalledInstanceName = @"Local\OpenRevo.Native.InstalledPreview";
+    
+#if !RESIDENT_PANEL_HOST
+private const string InstalledInstanceName = @"Local\OpenRevo.Native.InstalledPreview";
+#endif
+
 #if NATIVE_PLUGIN_PREVIEW_HOST
     private Window? pluginPreviewWindow;
 #elif RESIDENT_PANEL_HOST
@@ -24,6 +33,13 @@ public partial class App : Application
 #if RESIDENT_PANEL_HOST
         // The host owns the data directory and persistent diagnostic journal.
         UnhandledException += (_, e) => RecordResidentPanelFailure("resident.panel.failure", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception error) RecordResidentPanelFailure("resident.panel.unhandled", error);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) => RecordResidentPanelFailure("resident.panel.unobserved", e.Exception);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => DiagnosticLog.Record("resident.panel.exiting",
+            new System.Text.Json.Nodes.JsonObject { ["exitCode"] = Environment.ExitCode });
         InitializeComponent();
 #else
         if(Environment.GetCommandLineArgs().Any(a=>a is "--approved-ui-review" or "--painted-ui-review"))
@@ -44,35 +60,55 @@ public partial class App : Application
 #endif
 #endif
     }
-    internal static bool IsAdmissionReview =>
+    
+#if !RESIDENT_PANEL_HOST
+internal static bool IsAdmissionReview =>
 #if ADMISSION_REVIEW_HOST
         true;
 #else
         false;
 #endif
-    internal static bool IsPanelShapeReview =>
+
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+internal static bool IsPanelShapeReview =>
 #if PANEL_SHAPE_REVIEW_HOST
         true;
 #else
         false;
 #endif
-    internal static bool IsCapsUiReview =>
+
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+internal static bool IsCapsUiReview =>
 #if CAPS_UI_REVIEW_HOST
         true;
 #else
         false;
 #endif
-    internal static bool IsOsdPowerReview =>
+
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+internal static bool IsOsdPowerReview =>
 #if OSD_POWER_REVIEW_HOST
         true;
 #else
         false;
 #endif
-    internal static bool IsDesignReview =>
+
+#endif
+    
+#if !RESIDENT_PANEL_HOST
+internal static bool IsDesignReview =>
 #if DESIGN_REVIEW_HOST
         true;
 #else
         Environment.GetCommandLineArgs().Contains("--ui-design-checks");
+#endif
+
 #endif
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -146,6 +182,7 @@ public partial class App : Application
         bool readOnlyReview=command.Length==2&&command[1] is "--ui-checks" or "--ui-layout-checks" or "--ui-window-checks" or "--ui-replica-checks" or "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review";
         instance = new Mutex(true, readOnlyReview?@"Local\OpenRevo.Native.ReadOnlyReview":InstalledInstanceName, out bool first);
         if (!first) {if(!readOnlyReview&&!command.Contains("--startup"))MainWindow.WakeExistingInstance();Exit(); return; }
+        TelemetryProjector? projection = null;
         try
         {
             if (!readOnlyReview)
@@ -160,11 +197,13 @@ public partial class App : Application
                 }
             }
             hardwareRuntime = new ApplicationHardwareRuntime();
-            window = new MainWindow(hardwareRuntime,command.Length==2&&command[1] is "--ui-checks" or "--ui-layout-checks" or "--ui-window-checks" or "--ui-replica-checks" or "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review" or "--ui-camera-checks" or "--ui-brightness-checks" or "--ui-win-checks" or "--ui-gpu-checks",command.Length==2&&command[1] is "--review-details" or "--ui-window-checks" or "--ui-replica-checks" or "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review");
+            projection = new TelemetryProjector(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")),
+                error => DiagnosticLog.Record("projection.failure", new { error = error.ToString() }));
+            window = new MainWindow(hardwareRuntime,projection,command.Length==2&&command[1] is "--ui-checks" or "--ui-layout-checks" or "--ui-window-checks" or "--ui-replica-checks" or "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review" or "--ui-camera-checks" or "--ui-brightness-checks" or "--ui-win-checks" or "--ui-gpu-checks",command.Length==2&&command[1] is "--review-details" or "--ui-window-checks" or "--ui-replica-checks" or "--ui-settings-checks" or "--ui-theme-restore-checks" or "--ui-design-checks" or "--approved-ui-review" or "--painted-ui-review");
             if(IsPanelShapeReview)window.StartPanelShapeReview();
             else {window.Activate();if(command.Contains("--startup"))window.StartHiddenToTray();}
         }
-        catch (Exception error) { SaveFailure(error); Exit(); }
+        catch (Exception error) { projection?.Dispose(); SaveFailure(error); Exit(); }
 #endif
     }
 #if RESIDENT_PANEL_HOST
@@ -173,27 +212,42 @@ public partial class App : Application
         residentDiagnostics = Task.Run(DiagnosticLog.StartPanelProcess);
         RecordResidentPanelPhase("launched");
         PanelClient? client = null;
+        TelemetryProjector? projection = null;
         try
         {
             if (Environment.GetCommandLineArgs() is not [_, "--resident-panel", var pipe, var parent] ||
                 !int.TryParse(parent, out int parentId) || parentId <= 0)
                 throw new ArgumentException("候选原版面板只能从托盘后台打开。");
 #if NATIVE_RESIDENT_CORE
+            if (!PanelProtocol.ValidPipeName(pipe)) throw new ArgumentException("候选面板地址无效。");
+            PayloadIdentity.Check();
             client = await PanelClient.ConnectAsync(pipe, parentId, nativeCore: true);
 #else
             client = await PanelClient.ConnectAsync(pipe, parentId);
 #endif
             RecordResidentPanelPhase("connected");
-            window = new MainWindow(client);
+            string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+#if VISUAL_BOUNDARY_CANDIDATE
+            root=OpenRevo.Frontend.AdmittedReadonlyRoot.Resolve(root);
+#endif
+            projection = new TelemetryProjector(root,
+                error => DiagnosticLog.RecordProjectionFailure(error));
+            window = new MainWindow(client, projection, root, ResidentSensorReader.DescriptorSha256);
             RecordResidentPanelPhase("constructed");
             window.PrepareResidentPresentation();
             RecordResidentPanelPhase("prepared");
+#if VISUAL_BOUNDARY_CANDIDATE
+            window.PrepareVisualContentSurface();
+            RecordResidentPanelPhase("hidden-content-preparation");
+#else
             window.Activate();
             RecordResidentPanelPhase("activated");
+#endif
         }
         catch (Exception error)
         {
             RecordResidentPanelFailure("resident.panel.start_failed", error);
+            projection?.Dispose();
             client?.Dispose();
             Environment.ExitCode = 1;
             Exit();
@@ -203,7 +257,7 @@ public partial class App : Application
     internal void RecordResidentPanelPhase(string phase)
     {
         double elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(residentStarted).TotalMilliseconds;
-        _ = residentDiagnostics.ContinueWith(_ => DiagnosticLog.Record("resident.panel.startup", new { phase, elapsedMs }),
+        _ = residentDiagnostics.ContinueWith(_ => DiagnosticLog.Record("resident.panel.startup", new System.Text.Json.Nodes.JsonObject { ["phase"]=phase, ["elapsedMs"]=elapsedMs }),
             CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
@@ -214,7 +268,9 @@ public partial class App : Application
         catch (IOException) { }
     }
 #endif
-    private static void SaveFailure(Exception error)
+    
+#if !RESIDENT_PANEL_HOST
+private static void SaveFailure(Exception error)
     {
         OpenRevo.Core.DiagnosticLog.Failure("app.failure",error);
         try
@@ -227,5 +283,7 @@ public partial class App : Application
         }
         catch { /* Preserve the original failure if this folder is read-only. */ }
     }
+#endif
+
 }
 
