@@ -1,4 +1,4 @@
-﻿#define AppName "Open-Revo"
+#define AppName "Open-Revo"
 #define SetupId "{8626505B-AD8A-45AA-B1EB-8AB75B60524A}"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + SetupId + "_is1"
 #ifndef AppVersion
@@ -55,7 +55,11 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
+#if defined(NativeResident) && defined(ResidentLayout)
+CloseApplications=no
+#else
 CloseApplications=yes
+#endif
 RestartApplications=no
 Uninstallable=yes
 [Languages]
@@ -74,8 +78,9 @@ Source: "{#AppPayloadDir}\OpenRevo.Start.dll"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.deps.json"; Flags: dontcopy
 Source: "{#AppPayloadDir}\OpenRevo.Start.runtimeconfig.json"; Flags: dontcopy
 Source: "{#AppPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "plugins\*,data\*,maintenance\*,resident-data\*,resident-storage\*,diagnostics\*,layout-review\*,\source\*,native-source*.zip,*.pdb,ui-review.json,ui-caption-steps.txt,caption-error.txt,overview-layout.json,overview-core-readings.json"
-Source: "INSTALL-NOTES.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "RELEASE-{#AppVersion}.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE"; DestDir: "{app}"
+Source: "INSTALL-NOTES.txt"; DestDir: "{app}"
+Source: "RELEASE-{#AppVersion}.md"; DestDir: "{app}"
 [Icons]
 Name: "{userprograms}\{#AppName}\{#AppName}"; Filename: "{app}\OpenRevo.Start.exe"; WorkingDir: "{app}"; IconFilename: "{app}\App.ico"; AppUserModelID: "OpenRevo.Native.ControlPanel"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
@@ -200,7 +205,9 @@ begin
     Result := '安装目录或当前登录账户未通过管理员启动授权检查。';
 end;
 
+#if defined(NativeResident) && defined(ResidentLayout)
 #include "archive-072.iss"
+#endif
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -217,7 +224,9 @@ begin
       (CompareText(RemoveBackslashUnlessRoot(PreviousUserInstall), ExpandConstant('{app}')) = 0);
     if UpgradeStarted and not RunLaunchMaintenance(ExpandConstant('{tmp}\OpenRevo.Start.exe'), '--begin-upgrade') then
       RaiseException('原位升级准备失败，旧版备份不会被覆盖。');
+#if defined(NativeResident) && defined(ResidentLayout)
     ArchiveFormerPayload();
+#endif
   end;
   if CurStep = ssPostInstall then
   begin
@@ -252,7 +261,9 @@ end;
 
 procedure DeinitializeSetup();
 begin
-  if (FormerPayloadArchive <> '') and not LaunchAuthorized then FormerPayloadFiles(True);
+#if defined(NativeResident) && defined(ResidentLayout)
+  if (FormerPayloadArchive <> '') and not LaunchAuthorized then VisitFormerPayloadFiles(True);
+#endif
   if UpgradeStarted then
     if not RunLaunchMaintenance(ExpandConstant('{tmp}\OpenRevo.Start.exe'), '--restore-upgrade') then
       Log('Open-Revo upgrade restore did not finish. The previous installation remains in the backup directory.');

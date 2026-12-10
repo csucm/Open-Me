@@ -1,13 +1,11 @@
 using System.Runtime.InteropServices;
+using OpenRevo.ResidentProtocol;
 
 namespace OpenRevo.Mini;
 
 internal sealed partial class MiniSession
 {
     internal bool CommandPending(string key)=>Pending(key);
-    internal string MonochromeTooltip=>!Snapshot.Ready?"正在读取键盘背光状态":!Snapshot.Active?"请在设置中接管硬件后调节白色背光":
-        Keyboard?.MonochromeLevels.Length is not >1?"驱动未提供可调档位":EditsPending||Pending("keyboard")?"正在更新":
-        MonochromeLevel is int level?level==0?"关闭":"上次回读："+level+" 档":"白色背光当前档位未能读取。";
 }
 
 internal sealed unsafe partial class MiniWindow
@@ -88,7 +86,7 @@ internal sealed unsafe partial class MiniWindow
                 SetTooltip((nuint)button.Hwnd,GetParentForTooltip(button.Hwnd),default,text,true);
             }
             foreach(var (handle,slider) in sliders)
-                SetTooltip((nuint)handle,viewport,default,slider.Key=="white"?session.MonochromeTooltip:slider.Key=="brightness"?MiniAvailability("brightness"):MiniAvailability("keyboard"),true);
+                SetTooltip((nuint)handle,viewport,default,slider.Key=="white"?WhiteKeyboardTooltip(session.Keyboard):slider.Key=="brightness"?MiniAvailability("brightness"):MiniAvailability("keyboard"),true);
         }
         catch(Exception error){DisposeTooltips();MiniSession.RecordFailure("mini.tooltip.refresh",error);}
     }
@@ -103,10 +101,18 @@ internal sealed unsafe partial class MiniWindow
             "refresh" when Data.Display.Rates.Length==0=>"刷新率档位未知 · 位置保留",
             "brightness" when Data.Display.Brightness==null=>"亮度状态未知 · 位置保留",
             "battery" when Data.BatteryLimit==null=>"充电上限未知 · 位置保留",
-            "keyboard" when session.Keyboard?.Kind=="White"=>session.MonochromeLevel.HasValue?"":session.MonochromeTooltip,
+            "keyboard" when session.Keyboard is { Kind: "White" } white => WhiteKeyboardTooltip(white),
             "keyboard" when session.Keyboard?.ConfirmedRgb==null=>"背光状态未知 · 位置保留",_=>""
         };
     }
+    private string WhiteKeyboardTooltip(PanelKeyboardSnapshot? keyboard)
+    {
+        if (!Data.Ready) return "正在读取键盘背光状态";
+        if (!Data.Active) return "请在设置中接管硬件后调节白色背光";
+        if (keyboard?.MonochromeLevels.Length is not > 1) return "驱动未提供可调档位";
+        return ConfirmedWhiteLevel(keyboard).HasValue ? "" : "白色背光当前档位未能读取。";
+    }
+
     private string QuickTooltip(string key)
     {
         bool? state=session.State(key);

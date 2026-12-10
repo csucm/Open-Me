@@ -393,6 +393,9 @@ impl Client {
     pub fn stop_panel_sampling(&self) {
         self.panel_sampling_stopped.store(true, Ordering::Release);
     }
+    pub(super) fn graceful_update_exit(&self) -> bool {
+        self.updates.graceful_exit.load(Ordering::Acquire)
+    }
     pub fn stop_accepting(&self) {
         self.plugins.stop();
         self.admission.stop();
@@ -403,7 +406,7 @@ impl Client {
 }
 pub struct Runtime {
     pub client: Client,
-    worker: Option<JoinHandle<Result<(), String>>>,
+    worker: Option<JoinHandle<Result<Option<super::updates::InstallerHandoff>, String>>>,
 }
 impl Runtime {
     pub fn start(
@@ -494,7 +497,7 @@ impl Runtime {
             worker: Some(worker),
         })
     }
-    pub fn finish(&mut self) -> Result<(), String> {
+    pub(super) fn finish(&mut self) -> Result<Option<super::updates::InstallerHandoff>, String> {
         self.client.stop_accepting();
         self.worker
             .take()
@@ -503,12 +506,14 @@ impl Runtime {
                     .map_err(|_| "原生运行线程异常终止".to_string())
                     .and_then(|v| v)
             })
-            .unwrap_or(Ok(()))
+            .unwrap_or(Ok(None))
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let _ = self.finish();
+        if let Ok(Some(update)) = self.finish() {
+            let _ = update.finish(false);
+        }
     }
 }
 fn panel_preferences(app: &Value, sys: &SystemPreferences) -> PanelPreferencesFacts {
@@ -578,7 +583,7 @@ struct Actor {
     install_on_exit: bool,
 }
 impl Actor {
-    fn run(&mut self, receiver: Receiver<ActorMessage>) -> Result<(), String> {
+    fn run(&mut self, receiver: Receiver<ActorMessage>) -> Result<Option<super::updates::InstallerHandoff>, String> {
         if let Ok(ticket) = self.client.admission.reserve(true) {
             if let Ok(accepted) = self.client.admission.enter(ticket) {
                 self.automatic_takeover();
@@ -600,12 +605,20 @@ impl Actor {
                 self.publish();
             }
             self.plugins.reap();
-            self.updates.reap();
-            if self.updates.shared.verified() {
-                self.install_on_exit = true;
-                self.client.admission.stop();
-                super::window::request_exit();
-                break;
+            self.updates.reap(&self.client.directory);
+            if self.updates.verified() && !self.client.stop.load(Ordering::Acquire) {
+                self.updates.shared.graceful_exit.store(true, Ordering::Release);
+                match super::window::request_exit() {
+                    Ok(()) => {
+                        self.install_on_exit = true;
+                        self.client.admission.stop();
+                        break;
+                    }
+                    Err(error) => {
+                        self.updates.shared.graceful_exit.store(false, Ordering::Release);
+                        self.updates.reject_handoff(error);
+                    }
+                }
             }
             if self.display.expire() {
                 self.publish();
@@ -777,10 +790,8 @@ impl Actor {
         let power = self.power.shutdown().map_err(|e| e.to_string());
         self.hardware.release();
         self.publish();
-        if desktop != 0 {
-            return Err(format!("桌面服务清理失败 ({desktop})"));
-        }
-        let settled = display.and(power).and(plugins);
+        let desktop = if desktop == 0 { Ok(()) } else { Err(format!("桌面服务清理失败 ({desktop})")) };
+        let settled = display.and(desktop).and(power).and(plugins);
         let update = self
             .updates
             .finish(self.install_on_exit && settled.is_ok() && !self.storage_exit_required);
@@ -890,10 +901,9 @@ impl Actor {
     }
     fn execute(&mut self, request_id: u64, command: Command) -> Receipt {
         match command {
-            Command::Application(request) => self.updates.execute(request),
+            Command::Application(request) => self.updates.execute(request, &self.client.directory),
             Command::FinishPanelDetach(compact) => {
                 self.execute(request_id, Command::PresentationDemand(0));
-                self.updates.cancel();
                 let mut views = desktop_result(self.plugins.close_views(), Outcome::Applied);
                 if let Some(value) = compact.filter(|value| *value != self.settings.last_mini) {
                     let shape = super::panel_settings::commit_system(

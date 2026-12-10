@@ -3,12 +3,13 @@
 //! admission shutdown and resource settlement before finish may install. A UI
 //! progress projection is not proof of verified payload or completed installation.
 use super::{
-    hardware::{Outcome, Receipt},
+    hardware::{HardwareSession, Outcome, Receipt},
     tools,
 };
 use crate::transport_contract::PanelApplicationRequest;
 use serde_json::{json, Value};
 use std::{
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -20,6 +21,8 @@ use std::{
 // Per-value budgets for the published display text, including JSON quotes.
 const RELEASE_NOTES_JSON_BYTES: usize = 8 * 1024;
 const UPDATE_MESSAGE_JSON_BYTES: usize = 2 * 1024;
+const CHECK_CURRENT_MESSAGE: &str = "当前已是最新版本。";
+const CHECK_FAILURE_MESSAGE: &str = "暂时无法读取更新源，请检查网络后重试。";
 
 fn bound_update_text(value: &mut Value, json_budget: usize) {
     let Some(text) = value.as_str() else { return; };
@@ -108,8 +111,7 @@ pub(super) fn application_command(request: &PanelApplicationRequest) -> Option<A
 }
 pub struct Shared {
     pub state: Mutex<Value>,
-    release: Mutex<Value>,
-    download: Mutex<Value>,
+    pub(super) graceful_exit: AtomicBool,
     pub revision: AtomicU64,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -119,8 +121,7 @@ impl Shared {
             state: Mutex::new(
                 json!({"CurrentVersion":env!("OPENREVO_PUBLIC_VERSION"),"CanInstall":installed,"Phase":0,"AvailableVersion":null,"Size":null,"Percent":null,"Message":null}),
             ),
-            release: Mutex::new(Value::Null),
-            download: Mutex::new(Value::Null),
+            graceful_exit: AtomicBool::new(false),
             revision: AtomicU64::new(0),
             changed,
         }
@@ -129,30 +130,56 @@ impl Shared {
         self.revision.fetch_add(1, Ordering::AcqRel);
         (self.changed)();
     }
-    fn publish(&self, mut v: Value) {
+    fn publish(&self, v: Value) {
+        self.publish_unless_cancelled(v, None);
+    }
+    fn publish_unless_cancelled(&self, mut v: Value, cancel: Option<&AtomicBool>) {
         if let Some(notes) = v.get_mut("ReleaseNotes") {
             bound_update_text(notes, RELEASE_NOTES_JSON_BYTES);
         }
         if let Some(message) = v.get_mut("Message") {
             bound_update_text(message, UPDATE_MESSAGE_JSON_BYTES);
         }
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return;
+        }
+        *state = v;
+        drop(state);
         self.signal();
     }
     pub fn snapshot(&self) -> Value {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    pub fn verified(&self) -> bool {
-        self.download
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_object()
+}
+
+pub(super) struct InstallerHandoff(Value);
+
+impl InstallerHandoff {
+    pub(super) fn finish(self, may_start: bool) -> Result<(), String> {
+        let result = if may_start {
+            tools::call("update-install", self.0, Some(Duration::from_secs(30)), None, |_| {})
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
+        if !may_start || result.is_err() {
+            let cleanup = tools::call("update-cleanup", Value::Null, Some(Duration::from_secs(15)), None, |_| {});
+            return match (result, cleanup) {
+                (Err(error), Err(cleanup)) => Err(format!("{error}；清理更新缓存失败：{cleanup}")),
+                (result, cleanup) => result.and(cleanup.map(|_| ())),
+            };
+        }
+        result
     }
 }
+
 pub struct Updates {
     pub shared: Arc<Shared>,
+    release: Value,
+    download: Option<InstallerHandoff>,
     cancel: Option<Arc<AtomicBool>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<(bool, JoinHandle<Result<Value, String>>)>,
     installed: bool,
     cache_dirty: bool,
     finished: bool,
@@ -161,6 +188,8 @@ impl Updates {
     pub fn new(shared: Arc<Shared>, installed: bool) -> Self {
         Self {
             shared,
+            release: Value::Null,
+            download: None,
             cancel: None,
             worker: None,
             installed,
@@ -171,21 +200,73 @@ impl Updates {
     pub fn has_worker(&self) -> bool {
         self.worker.is_some()
     }
-    pub fn reap(&mut self) {
-        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            let cancelled = self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
-            if let Some(w) = self.worker.take() {
-                let _ = w.join();
+    pub fn verified(&self) -> bool {
+        self.download.is_some()
+    }
+    pub fn reap(&mut self, directory: &Path) {
+        if !self.worker.as_ref().is_some_and(|(_, worker)| worker.is_finished()) {
+            return;
+        }
+        let (checking, worker) = self.worker.take().unwrap();
+        let cancelled = self.cancel.take().is_some_and(|c| c.load(Ordering::Acquire));
+        let result = worker.join().unwrap_or_else(|_| Err("更新后台线程异常终止".into()));
+        if cancelled {
+            if let Err(error) = self.clean_cache() {
+                let mut state = self.shared.snapshot();
+                state["Message"] = json!(error);
+                self.shared.publish(state);
             }
-            self.cancel = None;
-            if cancelled {
-                if let Err(error) = self.clean_cache() {
-                    let mut state = self.shared.snapshot();
-                    state["Message"] = json!(error);
-                    self.shared.publish(state);
-                }
+        } else if let Err(error) = result.and_then(|result| self.complete(checking, result)) {
+            if checking {
+                self.report_check_failure(directory, &error);
+            } else {
+                self.report_failure(&error);
             }
         }
+    }
+    fn report_check_failure(&self, directory: &Path, error: &str) {
+        let _ = HardwareSession::audit_at(directory, "update.check.failed", json!({"error": error}));
+        self.report_failure(CHECK_FAILURE_MESSAGE);
+    }
+    fn report_failure(&self, message: &str) {
+        let mut state = self.shared.snapshot();
+        state["Phase"] = json!(7);
+        state["Message"] = json!(message);
+        self.shared.publish(state);
+    }
+    pub(super) fn reject_handoff(&mut self, error: String) {
+        self.cancel();
+        let error = match self.clean_cache() {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}；清理更新缓存失败：{cleanup}"),
+        };
+        self.report_failure(&error);
+    }
+    fn complete(&mut self, checking: bool, mut result: Value) -> Result<(), String> {
+        if !result.is_object() {
+            return Err("更新辅助结果格式无效".into());
+        }
+        let mut state = result["Update"].take();
+        if checking {
+            let release = result["Release"].take();
+            if !((state["Phase"] == 2 && release.is_null()) || (state["Phase"] == 3 && release.is_object())) {
+                return Err("更新检查未返回完整结果".into());
+            }
+            self.release = release;
+            if state["Phase"] == 2 {
+                state["Message"] = json!(CHECK_CURRENT_MESSAGE);
+            }
+        } else {
+            let download = result["Download"].take();
+            if state["Phase"] != 5 || !download.is_object() || !self.release.is_object() || download["Release"] != self.release
+                || !download["Path"].as_str().is_some_and(|path| std::path::Path::new(path).is_absolute())
+            {
+                return Err("下载未返回配对的已校验安装包".into());
+            }
+            self.download = Some(InstallerHandoff(download));
+        }
+        self.shared.publish(state);
+        Ok(())
     }
     fn clean_cache(&mut self) -> Result<(), String> {
         if self.installed && self.cache_dirty {
@@ -194,25 +275,13 @@ impl Updates {
         }
         Ok(())
     }
-    pub fn cancel(&mut self) {
+    fn cancel(&mut self) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Release);
         }
-        self.shared
-            .download
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if self.worker.is_none() {
-            if let Err(error) = self.clean_cache() {
-                let mut state = self.shared.snapshot();
-                state["Message"] = json!(error);
-                self.shared.publish(state);
-            }
-        }
+        self.download.take();
     }
-    pub fn execute(&mut self, command: ApplicationCommand) -> Receipt {
-        self.reap();
+    pub fn execute(&mut self, command: ApplicationCommand, directory: &Path) -> Receipt {
         if matches!(command, ApplicationCommand::CancelUpdate) {
             self.cancel();
             if self.worker.is_none() {
@@ -225,6 +294,7 @@ impl Updates {
             self.shared.publish(state);
             return Receipt::new(Outcome::Applied);
         }
+        self.reap(directory);
         if !self.installed {
             return Receipt::error(Outcome::Rejected, "当前没有有效安装登记");
         }
@@ -257,22 +327,17 @@ impl Updates {
             | ApplicationCommand::SetUpdateAutoCheck { .. } | ApplicationCommand::MarkUpdateShown { .. } =>
                 return Receipt::new(Outcome::Rejected),
         };
-        if self.worker.is_some() || self.shared.verified() {
+        if self.worker.is_some() || self.verified() {
             return Receipt::new(Outcome::Busy);
         }
         let payload = if !checking {
-            self.cache_dirty = true;
-            let release = self
-                .shared
-                .release
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if !release.is_object() {
+            if !self.release.is_object() {
                 return Receipt::new(Outcome::Rejected);
             }
-            release
+            self.cache_dirty = true;
+            self.release.clone()
         } else {
+            self.release = Value::Null;
             Value::Null
         };
         let shared = self.shared.clone();
@@ -282,11 +347,16 @@ impl Updates {
         state["Phase"] = json!(if checking { 1 } else { 4 });
         state["Percent"] = if !checking { json!(0) } else { Value::Null };
         state["Message"] = Value::Null;
+        if checking {
+            for field in ["AvailableVersion", "Size", "ReleaseTag", "ReleaseNotes"] {
+                state[field] = Value::Null;
+            }
+        }
         self.shared.publish(state);
         let spawn = thread::Builder::new()
             .name("OpenRevo.Update.Tool".into())
             .spawn(move || {
-                let result = tools::call(
+                tools::call(
                     if checking {
                         "update-check"
                     } else {
@@ -296,83 +366,47 @@ impl Updates {
                     Some(Duration::from_secs(if checking { 30 } else { 1250 })),
                     Some(&child_cancel),
                     |v| {
-                        if v["Update"].is_object() && !child_cancel.load(Ordering::Acquire) {
-                            shared.publish(v["Update"].clone());
+                        if !checking && v["Done"] != true && v["Update"]["Phase"] == 4 {
+                            shared.publish_unless_cancelled(v["Update"].clone(), Some(&child_cancel));
                         }
                     },
-                );
-                if child_cancel.load(Ordering::Acquire) {
-                    let mut state = shared.snapshot();
-                    state["Phase"] = json!(6);
-                    shared.publish(state);
-                    return;
-                }
-                match result {
-                    Ok(v) => {
-                        if checking {
-                            *shared.release.lock().unwrap_or_else(|e| e.into_inner()) =
-                                v["Release"].clone();
-                        } else {
-                            let mut pending =
-                                shared.download.lock().unwrap_or_else(|e| e.into_inner());
-                            if !child_cancel.load(Ordering::Acquire) {
-                                *pending = v["Download"].clone();
-                            }
-                        }
-                        shared.signal();
-                    }
-                    Err(e) => {
-                        let mut state = shared.snapshot();
-                        state["Phase"] = json!(7);
-                        state["Message"] = json!(e);
-                        shared.publish(state);
-                    }
-                }
+                )
             });
         match spawn {
             Ok(w) => {
-                self.worker = Some(w);
+                self.worker = Some((checking, w));
                 self.cancel = Some(cancel);
                 Receipt::new(Outcome::CommandSent)
             }
-            Err(e) => Receipt::error(Outcome::Unknown, e.to_string()),
+            Err(error) => {
+                let error = error.to_string();
+                let message = if checking {
+                    self.report_check_failure(directory, &error);
+                    CHECK_FAILURE_MESSAGE
+                } else {
+                    self.report_failure(&error);
+                    &error
+                };
+                Receipt::error(Outcome::Unknown, message)
+            }
         }
     }
-    pub fn finish(&mut self, install: bool) -> Result<(), String> {
-        if self.finished { return Ok(()); }
+    pub(super) fn finish(&mut self, install: bool) -> Result<Option<InstallerHandoff>, String> {
+        if self.finished { return Ok(None); }
         self.finished = true;
         if !install {
             self.cancel();
         }
-        if let Some(w) = self.worker.take() {
+        if let Some((_, w)) = self.worker.take() {
             let _ = w.join();
         }
         if install {
-            let download = self
-                .shared
-                .download
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if download.is_object() {
-                let handed_off = tools::call(
-                    "update-install",
-                    download,
-                    Some(Duration::from_secs(30)),
-                    None,
-                    |_| {},
-                );
-                if let Err(error) = handed_off {
-                    self.clean_cache()?;
-                    return Err(error);
-                }
-            } else {
-                self.clean_cache()?;
+            if let Some(download) = self.download.take() {
+                return Ok(Some(download));
             }
-        } else {
-            self.clean_cache()?;
         }
-        Ok(())
+        self.clean_cache()?;
+        Ok(None)
     }
 }
 impl Drop for Updates {

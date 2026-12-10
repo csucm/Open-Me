@@ -12,7 +12,8 @@ namespace OpenRevo.Native;
 public sealed partial class MainWindow
 {
     private UpdatePreferences? updatePreferences;
-    private bool loadingUpdatePreferences, savingUpdatePreferences, checkingUpdate, manualUpdateCheck;
+    private bool loadingUpdatePreferences, savingUpdatePreferences, checkingUpdate;
+    private ResidentUpdateCheck? residentUpdateCheck;
     private bool? automaticUpdateTarget;
     private bool updatePromptQueued, updatePromptManual;
     private string? updatePromptedTag;
@@ -31,9 +32,9 @@ private PanelUpdateSnapshot? PresentedUpdate => residentClient != null ? Residen
 
     
 #if RESIDENT_PANEL_HOST
-private bool CanCheckUpdate => !closed && !residentDetaching && !exitRequested && !checkingUpdate && !PaintUpdateBusy && (residentSnapshot?.Ready == true && !ResidentUpdateRequestBusy);
+private bool CanCheckUpdate => !closed && !residentDetaching && !exitRequested && !checkingUpdate && residentUpdateCheck == null && !PaintUpdateBusy && (residentSnapshot?.Ready == true && !ResidentUpdateRequestBusy);
 #else
-private bool CanCheckUpdate => !closed && !residentDetaching && !exitRequested && !checkingUpdate && !PaintUpdateBusy &&
+private bool CanCheckUpdate => !closed && !residentDetaching && !exitRequested && !checkingUpdate && residentUpdateCheck == null && !PaintUpdateBusy &&
         (residentClient == null || residentSnapshot?.Ready == true && !ResidentUpdateRequestBusy);
 #endif
 
@@ -183,32 +184,38 @@ private async Task PrepareAutomaticUpdateAsync()
 
 
     
-#if RESIDENT_PANEL_HOST
-private async Task CheckForUpdatesAsync(bool automatic)
+    private async Task CheckForUpdatesAsync(bool automatic)
     {
+#if !RESIDENT_PANEL_HOST
+        if (uiReviewMode) return;
+#endif
         if (!CanCheckUpdate || automatic && (!IsVisibleNow() || updatePreferences?.AutoCheck != true))
             return;
         checkingUpdate = true;
-        manualUpdateCheck = !automatic;
-        RefreshPaintedState();
+        updateCheckNotice = null;
+#if !RESIDENT_PANEL_HOST
+        if (residentClient == null)
+        {
+            await CheckForLegacyUpdatesAsync(automatic);
+            return;
+        }
+#endif
+        var check = new ResidentUpdateCheck(residentSnapshot?.Revision ?? 0, manual: !automatic);
+        residentUpdateCheck = check;
+        SyncUpdateControls();
         try
         {
-            {
-                var reply = await SendResidentApplicationAsync(PanelApplicationAction.CheckUpdate);
-                RequireResidentResult(reply, PanelOutcome.CommandSent);
-                updatePreferences = (updatePreferences ?? new())with
-                {
-                    LastChecked = DateTimeOffset.UtcNow
-                };
-                ObserveUpdateResult();
-            }
+            var reply = await SendResidentApplicationAsync(PanelApplicationAction.CheckUpdate);
+            RequireResidentResult(reply, PanelOutcome.CommandSent);
+            updatePreferences = (updatePreferences ?? new()) with { LastChecked = DateTimeOffset.UtcNow };
+            check.Accept(reply.Snapshot);
+            ObserveUpdateResult();
         }
         catch (Exception error)
         {
-            manualUpdateCheck = false;
+            residentUpdateCheck = null;
+            updateCheckNotice = (ResidentUpdate, UpdateCheckIncomplete);
             DiagnosticLog.Failure("update.check.failed", error);
-            if (!automatic && !closed && !residentDetaching)
-                await ShowMessage("检查更新未完成", error.Message);
         }
         finally
         {
@@ -216,72 +223,92 @@ private async Task CheckForUpdatesAsync(bool automatic)
             SyncUpdateControls();
         }
     }
-#else
-private async Task CheckForUpdatesAsync(bool automatic)
+
+#if !RESIDENT_PANEL_HOST
+    private async Task CheckForLegacyUpdatesAsync(bool automatic)
     {
-        if (!CanCheckUpdate || uiReviewMode || automatic && (!IsVisibleNow() || updatePreferences?.AutoCheck != true)) return;
-        checkingUpdate = true;
-        manualUpdateCheck = !automatic;
-        RefreshPaintedState();
+        updateBusy = true;
+        updateMessage = UpdateCheckInProgress;
+        SyncUpdateControls();
         try
         {
-            if (residentClient != null)
+            try
             {
-                var reply = await SendResidentApplicationAsync(PanelApplicationAction.CheckUpdate);
-                RequireResidentResult(reply, PanelOutcome.CommandSent);
-                updatePreferences = (updatePreferences ?? new()) with { LastChecked = DateTimeOffset.UtcNow };
-                ObserveUpdateResult();
+                updatePreferences = await Task.Run(() => UpdatePreferenceStore.Edit(AppData.DirectoryPath,
+                    value => value with { LastChecked = DateTimeOffset.UtcNow }));
             }
-            else
-            {
-                updateBusy = true;
-                updateMessage = "正在检查社区版更新…";
-                try
-                {
-                    updatePreferences = await Task.Run(() => UpdatePreferenceStore.Edit(AppData.DirectoryPath,
-                        value => value with { LastChecked = DateTimeOffset.UtcNow }));
-                }
-                catch (Exception error) { DiagnosticLog.Failure("update.check_time.save", error); }
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-                availableUpdate = await new ReleaseUpdater(http).CheckAsync(ReleaseUpdater.InstalledUpdateVersion(BuildInfo.PublicReleaseVersion));
-                updateMessage = availableUpdate == null ? "已是最新社区版。" : $"发现 {availableUpdate.Version.ToString(3)}，可查看更新日志。";
-                if (PresentedUpdate is { } found) QueueUpdatePrompt(found, !automatic);
-                manualUpdateCheck = false;
-            }
+            catch (Exception error) { DiagnosticLog.Failure("update.check_time.save", error); }
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            availableUpdate = await new ReleaseUpdater(http).CheckAsync(ReleaseUpdater.InstalledUpdateVersion(BuildInfo.PublicReleaseVersion));
+            updateMessage = availableUpdate == null ? UpdateIsCurrent : $"发现 {availableUpdate.Version.ToString(3)}，可查看更新日志。";
         }
         catch (Exception error)
         {
-            manualUpdateCheck = false;
-            if (residentClient == null) { availableUpdate = null; updateMessage = "检查失败：" + error.Message; }
+            availableUpdate = null;
+            updateMessage = UpdateCheckIncomplete;
             DiagnosticLog.Failure("update.check.failed", error);
-            if (!automatic && !closed && !residentDetaching) await ShowMessage("检查更新未完成", error.Message);
         }
         finally
         {
             checkingUpdate = false;
-            if (residentClient == null) updateBusy = false;
+            updateBusy = false;
             SyncUpdateControls();
         }
+        if (PresentedUpdate is { } found) QueueUpdatePrompt(found, !automatic);
     }
 #endif
 
-
-    private void ObserveUpdateResult()
+    private sealed class ResidentUpdateCheck(long initialRevision, bool manual)
     {
-        if (ResidentUpdate is not { } result) return;
-        if (result.Phase == PanelUpdatePhase.Available)
+        private bool accepted, sawChecking;
+        private long? replyRevision;
+        public bool Manual { get; } = manual;
+
+        // The transport captures state for CommandSent after Core publishes
+        // Checking. A newer terminal in that reply also covers fast checks.
+        public void Accept(PanelSnapshot? snapshot)
         {
-            bool manual = manualUpdateCheck;
-            manualUpdateCheck = false;
-            if (manual || updatePreferences?.AutoCheck == true) QueueUpdatePrompt(result, manual);
+            accepted = true;
+            if (snapshot is { } reply && reply.Revision > initialRevision &&
+                (reply.Update?.Phase == PanelUpdatePhase.Checking || IsTerminal(reply.Update)))
+                replyRevision = reply.Revision;
         }
-        else if (result.Phase is PanelUpdatePhase.Current or PanelUpdatePhase.Failed or PanelUpdatePhase.Cancelled)
-            manualUpdateCheck = false;
+
+        public bool Observe(PanelSnapshot? snapshot)
+        {
+            if (snapshot is not { } next || next.Revision <= initialRevision) return false;
+            if (next.Update?.Phase == PanelUpdatePhase.Checking) sawChecking = true;
+            return accepted && IsTerminal(next.Update) &&
+                (replyRevision is long revision ? next.Revision >= revision : sawChecking);
+        }
+
+        private static bool IsTerminal(PanelUpdateSnapshot? update) => update is
+            { Phase: PanelUpdatePhase.Available or PanelUpdatePhase.Current or PanelUpdatePhase.Cancelled }
+            or { Phase: PanelUpdatePhase.Failed, AvailableVersion: null };
+    }
+
+    private void ObserveUpdateResult(bool updateChanged = false)
+    {
+        bool manual = false;
+        if (residentUpdateCheck is { } check)
+        {
+            if (!check.Observe(residentSnapshot))
+            {
+                if (updateChanged) SyncUpdateControls();
+                return;
+            }
+            manual = check.Manual;
+            residentUpdateCheck = null;
+            updateChanged = true;
+        }
+        if (updateChanged) SyncUpdateControls();
+        if (updateChanged && ResidentUpdate is { Phase: PanelUpdatePhase.Available } result)
+            QueueUpdatePrompt(result, manual);
     }
 
     private void QueueUpdatePrompt(PanelUpdateSnapshot release, bool manual)
     {
-        if (closed || residentDetaching || release.ReleaseTag is not { Length: > 0 } tag) return;
+        if (closed || residentDetaching || residentUpdateCheck != null || release.ReleaseTag is not { Length: > 0 } tag) return;
         if (!manual && (updatePreferences?.AutoCheck != true || updatePreferences.LastShownTag == tag || updatePromptedTag == tag)) return;
         updatePrompt = release;
         updatePromptManual |= manual;
@@ -298,19 +325,34 @@ private async Task CheckForUpdatesAsync(bool automatic)
             while (!closed && !residentDetaching &&
                 (dialogOpen || panelShapeChanging || !IsVisibleNow() || root.XamlRoot == null))
                 await Task.Delay(100);
-            if (closed || residentDetaching || PaintUpdateBusy || updatePrompt is not { } release ||
-                !updatePromptManual && updatePreferences?.AutoCheck != true) return;
+            var release = updatePrompt;
+            bool manual = updatePromptManual;
+            updatePrompt = null;
+            updatePromptManual = false;
+            if (closed || residentDetaching || release == null || !IsCurrentUpdateOffer(release) ||
+                !manual && updatePreferences?.AutoCheck != true) return;
             updatePromptedTag = release.ReleaseTag;
             bool install = await ShowUpdateDialogAsync(release);
             if (closed || residentDetaching) return;
             try { updatePreferences = await UpdateSettingsAsync(PanelApplicationAction.MarkUpdateShown, tag: release.ReleaseTag); }
             catch (Exception error) { DiagnosticLog.Failure("update.prompt.save", error); }
-            if (install && !closed && !residentDetaching && PresentedUpdate?.ReleaseTag == release.ReleaseTag && !PaintUpdateBusy)
+            if (install && release.CanInstall && !closed && !residentDetaching && IsCurrentUpdateOffer(release))
                 await DownloadNativeUpdate();
         }
         catch (Exception error) { DiagnosticLog.Failure("update.prompt.failed", error); }
-        finally { updatePromptQueued = false; updatePromptManual = false; updatePrompt = null; }
+        finally
+        {
+            var next = updatePrompt;
+            bool manual = updatePromptManual;
+            updatePromptQueued = false;
+            updatePromptManual = false;
+            updatePrompt = null;
+            if (next != null && IsCurrentUpdateOffer(next)) QueueUpdatePrompt(next, manual);
+        }
     }
+
+    private bool IsCurrentUpdateOffer(PanelUpdateSnapshot release) => residentUpdateCheck == null && !PaintUpdateBusy &&
+        PresentedUpdate is { Phase: PanelUpdatePhase.Available } current && current == release;
 
     private async Task<bool> ShowUpdateDialogAsync(PanelUpdateSnapshot release)
     {
@@ -400,8 +442,8 @@ private FrameworkElement PaintUpdateSection()
             bool downloading = ResidentUpdate?.Phase == PanelUpdatePhase.Downloading;
             cancel.Visibility = downloading || resume.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
             downloadRow.Visibility = cancel.Visibility;
-            progress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
-            progress.IsIndeterminate = residentClient == null;
+            progress.Visibility = downloading || PaintCheckingUpdate ? Visibility.Visible : Visibility.Collapsed;
+            progress.IsIndeterminate = PaintCheckingUpdate;
             progress.Value = ResidentUpdate?.Percent ?? 0;
         });
         return Paint.Stack(0, PaintSetting("自动检查更新", "打开或唤醒面板时，每 24 小时检查一次。", automatic), Paint.Rule(Paint.Between(Paint.Stack(4, Paint.Text("软件更新"), Paint.Text("优先国内镜像；下载并校验后安装。", 12, muted: true), PT(() => PaintUpdateMessage, 12, muted: true), progress), check)), notesRow, downloadRow, PaintSetting("版本发布", "查看已发布版本、安装包和完整更新说明。", releasePage));
@@ -452,8 +494,8 @@ private FrameworkElement PaintUpdateSection()
             bool downloading = residentClient != null ? ResidentUpdate?.Phase == PanelUpdatePhase.Downloading : updateCancellation != null;
             cancel.Visibility = downloading || resume.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
             downloadRow.Visibility = cancel.Visibility;
-            progress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
-            progress.IsIndeterminate = residentClient == null;
+            progress.Visibility = downloading || PaintCheckingUpdate ? Visibility.Visible : Visibility.Collapsed;
+            progress.IsIndeterminate = PaintCheckingUpdate || residentClient == null;
             progress.Value = ResidentUpdate?.Percent ?? 0;
         });
         return Paint.Stack(0,

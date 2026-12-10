@@ -604,7 +604,7 @@ private async void PublishResidentDemand()
         UpdateBrightnessValues();
         UpdateOverviewValues();
         RefreshResidentReads(next, becameReady: previous?.Ready != true);
-        ObserveUpdateResult();
+        ObserveUpdateResult(updateChanged: previous?.Update != next.Update);
         if (previous?.Ready != true && residentFirstFrameReady) _ = PrepareAutomaticUpdateAsync();
         PublishResidentDemand();
         SyncResidentPluginPage();

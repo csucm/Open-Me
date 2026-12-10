@@ -18,26 +18,27 @@ private bool PaintUpdateBusy => residentClient == null ? updateBusy : ResidentUp
     private bool ResidentUpdateRequestBusy => PanelActionBusy(PanelOperation.Application, PanelApplicationAction.CheckUpdate) ||
         PanelActionBusy(PanelOperation.Application, PanelApplicationAction.DownloadUpdate);
     
-#if RESIDENT_PANEL_HOST
-private string PaintUpdateMessage => ResidentUpdate switch
+    private const string UpdateCheckInProgress = "正在检查社区版更新…";
+    private const string UpdateCheckIncomplete = "暂时无法读取更新源，请检查网络后重试。";
+    private const string UpdateIsCurrent = "当前已是最新版本。";
+    private (PanelUpdateSnapshot? Snapshot, string Message)? updateCheckNotice;
+    private bool PaintCheckingUpdate => residentUpdateCheck != null || ResidentUpdate?.Phase == PanelUpdatePhase.Checking
+#if !RESIDENT_PANEL_HOST
+        || residentClient == null && checkingUpdate
+#endif
+        ;
+    private string PaintUpdateMessage =>
+#if !RESIDENT_PANEL_HOST
+        residentClient == null ? updateMessage :
+#endif
+        residentUpdateCheck != null ? UpdateCheckInProgress :
+        updateCheckNotice is { } notice && notice.Snapshot == ResidentUpdate ? notice.Message :
+        FormatResidentUpdateMessage(ResidentUpdate);
+
+    private static string FormatResidentUpdateMessage(PanelUpdateSnapshot? update) => update switch
     {
-        { Phase: PanelUpdatePhase.Checking } => "正在检查社区版更新…",
-        { Phase: PanelUpdatePhase.Current } => "已是最新社区版。",
-        { Phase: PanelUpdatePhase.Available, CanInstall: true } found => $"发现 {found.AvailableVersion} · {found.Size / 1048576.0:F1} MiB，下载并校验后退出安装。",
-        { Phase: PanelUpdatePhase.Available } found => $"发现 {found.AvailableVersion} · {found.Size / 1048576.0:F1} MiB。源码候选可打开发布页查看。",
-        { Phase: PanelUpdatePhase.Downloading, Message: { Length: > 0 } message } => message,
-        { Phase: PanelUpdatePhase.Downloading } transfer => $"正在下载 {transfer.AvailableVersion} · {transfer.Percent}%",
-        { Phase: PanelUpdatePhase.Verified } => "校验通过，正在释放后台资源。",
-        { Phase: PanelUpdatePhase.Cancelled, Message: { Length: > 0 } message } => "更新已取消，临时文件清理未完成：" + message,
-        { Phase: PanelUpdatePhase.Cancelled } => "更新已取消。",
-        { Phase: PanelUpdatePhase.Failed } failed => "更新未完成：" + failed.Message,
-        _ => "检查社区版发布。"
-    };
-#else
-private string PaintUpdateMessage => residentClient == null ? updateMessage : ResidentUpdate switch
-    {
-        { Phase: PanelUpdatePhase.Checking } => "正在检查社区版更新…",
-        { Phase: PanelUpdatePhase.Current } => "已是最新社区版。",
+        { Phase: PanelUpdatePhase.Checking } => UpdateCheckInProgress,
+        { Phase: PanelUpdatePhase.Current } => UpdateIsCurrent,
         { Phase: PanelUpdatePhase.Available, CanInstall: true } found =>
             $"发现 {found.AvailableVersion} · {found.Size / 1048576.0:F1} MiB，下载并校验后退出安装。",
         { Phase: PanelUpdatePhase.Available } found =>
@@ -47,17 +48,17 @@ private string PaintUpdateMessage => residentClient == null ? updateMessage : Re
         { Phase: PanelUpdatePhase.Verified } => "校验通过，正在释放后台资源。",
         { Phase: PanelUpdatePhase.Cancelled, Message: { Length: > 0 } message } => "更新已取消，临时文件清理未完成：" + message,
         { Phase: PanelUpdatePhase.Cancelled } => "更新已取消。",
+        { Phase: PanelUpdatePhase.Failed, AvailableVersion: null } => UpdateCheckIncomplete,
         { Phase: PanelUpdatePhase.Failed } failed => "更新未完成：" + failed.Message,
         _ => "检查社区版发布。"
     };
-#endif
-
-
     private Task<PanelFrame> SendResidentApplicationAsync(PanelApplicationAction action, bool? enabled = null, bool backgroundRead = false) =>
         SendResidentAsync(PanelOperation.Application, backgroundRead: backgroundRead, application: new(action, enabled));
 
     private async Task RunResidentUpdateActionAsync(PanelApplicationAction action)
     {
+        if (action is PanelApplicationAction.DownloadUpdate or PanelApplicationAction.CancelUpdate)
+            updateCheckNotice = null;
         var reply = await SendResidentApplicationAsync(action);
         if (reply.Outcome is not (PanelOutcome.CommandSent or PanelOutcome.Applied))
             await ShowMessage("更新未完成", reply.Message ?? "后台没有受理此操作。");

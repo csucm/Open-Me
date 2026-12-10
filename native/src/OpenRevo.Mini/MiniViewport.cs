@@ -8,6 +8,7 @@ internal sealed unsafe partial class MiniWindow
     private readonly Dictionary<nint,Rect> contentControls=[];
     private int scrollX,scrollY;
     private bool placed;
+    private (int X, int Y)? defaultPosition;
     private int FrameBorder=>GetSystemMetricsForDpi(32,GetDpiForWindow(window))+GetSystemMetricsForDpi(92,GetDpiForWindow(window));
     private double LayoutWidth=>400-2*FrameBorder/scale;
     private int InnerWidth=>(int)Math.Round(LayoutWidth-40);
@@ -48,33 +49,31 @@ internal sealed unsafe partial class MiniWindow
         int width=Math.Min(Px(400),Math.Max(1,monitor.Work.Right-monitor.Work.Left-40));
         int height=Math.Min((int)Math.Ceiling(contentHeight*scale)+FrameBorder,Math.Max(Px(96),monitor.Work.Bottom-monitor.Work.Top-40));
         GetWindowRect(window,out var old);
-        bool anchor=!placed;
-        int x=placed?old.Left:monitor.Work.Right-width-Px(2),y=placed?old.Top:monitor.Work.Bottom-height-Px(2);
-        int insetLeft=0,insetTop=0,insetRight=0,insetBottom=0;
-        if(placed&&DwmGetWindowAttribute(window,9,out Rect drawn,16)==0&&
-            drawn.Left>=old.Left&&drawn.Top>=old.Top&&drawn.Right<=old.Right&&drawn.Bottom<=old.Bottom&&
-            drawn.Right>drawn.Left&&drawn.Bottom>drawn.Top)
+        // The first layout can precede device and lighting data. Keep the
+        // default corner through content reflow while this window is still there.
+        bool anchor = !placed || defaultPosition == (old.Left, old.Top);
+        TryGetFrameInsets(old, out var frame);
+        int minX = monitor.Work.Left - frame.Left;
+        int minY = monitor.Work.Top - frame.Top;
+        int maxX = Math.Max(minX, monitor.Work.Right - width + frame.Right);
+        int maxY = Math.Max(minY, monitor.Work.Bottom - height + frame.Bottom);
+        int x = Math.Clamp(anchor ? maxX - Px(2) : old.Left, minX, maxX);
+        int y = Math.Clamp(anchor ? maxY - Px(2) : old.Top, minY, maxY);
+        if (!placed || old.Left != x || old.Top != y || old.Right - old.Left != width || old.Bottom - old.Top != height)
+            SetWindowPos(window, 0, x, y, width, height, 0x34);
+        if (anchor && GetWindowRect(window, out var outer))
         {
-            insetLeft=drawn.Left-old.Left; insetTop=drawn.Top-old.Top;
-            insetRight=old.Right-drawn.Right; insetBottom=old.Bottom-drawn.Bottom;
+            // DWM may first report the drawn frame after the initial resize.
+            if (TryGetFrameInsets(outer, out frame))
+            {
+                x = Math.Max(monitor.Work.Left - frame.Left, monitor.Work.Right - (outer.Right - outer.Left) + frame.Right - Px(2));
+                y = Math.Max(monitor.Work.Top - frame.Top, monitor.Work.Bottom - (outer.Bottom - outer.Top) + frame.Bottom - Px(2));
+                if (outer.Left != x || outer.Top != y) SetWindowPos(window, 0, x, y, 0, 0, 0x35);
+            }
+            defaultPosition = GetWindowRect(window, out var resting) ? (resting.Left, resting.Top) : null;
         }
-        int minX=monitor.Work.Left-insetLeft, maxX=Math.Max(minX,monitor.Work.Right-width+insetRight);
-        int minY=monitor.Work.Top-insetTop, maxY=Math.Max(minY,monitor.Work.Bottom-height+insetBottom);
-        x=Math.Clamp(x,minX,maxX);
-        y=Math.Clamp(y,minY,maxY);
-        if(!placed||old.Left!=x||old.Top!=y||(old.Right-old.Left)!=width||(old.Bottom-old.Top)!=height)
-            SetWindowPos(window,0,x,y,width,height,0x34);
+        else defaultPosition = null;
         placed=true;
-        if(anchor&&GetWindowRect(window,out var outer)&&DwmGetWindowAttribute(window,9,out Rect visible,16)==0&&
-            visible.Left>=outer.Left&&visible.Top>=outer.Top&&visible.Right<=outer.Right&&visible.Bottom<=outer.Bottom&&
-            visible.Right>visible.Left&&visible.Bottom>visible.Top)
-        {
-            // As in the original MiniCorner, measure the drawn edge rather
-            // than the invisible resize frame. Apply only on initial entry.
-            x=Math.Max(monitor.Work.Left,monitor.Work.Right-width-Px(2)+outer.Right-visible.Right);
-            y=Math.Max(monitor.Work.Top,monitor.Work.Bottom-height-Px(2)+outer.Bottom-visible.Bottom);
-            SetWindowPos(window,0,x,y,0,0,0x35);
-        }
         GetClientRect(window,out var client);
         SetWindowPos(viewport,0,0,Px(32),client.Right,Math.Max(1,client.Bottom-Px(32)),0x14);
         // Native scrollbars expose range/page and keyboard navigation to UIA.
@@ -86,6 +85,17 @@ internal sealed unsafe partial class MiniWindow
         PositionViewportControls();
         PositionThemeButton();
         dialogSurface?.Reflow();
+    }
+
+    private bool TryGetFrameInsets(Rect outer, out Rect insets)
+    {
+        insets = default;
+        if (DwmGetWindowAttribute(window, 9, out Rect drawn, sizeof(Rect)) != 0 ||
+            drawn.Left < outer.Left || drawn.Top < outer.Top || drawn.Right > outer.Right || drawn.Bottom > outer.Bottom ||
+            drawn.Right <= drawn.Left || drawn.Bottom <= drawn.Top)
+            return false;
+        insets = new(drawn.Left - outer.Left, drawn.Top - outer.Top, outer.Right - drawn.Right, outer.Bottom - drawn.Bottom);
+        return true;
     }
     private void SetScrollRange(int bar,int extent)
     {
@@ -194,6 +204,7 @@ internal sealed unsafe partial class MiniWindow
             if (message is >= 0x00a0 and <= 0x00ad or 0x02a2)
                 if (DwmDefWindowProc(hwnd, message, wp, lp, out result)) return true;
             if (message == 0x0018 && wp != 0) PositionThemeButton();
+            if (message is 0x0214 or 0x0216) defaultPosition = null; // WM_SIZING / WM_MOVING
             if(message==0x007e&&font!=0){FitViewport();return true;}
         }
         if(message==0x0115){ScrollViewport(false,(int)(wp&0xffff));return true;}

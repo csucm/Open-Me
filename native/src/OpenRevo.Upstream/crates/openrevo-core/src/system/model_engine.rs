@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 pub use crate::system::power_mode::{FanTableData, ModelFanTables};
 
@@ -135,17 +136,20 @@ pub struct ModelProfile {
 
 /// Built-in model profile definitions deserialized from embedded builtin_models.json
 pub fn get_builtin_profiles() -> Vec<ModelProfile> {
-    match serde_json::from_str::<Vec<ModelProfile>>(BUILTIN_MODELS_JSON) {
-        Ok(profiles) => profiles,
-        Err(e) => {
-            crate::log_error!(
-                "MODEL_ENGINE",
-                "Fatal: Failed to deserialize embedded builtin_models.json: {}",
-                e
-            );
-            Vec::new()
+    static BUILTIN_PROFILES: LazyLock<Vec<ModelProfile>> = LazyLock::new(|| {
+        match serde_json::from_str(BUILTIN_MODELS_JSON) {
+            Ok(profiles) => profiles,
+            Err(e) => {
+                crate::log_error!(
+                    "MODEL_ENGINE",
+                    "Fatal: Failed to deserialize embedded builtin_models.json: {}",
+                    e
+                );
+                Vec::new()
+            }
         }
-    }
+    });
+    BUILTIN_PROFILES.clone()
 }
 
 

@@ -38,6 +38,13 @@ struct MulongWorker {
 
 static WORKER: LazyLock<Option<MulongWorker>> = LazyLock::new(init_worker);
 
+fn parse_mulong_return(value: &str) -> u64 {
+    match value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).unwrap_or(0),
+        None => value.parse::<u64>().unwrap_or(0),
+    }
+}
+
 fn put_mulong_data(params: &IWbemClassObject, request: u64) -> windows::core::Result<()> {
     let value = VARIANT::from(BSTR::from(request.to_string()));
     // CIM_UINT64 providers can require a decimal BSTR. Fall back during
@@ -199,13 +206,7 @@ fn worker_loop(rx: Receiver<MulongTask>) {
                         out.Get(w!("Return"), 0, &mut ret_val, None, None).ok()?;
 
                         let str_val = ret_val.to_string();
-                        let raw_u64 = str_val.parse::<u64>().unwrap_or_else(|_| {
-                            if let Some(stripped) = str_val.strip_prefix("0x") {
-                                u64::from_str_radix(stripped, 16).unwrap_or(0)
-                            } else {
-                                0
-                            }
-                        });
+                        let raw_u64 = parse_mulong_return(&str_val);
                         Some((raw_u64 & 0xFF) as u8)
                     })();
                     let _ = resp.send(res);
@@ -307,13 +308,7 @@ fn worker_loop(rx: Receiver<MulongTask>) {
                         let mut ret_val = VARIANT::default();
                         out.Get(w!("Return"), 0, &mut ret_val, None, None).ok()?;
                         let str_val = ret_val.to_string();
-                        let raw_u64 = str_val.parse::<u64>().unwrap_or_else(|_| {
-                            if let Some(stripped) = str_val.strip_prefix("0x") {
-                                u64::from_str_radix(stripped, 16).unwrap_or(0)
-                            } else {
-                                0
-                            }
-                        });
+                        let raw_u64 = parse_mulong_return(&str_val);
                         Some(raw_u64)
                     })();
                     let _ = resp.send(res);

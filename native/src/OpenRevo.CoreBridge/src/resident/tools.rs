@@ -177,6 +177,13 @@ pub fn call(
     if reader.is_finished() {
         let _ = reader.join();
     }
+    let result = result.and_then(|value| {
+        if matches!(operation, "update-check" | "update-download") && !status.as_ref().is_some_and(|status| status.success()) {
+            Err("更新辅助未正常退出，结果不会提交".into())
+        } else {
+            Ok(value)
+        }
+    });
     result.map_err(|error| {
         let exit = status
             .and_then(|status| status.code())

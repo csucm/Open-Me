@@ -1238,7 +1238,7 @@ pub(super) fn run(
         } else {
             GRACE
         },
-    ) {
+    ) && !client.graceful_update_exit() {
         let _ = unsafe { TerminateProcess(handle(&process), 1) };
         let _ = wait_exit(&process, GRACE);
     }

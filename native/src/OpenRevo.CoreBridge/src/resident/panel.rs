@@ -417,12 +417,17 @@ impl Controller {
     }
     pub fn finish(&mut self) -> Result<(), String> {
         self.begin_stop();
+        let graceful = self.client.graceful_update_exit();
+        let mut all_exited = true;
         for (_, child) in std::mem::take(&mut self.children) {
             if !wait_exit(&child.process, GRACE) {
-                let _ = unsafe { TerminateProcess(handle(&child.process), 1) };
+                if !graceful {
+                    let _ = unsafe { TerminateProcess(handle(&child.process), 1) };
+                }
             }
-            if !wait_exit(&child.process, GRACE) {
-                return Err("未确认本后台启动的面板已经退出".into());
+            if !wait_exit(&child.process, GRACE) || graceful && !wait_exit(&child.cleaned, GRACE) {
+                all_exited = false;
+                continue;
             }
             #[cfg(not(feature = "visual-boundary1"))]
             {
@@ -435,7 +440,7 @@ impl Controller {
             #[cfg(feature = "visual-boundary1")]
             drop(child);
         }
-        Ok(())
+        if all_exited { Ok(()) } else { Err("未确认本后台启动的面板已退出并完成清理".into()) }
     }
 }
 struct LaunchGuard(Option<Arc<OwnedHandle>>);
@@ -838,7 +843,7 @@ fn run(
         let _ = publisher.join();
     }
     drop(transport);
-    if !wait_exit(&process, if detached { 0 } else { GRACE }) {
+    if !wait_exit(&process, if detached { 0 } else { GRACE }) && !client.graceful_update_exit() {
         let _ = unsafe { TerminateProcess(handle(&process), 1) };
         let _ = wait_exit(&process, GRACE);
     }

@@ -28,6 +28,7 @@ public sealed partial class ReleaseUpdater
         using var doc = JsonDocument.Parse(json);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new IOException("发布信息格式无效。");
         JsonElement? latest = null; Version? version = null;
+        var currentPublicVersion = (current.Major, current.Minor, current.Build);
         foreach (var release in doc.RootElement.EnumerateArray())
         {
             if (release.GetProperty("draft").GetBoolean()) continue;
@@ -35,7 +36,8 @@ public sealed partial class ReleaseUpdater
             // Native community releases currently use GitHub's prerelease flag.
             if (!tag.StartsWith("native-v", StringComparison.Ordinal) || !Version.TryParse(tag[8..], out var candidate)) continue;
             if (candidate.Build < 0 || candidate.Revision > 0) continue;
-            if (candidate <= current || version != null && candidate <= version) continue;
+            if ((candidate.Major, candidate.Minor, candidate.Build).CompareTo(currentPublicVersion) <= 0 ||
+                version != null && candidate <= version) continue;
             latest = release; version = candidate;
         }
         if (latest == null || version == null) return null;
@@ -64,14 +66,29 @@ public sealed partial class ReleaseUpdater
 
     public async Task<NativeRelease?> CheckAsync(Version current, CancellationToken token = default)
     {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        token.ThrowIfCancellationRequested();
+        Exception? domesticFailure = null;
         try
         {
-            try { return await CheckDomesticCatalogAsync(current, budget.Token); }
-            catch (Exception error) when (!budget.IsCancellationRequested && error is IOException or HttpRequestException or
-                OperationCanceledException or JsonException or FormatException or CryptographicException or KeyNotFoundException or InvalidOperationException)
-            { DiagnosticLog.Record("update.catalog.github.fallback", new System.Text.Json.Nodes.JsonObject { ["reason"] = error.Message }); }
+            var domestic = await CheckDomesticCatalogAsync(current, token);
+            token.ThrowIfCancellationRequested();
+            if (domestic != null) return domestic;
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && IsCatalogFailure(error))
+        {
+            domesticFailure = error;
+        }
+        DiagnosticLog.Record("update.catalog.github.fallback", new System.Text.Json.Nodes.JsonObject {
+            ["reason"] = domesticFailure is null ? "domestic-current" : CatalogError(domesticFailure),
+        });
+
+        token.ThrowIfCancellationRequested();
+        // The domestic source owns its 8-second deadline. Give the fallback a
+        // separate budget, with both deadlines inside the resident's 30 seconds.
+        using var githubBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        githubBudget.CancelAfter(TimeSpan.FromSeconds(18));
+        try
+        {
             for (int attempt = 0; ; attempt++)
             {
                 try
@@ -79,20 +96,35 @@ public sealed partial class ReleaseUpdater
                     using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repository}/releases?per_page=100");
                     request.Headers.UserAgent.ParseAdd("OpenRevo-Native/" + current);
                     request.Headers.Accept.ParseAdd("application/vnd.github+json");
-                    using var response = await SendUpdateRequestAsync(request, budget.Token);
-                    await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024, budget.Token);
-                    return ParseReleases(await response.Content.ReadAsStringAsync(budget.Token), current);
+                    using var response = await SendUpdateRequestAsync(request, githubBudget.Token);
+                    await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024, githubBudget.Token);
+                    var release = ParseReleases(await response.Content.ReadAsStringAsync(githubBudget.Token), current);
+                    token.ThrowIfCancellationRequested();
+                    return release;
                 }
-                catch (Exception error) when (attempt < 2 && !budget.IsCancellationRequested &&
+                catch (Exception error) when (attempt < 2 && !githubBudget.IsCancellationRequested &&
                     error is TransientUpdateException or HttpRequestException)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(attempt + 1), budget.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(attempt + 1), githubBudget.Token);
                 }
             }
         }
-        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
-        { throw new IOException("更新检查超时，请检查网络后重试或打开发布页。", error); }
+        catch (Exception error) when (!token.IsCancellationRequested && IsCatalogFailure(error))
+        {
+            string githubError = CatalogError(error);
+            DiagnosticLog.Record("update.catalog.github.failed", new System.Text.Json.Nodes.JsonObject { ["reason"] = githubError });
+            token.ThrowIfCancellationRequested();
+            if (domesticFailure is null) return null;
+            throw new IOException($"Gitee：{CatalogError(domesticFailure)} GitHub：{githubError}",
+                new AggregateException(domesticFailure, error));
+        }
     }
+
+    private static bool IsCatalogFailure(Exception error) => error is IOException or HttpRequestException or
+        OperationCanceledException or JsonException or FormatException or CryptographicException or KeyNotFoundException or InvalidOperationException;
+
+    private static string CatalogError(Exception error) =>
+        error is OperationCanceledException ? "读取超时。" : error.Message;
 
     public static void StartInstallerAfterExit(DownloadedUpdate update, string installDirectory)
     {
@@ -114,26 +146,32 @@ public sealed partial class ReleaseUpdater
             $ErrorActionPreference='Stop'
             $installer={{Quote(update.Path)}}
             $target={{Quote(directory)}}
-            $log=Join-Path (Split-Path -LiteralPath $installer) 'install.log'
+            $log=[IO.Path]::Combine([IO.Path]::GetDirectoryName($installer),'install.log')
+            $ordinary=$false
             try {
               $parent=Get-Process -Id {{pid}} -ErrorAction SilentlyContinue
               if($parent -and $parent.StartTime.ToUniversalTime().Ticks -eq {{startedTicks}}) {
                 if(-not $parent.WaitForExit(120000)) { throw 'Application did not exit. Update cancelled.' }
               }
-              if((Get-Item -LiteralPath $installer).Length -ne {{update.Release.Size}}) { throw 'Installer size mismatch.' }
+              $file=Get-Item -LiteralPath $installer -Force
+              if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Installer is not an ordinary file.' }
+              $ordinary=$true
               $sha=[System.Security.Cryptography.SHA256]::Create()
               try {
-                $stream=[System.IO.File]::OpenRead($installer)
-                try { $actualHash=([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','') }
+                $stream=[IO.File]::Open($installer,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+                try {
+                  if($stream.Length -ne {{update.Release.Size}}) { throw 'Installer size mismatch.' }
+                  $actualHash=([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','')
+                  if($actualHash -ne {{Quote(update.Release.Sha256)}}) { throw 'Installer SHA256 mismatch.' }
+                  $arguments='/NORESTART /NOCLOSEAPPLICATIONS /DIR="'+$target+'" /LOG="'+$log+'"'
+                  $setup=Start-Process -FilePath $installer -ArgumentList $arguments -PassThru -Wait -WindowStyle Normal
+                  if($setup.ExitCode -ne 0) { throw ('Setup exit code: '+$setup.ExitCode) }
+                }
                 finally { $stream.Dispose() }
               } finally { $sha.Dispose() }
-              if($actualHash -ne {{Quote(update.Release.Sha256)}}) { throw 'Installer SHA256 mismatch.' }
-              $arguments='/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR="'+$target+'" /LOG="'+$log+'"'
-              $setup=Start-Process -FilePath $installer -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
-              if($setup.ExitCode -ne 0) { throw ('Setup exit code: '+$setup.ExitCode) }
             } catch { $_ | Out-String | Add-Content -LiteralPath ($log+'.error.txt'); exit 1 }
             finally {
-              for($cleanupTry=0;$cleanupTry -lt 5;$cleanupTry++) {
+              for($cleanupTry=0;$ordinary -and $cleanupTry -lt 5;$cleanupTry++) {
                 try {
                   if(Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -Force -ErrorAction Stop }
                   break

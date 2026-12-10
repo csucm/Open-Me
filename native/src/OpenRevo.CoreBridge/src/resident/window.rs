@@ -52,11 +52,13 @@ fn tray_selected(event:u32,last:&mut Option<Instant>,now:Instant)->bool {
     }
 }
 static TRAY_COMPLETION: Mutex<Option<(String, Receipt)>> = Mutex::new(None);
-pub(super) fn request_exit() {
+pub(super) fn request_exit() -> Result<(), String> {
     let window = WINDOW.load(Ordering::Acquire);
-    if window != 0 {
-        let _ = unsafe { PostMessageW(HWND(window as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    if window == 0 {
+        return Err("后台窗口不可用，更新未交接".into());
     }
+    unsafe { PostMessageW(HWND(window as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        .map_err(|error| format!("无法启动更新停机：{error}"))
 }
 pub(super) fn request_screen_off() -> Result<(), String> {
     let window = WINDOW.load(Ordering::Acquire);
@@ -156,7 +158,7 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
     } else {
         platform::candidate_data(&base)?
     };
-    let runtime = RefCell::new(Runtime::start(data, installed, || {
+    let runtime = RefCell::new(Runtime::start(data.clone(), installed, || {
         let value = WINDOW.load(Ordering::Acquire);
         if value != 0 {
             let _ = unsafe { PostMessageW(HWND(value as *mut _), REFRESH, WPARAM(0), LPARAM(0)) };
@@ -183,7 +185,7 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
         .chain(Some(0))
         .collect();
     let registration = RefCell::new(Vec::<LidRegistration>::new());
-    let stopped = RefCell::new(Ok(()));
+    let stopped = RefCell::new(Ok(None));
     let result = unsafe {
         resident_window::run(
             kind,
@@ -271,14 +273,39 @@ fn start(paired: bool, installed: bool, open: bool) -> Result<(), String> {
                         .map(|mut controller| controller.finish())
                         .unwrap_or(Ok(()))
                 });
-                *stopped.borrow_mut() = owner.and(panel);
+                *stopped.borrow_mut() = match (owner, panel) {
+                    (Ok(update), Ok(())) => Ok(update),
+                    (Ok(Some(update)), Err(error)) => {
+                        let cleanup = update.finish(false);
+                        Err(match cleanup {
+                            Ok(()) => error,
+                            Err(cleanup) => format!("{error}；清理更新缓存失败：{cleanup}"),
+                        })
+                    }
+                    (Err(error), _) | (Ok(None), Err(error)) => Err(error),
+                };
                 WINDOW.store(0, Ordering::Release);
             },
         )
     };
+    let result = result.map_err(|error| format!("后台托盘窗口运行失败：{error}"));
+    let closing = match stopped.into_inner() {
+        Ok(Some(update)) => {
+            // Panels and the actor have settled. The detached helper still waits
+            // for this exact process to exit and release the resident lease.
+            update.finish(result.is_ok()).and(result)
+        }
+        stopped => result.and(stopped.map(|_| ())),
+    };
+    if CLIENT.get().is_some_and(Client::graceful_update_exit) {
+        let (operation, state) = match &closing {
+            Ok(()) => ("update.install.handoff", serde_json::json!({})),
+            Err(error) => ("update.install.handoff.failed", serde_json::json!({"error":error})),
+        };
+        let _ = super::hardware::HardwareSession::audit_at(&data, operation, state);
+    }
     drop(lease);
-    result.map_err(|error| format!("后台托盘窗口运行失败：{error}"))?;
-    stopped.into_inner()
+    closing
 }
 unsafe extern "system" fn procedure(
     window: HWND,

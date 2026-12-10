@@ -37,13 +37,13 @@ internal sealed unsafe partial class MiniWindow
     private int Px(double value) => (int)Math.Round(value * scale);
     // A transition owns one presentation of its content. Live snapshots and
     // read-only sensors can advance independently of that displayed frame.
-    private sealed record MiniPaintView(PanelSnapshot Snapshot,int? Cpu,int? Gpu,int? Brightness,int? White,
+    private sealed record MiniPaintView(PanelSnapshot Snapshot,int? Cpu,int? Gpu,int? Brightness,int? ConfirmedWhite,
         PanelKeyboardSnapshot? Keyboard,PanelSetKeyboardRgb? Rgb);
     private MiniPaintView? heldPaint;
     private MiniPaintView CaptureMiniPaint() => new(session.Snapshot,
         cards.Any(card=>card.Id=="performance")?session.CpuTemperature:null,
         cards.Any(card=>card.Id=="gpu")?session.GpuTemperature:null,
-        session.DisplayedBrightness,session.DisplayedMonochrome,session.Keyboard,session.DisplayedRgb);
+        session.DisplayedBrightness,session.MonochromeLevel,session.Keyboard,session.DisplayedRgb);
     private PanelSnapshot Data => heldPaint?.Snapshot??session.Snapshot;
     private PanelSetKeyboardRgb? ConfirmedPaintRgb => heldPaint is {} view?view.Keyboard?.ConfirmedRgb:session.Keyboard?.ConfirmedRgb;
     private static string Name(string key) => key switch
@@ -310,7 +310,7 @@ internal sealed unsafe partial class MiniWindow
         lightingMenu?.Refresh(paletteChanged);
         RefreshTooltips();
         if(paletteChanged)InvalidateRect(window,0,false);
-        string body=$"{Data.Mode}|{Data.BatteryLimit}|{Data.Gpu.FirmwareMode}|{Data.Gpu.Fresh}|{Data.Gpu.RestartPending}|{Data.Device?.IntegratedOnly}|{Data.Display.Hertz}|{Data.Display.Panel}|{session.Keyboard?.Kind}|{session.Keyboard?.Name}|{session.Keyboard?.ConfirmedRgb}|{session.DisplayedRgb}|{session.DisplayedMonochrome}|{session.CpuTemperature}|{session.GpuTemperature}|{Data.Details?.Ec?.CpuFan}|{Data.Details?.Ec?.GpuFan}|{Data.Device?.Board}|{session.Online}|{(session.Online?"":session.Status)}";
+        string body=$"{Data.Mode}|{Data.BatteryLimit}|{Data.Gpu.FirmwareMode}|{Data.Gpu.Fresh}|{Data.Gpu.RestartPending}|{Data.Device?.IntegratedOnly}|{Data.Display.Hertz}|{Data.Display.Panel}|{session.Keyboard?.Kind}|{session.Keyboard?.Name}|{session.Keyboard?.ConfirmedRgb}|{session.DisplayedRgb}|{session.MonochromeLevel}|{session.CpuTemperature}|{session.GpuTemperature}|{Data.Details?.Ec?.CpuFan}|{Data.Details?.Ec?.GpuFan}|{Data.Device?.Board}|{session.Online}|{(session.Online?"":session.Status)}";
         SettleAutoHide();
         if(paletteChanged||body!=bodySignature)InvalidateRect(viewport,0,false);
         else if(bodyBrightness!=session.DisplayedBrightness)InvalidateSliderHeading("brightness");
@@ -350,6 +350,36 @@ internal sealed unsafe partial class MiniWindow
     private static uint RgbColorRef(uint rgb)=>(rgb&0xff)<<16|rgb&0xff00|rgb>>16;
 
     private uint HoverColor(string surface="mini")=>Data.Theme?.Colors.Any(c=>c.Surface==surface&&c.Mode==(dark?"dark":"light"))==true?Color("subtle",surface):dark?0x43342cu:0xf8f0ecu;
+    private int? ConfirmedWhiteLevel(PanelKeyboardSnapshot keyboard)
+    {
+        int? white = heldPaint is { } view ? view.ConfirmedWhite : session.MonochromeLevel;
+        if (white is int observed && keyboard.MonochromeLevels.Length > 0 && !keyboard.MonochromeLevels.Contains(observed))
+            return null;
+        return white;
+    }
+
+    private string KeyboardBrightnessText(PanelKeyboardSnapshot? keyboard)
+    {
+        if (keyboard?.Kind == "White")
+        {
+            int? white = ConfirmedWhiteLevel(keyboard);
+            return white switch { null => "状态未知", 0 => "关闭", _ => $"{white} 档" };
+        }
+        if (PointerSliderValue("rgb") is int preview) return $"{preview} / 4";
+        if (keyboard?.ConfirmedRgb is not { } confirmed) return "状态未知";
+        int level = (heldPaint is { } paint ? paint.Rgb : session.DisplayedRgb)?.Level ?? confirmed.Level;
+        return level == 0 ? "关闭" : $"{level} / 4";
+    }
+
+    private static string? KeyboardCapabilityText(PanelKeyboardSnapshot? keyboard) => keyboard?.Kind switch
+    {
+        "White" => "白光",
+        "SingleZone" => "单区 RGB",
+        "4Zone" => "四区 RGB",
+        "PerKey" => "逐键 RGB",
+        _ => keyboard?.Name
+    };
+
     private void PaintBody(nint dc)
     {
         var view=heldPaint;
@@ -379,18 +409,17 @@ internal sealed unsafe partial class MiniWindow
                 "gpu" => "显卡模式：" + (Data.Device?.IntegratedOnly==true?"集成显卡":!Data.Gpu.Fresh?"待读取":Data.Gpu.RestartPending?"待重启":GpuName(Data.Gpu.FirmwareMode)),
                 "refresh" => "屏幕刷新率：" + (Data.Display.Hertz?.ToString() ?? "—") + " Hz",
                 "brightness" => "屏幕亮度：" + ((PointerSliderValue("brightness")??(view is null?session.DisplayedBrightness:view.Brightness))?.ToString() ?? "—") + "%",
-                _ => keyboard?.Kind=="White"?"键盘背光":"键盘背光："+
-                    (PointerSliderValue("rgb") is int preview?preview+" / 4":
-                     keyboard?.ConfirmedRgb==null?"待读取":(view is null?session.DisplayedRgb:view.Rgb)?.Level==0?"关闭":(view is null?session.DisplayedRgb:view.Rgb)?.Level+" / 4")
+                "keyboard" => "键盘背光：" + KeyboardBrightnessText(keyboard),
+                _ => Name(key)
             };
-            Text(dc, title, 50, y + 8, key=="brightness"?124:key is "performance" or "gpu"?158:InnerWidth-30, 24, Color("text"),true,bold:true);
+            Text(dc, title, 50, y + 8, key switch { "brightness" => 124, "performance" or "gpu" => 158, "keyboard" => 148, _ => InnerWidth-30 }, 24, Color("text"),true,bold:true);
             string? meta=key switch
             {
                 "performance"=>"CPU "+((view is null?session.CpuTemperature:view.Cpu)?.ToString()??"—")+"°C · fans "+(Data.Details?.Ec?.CpuFan?.ToString()??"—")+" RPM",
                 "gpu" when Data.Device?.IntegratedOnly!=true=>"GPU "+((view is null?session.GpuTemperature:view.Gpu)?.ToString()??"—")+"°C · fans "+(Data.Details?.Ec?.GpuFan?.ToString()??"—")+" RPM",
                 "battery"=>Data.BatteryLimit is int limit?$"上限 {limit}%":"上限 —",
                 "refresh"=>string.IsNullOrWhiteSpace(Data.Display.Panel)?"内置屏待识别":Data.Display.Panel,
-                "keyboard"=>keyboard?.Kind=="White"?((view is null?session.DisplayedMonochrome:view.White) is int level?level==0?"关闭":level+" 档":"状态未知"):keyboard?.Name,
+                "keyboard"=>KeyboardCapabilityText(keyboard),
                 _=>null
             };
             if(meta!=null)Text(dc,meta,198,y+8,(int)Math.Round(LayoutWidth)-218,24,Color("muted"),true,right:true);

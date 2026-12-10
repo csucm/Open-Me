@@ -163,10 +163,8 @@ public sealed partial class MainWindow
             if(!residentClient!.Visual.ActivationReady)return;
             residentActiveEpoch=state.Epoch; residentActiveLease=state.Lease;
             residentFirstFrameReady=true;
-            // A new Core-granted active lease is an explicit open/switch. Defer
-            // Activate/SetForegroundWindow, business activation and queued Raise
-            // until any active transition settles and the window is visible, so
-            // BeginEdge is never aborted mid-flight by AppWindow.Show().
+            // The HWND can take foreground on its first input-capable incoming
+            // frame. Business activation and route-changing raises still settle first.
             TryClaimVisualForeground();
             TryActivateVisualBusiness();
             TryFlushPendingVisualRaise();
@@ -290,9 +288,9 @@ public sealed partial class MainWindow
         bool wasPlaying=visualWindow.Playing;
         visualWindow.Tick();
         if(wasPlaying)visualEdgeFrames++;
+        TryClaimVisualForeground();
         if(wasPlaying&&!visualWindow.Playing)
             RecordVisualWindowState("resident.visual.edge.ended",visualEdgeFrames);
-        TryClaimVisualForeground();
         bool refreshed=TryActivateVisualBusiness();
         TryFlushPendingVisualRaise();
         if(!refreshed&&wasPlaying&&!visualWindow.Playing&&residentClient!.Visual.Adopted?.Presentation.Phase==PanelFrontendPhase.Active)
@@ -331,16 +329,25 @@ public sealed partial class MainWindow
     }
     private void TryClaimVisualForeground()
     {
-        if(closed||visualWindow==null||visualOwn==null||visualWindow.Playing)return;
+        if(closed||visualWindow==null||visualOwn==null)return;
         var visual=residentClient!.Visual;
         if(!visual.ActivationReady||visual.Adopted is not {Presentation:{Phase:PanelFrontendPhase.Active,Lease:>0}} active)return;
-        if(visualForegroundAttemptLease==active.Presentation.Lease||visualOwn.Hidden)return;
+        if(visualForegroundAttemptLease==active.Presentation.Lease)return;
+        bool incoming=visualWindow.Playing;
+        if(incoming&&active.Visual is not BeginEdge {TargetMini:false})return;
+        const long wsExTransparent=0x20, wsExNoActivate=0x08000000;
+        var window=visualOwn.Read();
+        if(!window.Visible||window.Iconic||(window.ExtendedStyle&(wsExTransparent|wsExNoActivate))!=0)return;
         visualForegroundAttemptLease=active.Presentation.Lease;
-        // The native call already verifies that this HWND owns the foreground.
-        // A second activation at the opacity endpoint re-enters the WinUI host.
-        if(!visualOwn.TryActivateOwnWindow())
-            DiagnosticLog.Record("resident.visual.foreground-not-established",
-                new JsonObject { ["lease"]=active.Presentation.Lease });
+        bool alreadyForeground=visualOwn.IsOwnForeground;
+        bool? requested=alreadyForeground?null:SetForegroundWindow(captionWindow);
+        bool foreground=visualOwn.IsOwnForeground;
+        DiagnosticLog.Record("resident.visual.foreground-attempt", new JsonObject
+        {
+            ["lease"]=active.Presentation.Lease, ["renderSeq"]=active.Visual.RenderSequence,
+            ["duringIncoming"]=incoming, ["alreadyForeground"]=alreadyForeground,
+            ["nativeAccepted"]=requested, ["foreground"]=foreground
+        });
     }
     private bool TryActivateVisualBusiness()
     {
@@ -398,7 +405,9 @@ public sealed partial class MainWindow
         {pendingVisualRaiseTarget=null;pendingVisualRaiseLease=0;return;}
         if(!visual.ActivationReady||visualOwn.Hidden)return;
         pendingVisualRaiseTarget=null; pendingVisualRaiseLease=0;
-        if(target==PanelWakeTarget.Full&&!mini&&visualOwn.IsOwnForeground&&
+        // A Full wake carried through its incoming edge shares that edge's
+        // single native activation, even when Windows denied it.
+        if(target==PanelWakeTarget.Full&&!mini&&(visualOwn.IsOwnForeground||visualForegroundAttemptLease==adopted.Lease)&&
             AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter{State:Microsoft.UI.Windowing.OverlappedPresenterState.Minimized})
         {
             if(residentFirstFrameReady)_=PrepareAutomaticUpdateAsync();
