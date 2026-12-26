@@ -1,6 +1,6 @@
 # 共享.NET安装引导
 
-> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
 
 REQ-127，2026-11-02。当前发布默认不内置.NET 10，使用framework-dependent部署。历史内置版和GitHub已发布0.9.7保持不变。本次独立审阅包名带Shared。
 
@@ -14,4 +14,4 @@ Native默认SelfContained=false、RollForward=LatestPatch；runtimeconfig要求M
 
 参考：https://learn.microsoft.com/en-us/dotnet/core/install/how-to-detect-installed-versions；https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0；https://jrsoftware.org/ishelp/topic_isxfunc_downloadtemporaryfile.htm。
 
-验证与证据将保存于evidence/package-0.9.7-shared。不得以夹具/编译通过代替干净电脑下载、微软安装与真实升级验收。不自动安装.NET或Open-Revo，不覆盖远端Release。
+验证与证据将保存于evidence/package-0.9.7-shared。不得以夹具/编译通过代替干净电脑下载、微软安装与真实升级验收。不自动安装.NET或Open-Me，不覆盖远端Release。

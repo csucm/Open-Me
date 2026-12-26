@@ -1,6 +1,6 @@
 # 大面板功能归属（REQ-49）
 
-> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
 
 用户确认：mini与大面板是两种独立形式，本轮不改变mini；以下去重只在大面板内部进行。对照原版FullDashboard/OverviewView/GpuModeView/KeyboardModeGrid，普通控制只在其归属页展示一次；导航链接不复制编辑器。
 

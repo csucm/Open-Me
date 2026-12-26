@@ -1,4 +1,6 @@
-# Open-Revo Native 0.9.8
+# Open-Me Native 0.9.8
+
+> [Open-Me](../README.md) · 历史版本资料。原有文件名、程序名称及截图保留当时的写法。[查看新版界面](../docs/previews/open-me-0.7.5/README.md)
 
 Windows x64 · 社区预发布版 · 2026-11-03
 

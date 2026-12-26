@@ -1,6 +1,6 @@
-# OpenRevo Core 接入验证（2026-10-29）
+# Open-Me · 上游 OpenRevo Core 接入验证（2026-10-29）
 
-> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
 
 ## 0.9.4：调色修正（2026-11-01）
 
@@ -15,7 +15,6 @@
 准入走原Core平台探测、声明式驱动和真实通道。CoreCompatibility/CoreMachine管理结果；native_admission.rs提供查询20、机型风扇表查询21和有限EC桥接。项目号与本次探测值比较，不再按本机型号、BIOS或项目16通用放行。AMD/Intel温控分别编码。IP3/Mailbox不能套用经典EC协议，声明动作真实回读失败时不返回缓存成功。GPU固件保存遵循原Core能力和CPU编码，仍只修改下一次开机模式字节并完整回读。远端机型尚待实测，不宣称全部Core功能等价。
 
 0.9.3沿用同一固定Core与桥接。本轮主要修改C#诊断、显示识别和界面，不更新上游或放宽协议保护。下方0.5—0.7及本机限制说明为历史阶段记录，当前要求以项目规范及RELEASE-0.9.3.md为准。
-
 
 2026-10-30总览接入更新（开发版，未重新打包安装器）：query10返回按需CPU/GPU采样，query11只读WiFi/蓝牙/PTP/Fn状态，query12读取Core事件队列；独立`or_native_switch_set(id,expected,target)`只接受四个已知枚举、预期状态和目标。WiFi/蓝牙调用Core原生Radio函数，触摸板使用Core新增有超时的Windows切换函数与原EC掩码原语，Fn只改原bit4。C#硬件层仍核验机型/BIOS、共享寄存器完整回读及串行状态；未调用含首次配置恢复和批量PnP操作的总状态/总开关门面。
 

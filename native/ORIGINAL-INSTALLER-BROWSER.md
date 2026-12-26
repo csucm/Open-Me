@@ -1,6 +1,6 @@
 # 原安装目录浏览恢复（REQ-122，Fix3）
 
-> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
 
 已撤回Fix2的自制列表。现在保存并调用Inno原始DirBrowseButton.OnClick；原TSelectFolderForm、TFolderTreeView、系统图标、路径编辑、选择/取消和新建目录逻辑均由安装器原处理程序负责。只在浏览期间筛选Hidden/System目录。
 

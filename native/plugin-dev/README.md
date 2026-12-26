@@ -1,14 +1,14 @@
-# 原生插件开发
+# Open-Me 原生插件开发
 
-> RC-099 开发参考（2026-11-18）：构建和创建插件按本文现有脚本执行；当前功能/职责以 [项目规范](../../PROJECT_SPEC.md) 和 [项目进度](../../PROJECT_STATUS.md) 为准，历史验收见对应证据，不按 SDK 声明推定完整插件平台已接通。
+> [Open-Me](../../README.md) · 本文介绍旧版插件接口。开发前请核对目标版本的 SDK 和权限。[使用指南](../../docs/README.md)
 
 当前API为1.2。最新源码默认启用原生插件入口；关闭后保留卡片和最后页面，并保存关闭选择，刷新不重新打开。新增QueryCatalogAsync、QueryThemeSchemaAsync和取消订阅方法，摘要补齐已有Charging字段。可手动载入InterfaceInspector检查真实接口；新方法的插件填minimumApiMinor=2。已接通能力与所有缺口见[接口清单](../PLUGIN-API-INVENTORY.md)。早期“开发开关等待启用”的段落仅作历史，不覆盖本段。
 
 新增静态配色测试示例：`NaiwaTheme/plugin.json`。Plugin-Test-r2起可直接载入并改变共用原生组件颜色，无需DLL或worker，只申请ui.theme。格式和手动验收见[NaiwaTheme/README.md](NaiwaTheme/README.md)。它覆盖大面板、mini、原生下拉和弹窗，不包含OSD及Windows系统菜单。其他扩展贡献仍未接入。
 
-当前载入流程：把构建好的插件目录放到`<Open-Revo安装目录>\plugins\<插件目录名>`，点击插件页「刷新载入」，功能自动显示。每个目录包含`plugin.json`与入口DLL等允许的文件。不要向使用者提供注册页面、修改路径或运行脚本的步骤。普通页面插件直接载入；首次硬件/后台授权集中确认，文件变动后重新确认。入口由`NativePluginFolderEntry`控制，当前项目文件缺省为true；入口默认启用不代表完整平台或设备验收完成。历史隔离检查已执行，范围见[evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md](../../reference/openrevo2-archive-20261118/reading/outputs/OpenRevo-Full-Migration/evidence/native-plugins-20261107/FOLDER-AND-ISOLATION.md)；本文后续“仅编译、未运行”是首轮记录，不能代表这些历史结果或本轮新入口已验收。当前入口支持页面插件和上述静态主题；SDK API 1.2 不代表完整平台已交付，其他扩展以实际消费路径为准。
+当前载入流程：把构建好的插件目录放到`<Open-Me 安装目录>\plugins\<插件目录名>`，点击插件页「刷新载入」，功能自动显示。每个目录包含`plugin.json`与入口DLL等允许的文件。不要向使用者提供注册页面、修改路径或运行脚本的步骤。普通页面插件直接载入；首次硬件/后台授权集中确认，文件变动后重新确认。入口由`NativePluginFolderEntry`控制，当前项目文件缺省为true；入口默认启用不代表完整平台或设备验收完成。历史隔离检查已执行；本文后续“仅编译、未运行”是首轮记录，不能代表这些历史结果或本轮新入口已验收。当前入口支持页面插件和上述静态主题；SDK API 1.2 不代表完整平台已交付，其他扩展以实际消费路径为准。
 
-当前SDK是开发中的API 1.2。它使用C#/.NET 10，界面由Open-Revo现有WinUI绘制。插件不引用WinUI、Core或硬件桥接，也不包含HTML/JavaScript。框架源码遵循仓库现有LICENSE，本轮未另授MIT等许可。
+当前SDK是开发中的API 1.2。它使用C#/.NET 10，界面由Open-Me现有WinUI绘制。插件不引用WinUI、Core或硬件桥接，也不包含HTML/JavaScript。框架源码遵循仓库现有LICENSE，本轮未另授MIT等许可。
 
 本文首轮构建只编译，AppContainer 与硬件边界的后续历史验收按上述证据使用；本次文档整理没有重新执行验证。第三方安装/权限页面仍待独立预览确认；不能把下面的开发输出当成已发布插件市场或可安装包。
 

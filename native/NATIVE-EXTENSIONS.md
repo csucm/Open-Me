@@ -1,6 +1,6 @@
 # 原生扩展小接口（方案①）
 
-> RC-099 历史参考（2026-11-18）：本文保留对应批次的设计、实现和验证，不是当前开发规范或任务单；其中‘当前’‘最新’‘下一步’与授权只属原批次。现行入口为 [项目规范](../PROJECT_SPEC.md)、[项目进度](../PROJECT_STATUS.md) 和 [文档索引](../DOCUMENTATION.md)。仍适用的功能保护按现行规范承接。
+> [Open-Me](../README.md) · 本文介绍旧版插件接口。开发前请核对目标版本的 SDK 和权限。[使用指南](../docs/README.md)
 
 本文只描述旧的可信内置接口。新的第三方沙箱框架见[NATIVE-PLUGIN-FRAMEWORK.md](NATIVE-PLUGIN-FRAMEWORK.md)，开发说明见[plugin-dev/README.md](plugin-dev/README.md)。两套API不能互换；本文关于没有IPC/第三方运行器的描述只适用于该旧接口。新框架源码已有，但真实隔离和界面尚未验收。
 

@@ -1,6 +1,10 @@
-# OpenRevo 维护与旧工程归档
+# Open-Me 源码维护与历史版本
 
-## 当前入口
+[安装与使用](docs/README.md) · [公开版本](CHANGELOG.md) · [问题反馈](native/DIAGNOSTICS.md)
+
+以下构建与发布记录适用于本分支的 0.7.2 工程。旧标签和文件名沿用发布时的写法。
+
+## 0.7.2 工程入口
 
 | 目录/文件 | 职责 |
 | --- | --- |
@@ -19,30 +23,30 @@
 
 ## 归档位置和范围
 
-完整整理前状态保存在分支 [archive-tauri-web-20261107](https://github.com/csucm/open-revo-winUI3/tree/archive-tauri-web-20261107)，起点为 `f69b32709e5bdebed38c17c7f32ae12c39112733`。原 `native-v0.6.9` 及更早发布标签保留。
+完整整理前状态保存在提交 [f69b327](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)。原 `native-v0.6.9` 及更早发布标签保留。
 
 | 原主分支路径 | 后续查阅位置 |
 | --- | --- |
-| `src/`、根 `index.html` | 归档分支的原 React / TypeScript / CSS 界面 |
-| `src-tauri/` | 归档分支的原 Tauri、Rust 后端、FFI 与 Slint OSD |
-| `plugins_sample/` | 归档分支的网页插件样例和资源，供未来兼容工作参考 |
-| `package.json`、pnpm/Vite/TS 配置、`.npmrc` | 归档分支的原网页构建工具链 |
-| `latest.json` | 归档分支的旧 Tauri 更新清单；Native 更新查询 GitHub `native-v*` Release |
-| `.github/workflows/release.yml` | 归档分支的旧 Tauri/NSIS 发布流程，主分支退役 |
-| `.github/workflows/sync-to-gitee.yml` | 归档分支的原作者 Gitee 镜像流程，主分支退役；未访问或修改 Gitee |
-| 原版协作说明、英文首页和开发手册 | 归档分支相同路径，保留原上下文 |
+| `src/`、根 `index.html` | 归档快照的原 React / TypeScript / CSS 界面 |
+| `src-tauri/` | 归档快照的原 Tauri、Rust 后端、FFI 与 Slint OSD |
+| `plugins_sample/` | 归档快照的网页插件样例和资源，供未来兼容工作参考 |
+| `package.json`、pnpm/Vite/TS 配置、`.npmrc` | 归档快照的原网页构建工具链 |
+| `latest.json` | 归档快照的旧 Tauri 更新清单；Native 更新查询 GitHub `native-v*` Release |
+| `.github/workflows/release.yml` | 归档快照的旧 Tauri/NSIS 发布流程，主分支退役 |
+| `.github/workflows/sync-to-gitee.yml` | 归档快照的原作者 Gitee 镜像流程，主分支退役；未访问或修改 Gitee |
+| 原版协作说明、英文首页和开发手册 | 归档快照相同路径，保留原上下文 |
 
-需要查阅时可直接浏览归档分支，或在独立工作目录检出它。不要把整个旧 Core 同步覆盖到 Native：两份 Core 有版本和本地适配差异。选择性移植时记录来源 SHA、改动及验证范围，并保留许可和原作者版权。
+需要查阅时可直接浏览归档快照，或在独立工作目录检出它。不要把整个旧 Core 同步覆盖到 Native：两份 Core 有版本和本地适配差异。选择性移植时记录来源 SHA、改动及验证范围，并保留许可和原作者版权。
 
 ## 2026-11-07 归档记录
 
 - `native/` 下全部文件原字节保留，包括硬件协议、机型表、锁文件、图标、资源、WebView2 兼容库配置和构建脚本。
 - 当时的 0.6.9 Release、附件和标签保留，不重新编译、重打包或替换已测试安装包。
-- 旧工程从主分支归档，不改写 Git 历史，不删除归档分支或旧标签。
+- 旧工程从主分支归档，不改写 Git 历史，保留历史提交和旧标签。
 - 根 `.gitattributes` 只说明文档统计及保留活跃 Core 的可见性，不设置换行或编码转换，不把当前硬件代码伪标为生成文件。
 - 此次维护整理不宣称安装包体积或运行内存下降，也不代表新增硬件功能已验收。
 
-## 后续开发和发布
+## 旧版开发和发布约定
 
 先定位实际日志和受影响路径，最小范围修复；不顺带重写已验收功能。硬件动作继续保留机型准入、供电和参数限制、串行执行、写前状态比较及回读。未知保持未知。
 

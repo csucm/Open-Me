@@ -1,4 +1,6 @@
-# 构建 OpenRevo 0.7.2
+# Open-Me 构建指南 · 0.7.2 源码
+
+只想使用软件？请[下载安装包](https://github.com/csucm/Open-Me/releases/latest)。以下命令针对 dev 分支保留的 0.7.2 工程。其他版本请使用对应发布页的源码和构建说明，保留原始路径中的 OpenRevo。
 
 当前工程在 `native/`，使用 C# / WinUI 3、原生 Rust 常驻内核和 Inno Setup。
 
@@ -37,4 +39,4 @@
 
 见 [维护说明](MAINTENANCE.md) 和 [0.7.2 更新日志](docs/releases/0.7.2.md)。发布只包含安装包及完整 GPL 对应源码，使用 `native-v` 标签和用户指定的公开版本。内部测试代号不自动推进发布号。
 
-原 Tauri 的 Node/pnpm、NSIS、Slint 与 Gitee 镜像流程仅保存在[旧工程归档](https://github.com/csucm/open-revo-winUI3/tree/archive-tauri-web-20261107)，不是当前 Native 的发布入口。
+原 Tauri 的 Node/pnpm、NSIS、Slint 与 Gitee 镜像流程仅保存在[旧工程归档](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)，不是当前 Native 的发布入口。

@@ -1,6 +1,6 @@
-# Native 项目协作规则
+# Open-Me · Native 项目协作规则
 
-当前默认分支为 `dev`，生产工程位于 `native/`。先读 [MAINTENANCE.md](MAINTENANCE.md)、[BUILDING.md](BUILDING.md) 和本次任务相关源码。原 Tauri 工程及规则保存在 `archive-tauri-web-20261107`，不是当前构建入口。
+当前默认分支为 `dev`，生产工程位于 `native/`。先读 [MAINTENANCE.md](MAINTENANCE.md)、[BUILDING.md](BUILDING.md) 和本次任务相关源码。原 Tauri 工程及规则见 [旧工程快照](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)，不是当前构建入口。
 
 ## 保留已验收功能
 

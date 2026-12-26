@@ -1,7 +1,7 @@
-# Open-Revo
+# Open-Me 源码与版本
 
-OpenRevo 是面向兼容设备的 Windows 硬件与电源管理工具。应用使用原生 Rust 后台与 WinUI 面板，支持性能档位、充电上限、显示、灯光和快捷控制。可用功能取决于设备能力。
+仅安装软件时，请直接下载[Windows x64 安装包](https://github.com/csucm/Open-Me/releases/latest)。[使用指南](../docs/README.md) · [诊断与反馈](DIAGNOSTICS.md) · [查看新版界面](../docs/previews/open-me-0.7.5/README.md)
 
-安装或升级请使用 Open-Revo-0.7.2-Setup-x64.exe。安装后可从开始菜单打开。详细变更见 [0.7.2 更新日志](RELEASE-0.7.2.md)，问题报告可参照 [诊断说明](DIAGNOSTICS.md)。
+本目录保留 0.7.2 的工程。项目更名后，源码目录、类名和旧安装文件仍可包含 OpenRevo 或 Open-Me。要复现某个公开版本，请在[相应发布页](https://github.com/csucm/Open-Me/releases)下载同版本的完整对应源码。
 
-本目录包含对应版本的源码及构建文件。运行 build.ps1 时可用 -ResidentLayout -NativeResident 生成原生常驻安装布局。构建需要 .NET 10 SDK、Rust MSVC 工具链、Windows SDK、Visual Studio C++ 构建工具和 Inno Setup。项目许可见 [LICENSE](LICENSE)。
+[构建环境](../BUILDING.md) · [插件开发](plugin-dev/README.md) · [维护与归档](../MAINTENANCE.md) · [许可证](../LICENSE)
