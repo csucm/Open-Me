@@ -1,3 +1,6 @@
+Open-Me | Legacy installation notes
+https://github.com/csucm/Open-Me/releases/latest
+
 Open-Revo 0.9.4 - unofficial native WinUI build
 
 Requires shared Microsoft .NET 10 x64 and Windows App Runtime 2.5+.
@@ -51,5 +54,3 @@ Basic diagnostics include per-process startup context, full exceptions and
 bounded JSONL logs. Exports use schema 3. See DIAGNOSTICS.md in the source.
 See RELEASE-0.9.4.md for scope and verification limits.
 GPL-3.0-or-later. Complete corresponding source is included.
-
-

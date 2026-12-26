@@ -1,61 +1,61 @@
-# OpenRevo Native · WinUI 3 社区移植版
+<p align="center"><img src="docs/previews/open-me-0.7.5/icon.png" width="76" alt="Open-Me"></p>
 
-这是基于 [faintonce/open-revo](https://github.com/faintonce/open-revo) 的 Windows WinUI 3 社区移植版本，由本 fork 维护。原版作者和贡献者的版权与许可保留。本仓库的 Native 版本不是原作者的官方发行版。
+<h1 align="center">Open-Me</h1>
 
-当前版本：**Native 0.9.6（预发布测试版）**。Native 版本号与底层 Core 版本独立；本版固定 Core 0.9.5，基准提交 `72e98685b2c0538fa0a58409a6bcce9e7b6336f7`，包含本地修复。
+<p align="center">机械革命与同方笔记本的开源 Windows 控制中心</p>
 
-## 下载与安装
+<p align="center">
+  <a href="https://github.com/csucm/Open-Me/releases/latest"><strong>下载 Windows x64 版</strong></a> ·
+  <a href="docs/README.md">使用指南</a> ·
+  <a href="docs/previews/open-me-0.7.5/README.md">浏览界面</a> ·
+  <a href="https://github.com/csucm/Open-Me/issues/new/choose">反馈问题</a> ·
+  <a href="README_en.md">English</a>
+</p>
 
-从 [Native 0.9.6 Releases](https://github.com/csucm/open-revo-winUI3/releases/tag/native-v0.9.6) 下载：
+打游戏前想切换性能档，带电脑出门想省电，或是长期插电想限制充电上限？打开 Open-Me，在总览里就能看到温度、风扇转速和供电状态。只想调一个开关时，从任务栏托盘打开 Mini 小面板就够了。
 
-- `Open-Revo-0.9.6-Setup-x64.exe`：Windows x64 安装包。
-- `native-source-0.9.6.zip`：与该安装包对应的完整源码快照。
-- `SHA256SUMS.txt`：安装包和源码包校验值。
+**第一次安装**，请到[最新发布页](https://github.com/csucm/Open-Me/releases/latest)，在 **Assets** 中选择以 `Setup-x64.exe` 结尾的文件。项目已更名为 Open-Me，0.7.4 安装包仍叫 `Open-Revo-0.7.4-Setup-x64.exe`。下载和使用免费，无需下载源码压缩包。
 
-运行需要 **.NET 10 x64 Desktop Runtime** 和 **Windows App Runtime 2.5+**。本版依赖共享运行时，不是完全自包含安装包。安装前从旧版托盘完整退出。程序会申请管理员权限以访问相应硬件接口。
+## 一眼看清电脑在做什么
 
-## 0.9.6 主要变化
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/previews/open-me-0.7.5/night.png">
+  <img src="docs/previews/open-me-0.7.5/overview.png" alt="Open-Me 状态总览，展示 CPU、GPU、显存和风扇趋势，以及性能模式、限充和屏幕设置">
+</picture>
 
-- 灯光与设备页恢复原版工作台排列，保留亮度条端点修正与实时提交。
-- 显卡三卡等高，复用原版图标、标题与说明；mini共用素材并保持既有布局。
-- 电池健康区恢复左侧三档模式、右侧电池示意图，电量与供电状态使用真实读数。
-- 纳入OSD白框的窗口框架修正，保留原版OSD素材与Caps提示。
-- 保留设置页原排版、诊断导出、退出失败恢复和资源趋势日志。
+*本页为 0.7.5 界面预览，使用示例数据。已发布版本见[发布页](https://github.com/csucm/Open-Me/releases)。不同机型、固件和驱动提供的选项会有差异。*
 
-完整说明见 [Native 发布说明](native/RELEASE-0.9.6.md)。
+点击右上角的「编辑磁贴」，把最常看的数据放在前面。想让曲线更新得更快，可以在新版「设置与诊断」里调整刷新间隔。默认每秒更新一次，间隔越短，占用越高。
 
-## 源码结构
+## 常用操作
 
-| 路径 | 内容 |
-| --- | --- |
-| `native/src/OpenRevo.Native` | WinUI 3 界面、mini、托盘、OSD与交互 |
-| `native/src/OpenRevo.Core` | C# 系统服务、硬件能力与回读保护 |
-| `native/src/OpenRevo.CoreBridge` | Rust C ABI 桥接 |
-| `native/src/OpenRevo.Upstream` | 固定版本上游Core及资源，包含本地补丁 |
-| `native/src/OpenRevo.Checks` | 后台边界与专项检查 |
-| `native/build.ps1`、`native/installer.iss` | Native 构建与安装器 |
+<table>
+<tr><th align="left">调亮度、换刷新率</th><th align="left">给电池设一个充电上限</th></tr>
+<tr><td width="50%"><a href="docs/previews/open-me-0.7.5/rates.png"><img src="docs/previews/open-me-0.7.5/rates.png" alt="显卡与屏幕页展开刷新率列表"></a></td><td><a href="docs/previews/open-me-0.7.5/power.png"><img src="docs/previews/open-me-0.7.5/power.png" alt="电源与电池页选择 80% 充电上限"></a></td></tr>
+<tr><td valign="top">在「显卡与屏幕」里点当前 Hz 值，选择内屏支持的刷新率。画面正常再确认，15 秒不确认会尝试恢复原档。</td><td valign="top">在「电源与电池」里选择上限。经常插电可以选 80%，出门前想充满再改回 100%。设置上限不会让电量立即下降。</td></tr>
+<tr><th align="left">调整键盘背光</th><th align="left">摆放 Mini 小面板的按钮</th></tr>
+<tr><td><a href="docs/previews/open-me-0.7.5/lighting.png"><img src="docs/previews/open-me-0.7.5/lighting.png" alt="灯光与设备页的键盘预览、亮度与颜色选择"></a></td><td><a href="docs/previews/open-me-0.7.5/customize.png"><img src="docs/previews/open-me-0.7.5/customize.png" alt="Mini 布局编辑器，左侧预览、右侧控件库"></a></td></tr>
+<tr><td valign="top">在「灯光与设备」调亮度。白光键盘按支持的档位调整，支持 RGB 的键盘还可以选颜色。</td><td valign="top">打开「设置与诊断 → 小面板自定义」，把常用磁贴和快捷按钮拖到顺手的位置，再保存布局。</td></tr>
+</table>
 
-根目录保留 fork 时的 Tauri/React 上游源码与历史，供溯源和后续回馈使用。原版文档见 [README.upstream.md](README.upstream.md)。根目录的 pnpm/Tauri 命令构建原版界面；Native 版本从 `native/` 构建。
+[查看 Mini、屏幕调色、OSD 提示和更多功能页 →](docs/previews/open-me-0.7.5/README.md)
 
-## 构建 Native
+## 安装与第一次使用
 
-Windows 上需要 .NET 10 SDK、Windows SDK、Rust MSVC 工具链、C++ 构建工具与 Inno Setup 6。根据本机安装位置提供工具路径：
+1. 升级前先保存工作，从旧版托盘菜单选择「退出」。运行下载的安装包，按提示完成安装。旧版若提示缺少微软运行库，按安装向导补齐。
+2. 从开始菜单打开面板。先查看「状态总览」，确认供电状态和可用档位。使用其他控制中心时，请避免两个工具同时管理同一项硬件设置。
+3. 关闭窗口后，后台仍可处理托盘和已启用的策略。需要完全关闭时，右键单击任务栏托盘图标，选择「退出」。
 
-```powershell
-cd native
-./build.ps1 -DotNet dotnet -Cargo cargo -Iscc 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
-```
+## 遇到问题
 
-有完整依赖缓存时可附加 `-Offline`。脚本会运行检查、生成运行负载、打包对应源码，并编译安装器。运行负载为 `native/app-0.9.6-final/`；安装器生成于 `native/` 的上一级。现有脚本保留发布源码快照中的实现，不要求用户使用开发机的私有路径。
+- **性能档位是“未知”或不能切换**　先检查供电和硬件接管状态。若刚从睡眠恢复，等系统稳定后再读一次。仍然异常时，记录出现时间和当时的操作，避免反复强制切档。
+- **缺少限充、独显或风扇选项**　同系列机型的硬件也可能不同。“—”表示没有可确认的读数，不能当作零。参见[常见问题](docs/README.md#常见问题)。
+- **需要帮助**　在「设置与诊断 → 诊断与日志」导出报告，检查并移除个人信息后，附上机型、版本和复现步骤[提交反馈](https://github.com/csucm/Open-Me/issues/new/choose)。[查看反馈示例](native/DIAGNOSTICS.md)
 
-## 验证范围与已知限制
+## 关于项目
 
-已通过后台、诊断、风扇草稿、响应式布局几何、OSD框架、Core准入、Rust及发布桥接的只读检查。详见 [验证摘要](native/PUBLIC-VERIFICATION-0.9.6.json)。
+Open-Me 源自 [OpenRevo](https://github.com/faintonce/open-revo)，由社区独立维护，与机械革命、同方及其他硬件厂商没有隶属或背书关系。调整功耗、风扇曲线和显卡模式前，请保存工作并记下原设置。出现异常时停止调校，完全退出程序并检查设备状态。
 
-实际WinUI宽窄布局、主题、Flyout、电池示意和真实OSD白框消失仍待回测；GM5HG0A、GM6AQ7C等远端机型能力和长期资源增长仍待验证。不能据此宣称所有机型已适配、原版全部功能等价或内存泄漏已修复。高风险调校与硬件控制应在明确支持的能力范围内使用。
+项目按 [GPL-3.0-or-later](LICENSE) 提供。再分发时请保留版权与许可声明，并按许可证提供对应源码。软件在法律允许的范围内按现状提供，不作担保。
 
-反馈问题时请附版本、机型、复现步骤与导出诊断。提交前检查并移除私人路径、账户信息等不需要公开的数据。
-
-## 许可与来源
-
-沿用 **GPL-3.0-or-later**，保留原作者版权、声明与[许可全文](LICENSE)。分发修改版本时提供对应源码。Lucide原版图标的ISC许可见 [LUCIDE-LICENSE.txt](native/src/OpenRevo.Native/Assets/Nav/LUCIDE-LICENSE.txt)。其他随上游资源的许可与声明保持原样。
+[版本记录](CHANGELOG.md) · [对应源码与构建](https://github.com/csucm/Open-Me/blob/dev/BUILDING.md) · [插件开发](https://github.com/csucm/Open-Me/blob/dev/native/plugin-dev/README.md) · [上游与致谢](README.upstream.md)

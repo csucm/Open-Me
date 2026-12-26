@@ -1,5 +1,7 @@
 # 原生调校方案与页面职责（REQ-55/56/57）
 
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
+
 2026-10-30。参考固定原版提交 `4ab36ff791a537de79cb8128a93f7dab247c3ee8` 的 GpuModeView、DisplayTuningModal、CustomTuningPanel、TuningToolbar 和 Core `get_default_builtin_presets()`。
 
 - 主导航保持六项与原生窗口框架，替换为仪表、显卡显示器、充电电池、键盘灯光、拼图和齿轮矢量图；详情页按主题使用蓝/紫/绿/黄/粉/青等语义色。

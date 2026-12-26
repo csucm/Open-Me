@@ -1,5 +1,7 @@
 ﻿# 大面板功能归属（REQ-49）
 
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
+
 用户确认：mini与大面板是两种独立形式，本轮不改变mini；以下去重只在大面板内部进行。对照原版FullDashboard/OverviewView/GpuModeView/KeyboardModeGrid，普通控制只在其归属页展示一次；导航链接不复制编辑器。
 
 | 功能 | 唯一归属 | 本轮处理 |

@@ -1,3 +1,5 @@
+> [Open-Me](../README.md) · 本页保留上游原文和项目原名，旧版功能和下载方式仅供参考。
+
 # OpenRevo 开发者圣经：全场景插件与扩展开发手册 (Plugin Developer Bible)
 
 > **版本**：`v1.0 Official Specification`  
@@ -477,7 +479,6 @@ type ShortcutAction =
 * **沙盒桥调用**：在微插槽或 Tab 中直接通过 `window.__OPENREVO_BRIDGE__.registerWatcher(...)` 注册，视窗卸载时自动级联清理。
 
 ---
-
 
 ## 6. 自适应遥测与动态心跳总线 (Telemetry Bus)
 

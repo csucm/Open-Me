@@ -1,4 +1,6 @@
-﻿# Open-Revo 0.9.6
+﻿# Open-Me 0.9.6
+
+> [Open-Me](../README.md) · 历史版本资料。原有文件名、程序名称及截图保留当时的写法。[查看新版界面](../docs/previews/open-me-0.7.5/README.md)
 
 2026-11-01 · Windows x64 · WinUI 3 社区重写版
 

@@ -1,5 +1,5 @@
 ---
-name: Feature 建议
+name: Open-Me 功能建议（Markdown）
 about: 提议一个新功能或改进现有功能
 title: "[Feature]: "
 labels: enhancement
@@ -8,7 +8,7 @@ assignees: ""
 
 ## 功能概述
 
-请清晰、简洁地描述你希望新增或改进的功能。
+你在使用 Open-Me 时遇到了什么不便？希望在哪个页面做什么？
 
 ## 使用场景
 

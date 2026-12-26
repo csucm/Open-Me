@@ -1,6 +1,8 @@
 # 原生核心重写范围
 
-> 本文件保留模块范围与早期阶段记录。当前要求以项目根目录 [PROJECT_SPEC.md](../../PROJECT_SPEC.md) 为准，进度与验收以 [PROJECT_STATUS.md](../../PROJECT_STATUS.md) 为准；新对话先读 [HANDOFF.md](../../HANDOFF.md)。下文的 0.1–0.4 状态和初始命令清单不是当前完成情况。
+> [Open-Me](../README.md) · 本页记录早期实现，具体功能以安装版本为准。[使用指南](../docs/README.md)
+
+> 早期命令清单仅供查阅。请在[发布页](https://github.com/csucm/Open-Me/releases)核对各版本提供的功能和对应源码。
 
 更新：2026-10-29。依据用户确认：核心功能必须重写；扩展内容保留兼容的可能性，最后实施；插件市场暂不实现。
 

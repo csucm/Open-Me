@@ -1,158 +1,55 @@
-# OpenRevo (Open Control Center & Microkernel Hardware Hub for Mechrevo / TongFang Laptops)
+<p align="center"><img src="docs/previews/open-me-0.7.5/icon.png" width="76" alt="Open-Me"></p>
 
-<div align="center">
+<h1 align="center">Open-Me</h1>
+<p align="center">An open-source Windows control center for compatible MECHREVO and Tongfang laptops</p>
 
-[简体中文](README.md) | English
+<p align="center">
+  <a href="https://github.com/csucm/Open-Me/releases/latest"><strong>Download for Windows x64</strong></a> ·
+  <a href="docs/previews/open-me-0.7.5/README.md">Gallery</a> ·
+  <a href="https://github.com/csucm/Open-Me/issues/new/choose">Report an issue</a> ·
+  <a href="README.md">简体中文</a>
+</p>
 
-</div>
+Check temperatures and fan speeds before a game, pick a performance mode, or set a charging limit for days at your desk. For quick changes, open the Mini panel from the Windows system tray.
 
-<div align="center">
+**Installing for the first time?** Open the [latest release](https://github.com/csucm/Open-Me/releases/latest) and choose the file ending in `Setup-x64.exe` under **Assets**. The project is now called Open-Me. The 0.7.4 installer still uses the name `Open-Revo-0.7.4-Setup-x64.exe`. Downloads are free. You can skip the source archive.
 
-![OpenRevo Banner](./docs/logo_s.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/previews/open-me-0.7.5/night.png">
+  <img src="docs/previews/open-me-0.7.5/overview.png" alt="Open-Me dashboard with temperature, power and fan charts, performance presets, battery and display controls">
+</picture>
 
-[![Version](https://img.shields.io/badge/Release-v0.9.3-6366f1.svg?style=flat-square)](https://github.com/faintonce/open-revo/releases)
-[![License](https://img.shields.io/badge/License-GPL--3.0-10b981.svg?style=flat-square)](LICENSE)
-[![Framework](https://img.shields.io/badge/Framework-Tauri%20v2%20+%20Rust-f59e0b.svg?style=flat-square)](https://v2.tauri.app/)
-[![Frontend](https://img.shields.io/badge/Frontend-React%2018%20+%20TypeScript-38bdf8.svg?style=flat-square)](https://react.dev/)
-[![Free & Open Source](https://img.shields.io/badge/Open%20Source-100%25%20Free-rose.svg?style=flat-square)](#-strict-notice-free-and-open-source--resale-prohibited)
+*These previews show the Chinese interface of 0.7.5 with sample data. Check [Releases](https://github.com/csucm/Open-Me/releases) for available builds. Options vary by hardware, firmware and driver.*
 
-**A modern, lightweight, microkernelized full-stack open-source control center for Mechrevo (MECHREVO / TongFang) gaming laptops**  
-Evolved from a lean replacement for bloated, laggy, memory-leaking official background services into an **extensible hardware microkernel platform** for the entire TongFang chassis ecosystem.  
-Portable single-binary (~2MB / ~15MB RAM), zero official dependencies, open hardware driver gateways, and native automation event hubs.
+## Quick start
 
-</div>
+1. Before upgrading, save your work and choose Exit from the old version’s tray menu. Run the installer and follow any prompts for Microsoft runtimes.
+2. Open the app from Start. Check the power source and available profiles on the dashboard. Use one control utility at a time for each hardware setting.
+3. Edit dashboard tiles to put the readings you use most at the top. The new panel refreshes once a second by default. Shorter intervals use more resources.
+4. Closing the window leaves tray controls and enabled background policies running. To stop them, right-click the tray icon and choose Exit.
 
----
+## Everyday controls
 
-### 🛡️ Strict Notice: Free and Open Source · Resale Prohibited
+| Display and graphics | Battery and charging |
+| --- | --- |
+| [![Refresh rate menu](docs/previews/open-me-0.7.5/rates.png)](docs/previews/open-me-0.7.5/rates.png) | [![Battery settings with an 80% charging limit](docs/previews/open-me-0.7.5/power.png)](docs/previews/open-me-0.7.5/power.png) |
+| Select the current Hz value to see rates supported by your internal display. Confirm the change within 15 seconds or the app will try to restore the previous rate. | On supported models, choose 80% for desk use or 100% before a trip. Lowering the limit does not immediately discharge the battery. |
+| **Keyboard lighting** | **Mini layout** |
+| [![Keyboard backlight controls](docs/previews/open-me-0.7.5/lighting.png)](docs/previews/open-me-0.7.5/lighting.png) | [![Drag controls into the Mini layout](docs/previews/open-me-0.7.5/customize.png)](docs/previews/open-me-0.7.5/customize.png) |
+| Set brightness on supported keyboards. RGB models may also offer color presets. | Drag tiles and shortcuts into the preview, then save your layout. |
 
-> **OpenRevo is a 100% free and permanently open-source community project. Anyone may download, use, and compile it free of charge at any time.**  
-> **Individuals and resellers are strictly prohibited from repackaging, rebranding, reselling, charging for, redistributing, or bundling this software on Xianyu, Taobao, Pinduoduo, Douyin, private groups, or any other platform.**  
-> **If you paid to obtain this software, you may have been defrauded by a malicious seller. Please request a refund through the transaction platform and report the infringing seller.**
+[See the Mini panel, color controls, on-screen notifications and diagnostics](docs/previews/open-me-0.7.5/README.md)
 
----
+## Troubleshooting
 
-## 🖥️ Interface Preview
+- **Unknown performance mode** — Check AC power and hardware control. If the problem started after waking the laptop, let the system settle before checking again. Avoid repeatedly forcing a mode.
+- **Missing controls or readings** — Devices in the same series can have different firmware, graphics and cooling hardware. A dash indicates an unavailable reading.
+- **Reporting a problem** — Export a report from Settings & Diagnostics → Diagnostics & Logs. Review it for personal information before [opening an issue](https://github.com/csucm/Open-Me/issues/new/choose). Include the exact model, app version, power source and steps to reproduce.
 
-### Dashboard Overview
-<img src="docs/screenshots/dashboard.jpg" width="600" alt="Dashboard overview" />
+## About
 
-### MiniDrawer (Quick Tray Drawer)
-<img src="docs/screenshots/miniDraw.jpg" width="200" alt="MiniDrawer" />
+Open-Me is a community project based on [OpenRevo](https://github.com/faintonce/open-revo). It is independent of MECHREVO, Tongfang and other hardware vendors. Save your work and record your original settings before changing power limits, fan curves or GPU modes. If the system becomes unstable, stop tuning and exit from the tray.
 
-### Lighting Studio (BetterRGB High-FPS Engine)
-<img src="docs/screenshots/better%20RGB.jpg" width="600" alt="Lighting Studio" />
+Licensed under [GPL-3.0-or-later](LICENSE), without warranty to the extent permitted by law. Keep copyright and license notices and provide corresponding source when redistributing as required by the license.
 
-### Cooling & Power Tuning
-<img src="docs/screenshots/coolingSys.jpg" width="600" alt="Cooling System" />
-
----
-
-## 💡 Why OpenRevo? (From Control Center to Microkernel Platform)
-
-* ⚡ **Ultra-Lightweight & Agile**: Powered by **Native Rust + Tauri v2 + Webview2**, single portable executable is only **~2MB**, idle memory footprint down to **~15MB**, completely eliminating bloated background services.
-* 🧠 **Universal Watcher & Trigger Hub (Microkernel Automation)**: Built-in native monitoring channels: hardware telemetry thresholds, foreground app/game detection, AC/DC & lid power edge streams, and controlled EC delta tracking. Supports **Declarative Manifest Rules** without writing frontend JavaScript.
-* 🛡️ **Raw Hardware Driver Gateway & Blast Shield**: Opens 4 low-level chassis driver protocols: `TongfangDirectEc`, `BldWmiMailbox`, `GenericAcpiWmi`, and `IteLightingBus`. Built-in **Hardware Blast Shield** asserts memory boundaries and blacklists critical registers for physical safety.
-* ⌨️ **Low-Level Global Keyboard Shortcut Bus (`WH_KEYBOARD_LL`)**: High-performance non-blocking key state tracking, modifier key debouncing, full-screen gaming passthrough, and native lightweight OSD overlay.
-* 🌈 **Dual Lighting Engines**: High-framerate **BetterRGB spatial streaming (15~60 FPS)** + **Factory hardware firmware (0% CPU)** with seamless handover upon power change or app exit.
-* 🧊 **Smart BLE Liquid Cooler Hub**: Native Bluetooth Low Energy communication with zero pairing hassle; custom fan/pump curves and safety alarms.
-* 🎛️ **Instant MiniDrawer**: Click tray icon to access performance profiles, fan boost, and display refresh rate within milliseconds.
-* 🤝 **Open Hardware Profiles (`config/ec_registry.json`)**: Fully decoupled hardware addresses. Community PRs for new motherboard models are warmly welcomed!
-
----
-
-## 🏗️ Architecture (Microkernel Architecture)
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                   Plugin Ecosystem & AI Agents & UI Layer              │
-│   - React 18 Modern Dark Console (Lucide Icons, Dual Themes)           │
-│   - MiniDrawer / Real-time OSD Overlay                                 │
-│   - Third-Party Sandboxed Plugins / Companion Services / Manifest Rules│
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Standard Async IPC / Sandbox Bridge
-┌───────────────────────────────────▼────────────────────────────────────┐
-│                    OpenRevo Microkernel Hub                            │
-│  ┌───────────────────────────────┐   ┌───────────────────────────────┐ │
-│  │  Universal Watcher Hub        │   │  Global Shortcut Bus          │ │
-│  │  Telemetry / Apps / Power     │   │  WH_KEYBOARD_LL Passthrough   │ │
-│  └───────────────────────────────┘   └───────────────────────────────┘ │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │         Raw Hardware Driver Gateway                               │ │
-│  │   TongfangDirectEc │ BldWmiMailbox │ GenericAcpiWmi │ IteBus      │ │
-│  └───────────────────────────────┬───────────────────────────────────┘ │
-│                                  │ Filtered by
-│  ┌───────────────────────────────▼───────────────────────────────────┐ │
-│  │             Hardware Blast Shield                                 │ │
-│  │   Boundary assertion (0x000..0x0FFF) + Critical register blacklist│ │
-│  └───────────────────────────────┬───────────────────────────────────┘ │
-└───────────────────────────────────┼────────────────────────────────────┘
-                                    │ Dispatched to
-┌───────────────────────────────────▼────────────────────────────────────┐
-│            Hardware Abstraction Layer (HAL & Profiles)                 │
-│  - Compile-time XOR Obfuscated Vault Core                              │
-│  - Open Hardware Registry: src-tauri/config/ec_registry.json           │
-│  - DriverHAL (Real Hardware) / MockHAL (Hardware-free Emulation)       │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 🤝 Model Adaptation & Community PR Guide
-
-OpenRevo aims to be the universal hardware foundation for all Mechrevo & TongFang laptops.  
-All EC register offsets are defined in [`src-tauri/config/ec_registry.json`](src-tauri/config/ec_registry.json).
-
-If you have an unadapted model (Jiaolong, Kuangshi, Yaoshi, Jiguang, Wujie, Yilong, etc.):
-1. Refer to the standardized schema in `src-tauri/config/ec_registry.json`;
-2. Dump/test your model's EC offsets (PL limits, fan RPM, battery thresholds, RGB);
-3. **Submit a Pull Request!** Let's power up all Mechrevo models together!
-
----
-
-## 🚀 Quick Start
-
-### 📥 Option 1: Direct Download (Recommended)
-Download the standalone executable from the [Releases Page](https://github.com/faintonce/open-revo/releases):
-1. Download `OpenRevo.exe` (~2MB);
-2. Run as Administrator;
-3. Taking over the official control center is recommended to prevent conflicts.
-
----
-
-### 💻 Option 2: Build from Source
-
-#### Prerequisites
-- **Node.js** >= 18
-- **pnpm** >= 9
-- **Rust Toolchain** (stable-x86_64-pc-windows-msvc)
-- **Visual Studio C++ Build Tools** (with Windows SDK)
-
-```bash
-# 1. Clone repository
-git clone https://github.com/faintonce/open-revo.git
-cd open-revo
-
-# 2. Install dependencies
-pnpm install
-
-# 3. Start development
-pnpm tauri dev
-
-# 4. Build release bundle
-pnpm tauri build
-```
-
----
-
-## 📜 License
-
-This project is licensed under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
-You are free to run, inspect, and modify the code. Any modified versions or derivative works distributed must remain 100% free and open-source under GPLv3. Commercial repackaging, closed-source reselling, and proprietary relicensing are strictly prohibited.
-
-<div align="center">
-
-**OpenRevo is committed to delivering pure, responsive, and powerful hardware control!**  
-If this project helped you, please give it a ⭐ **Star** on GitHub!
-
-</div>
+[Releases and source](https://github.com/csucm/Open-Me/releases) · [Build guide](https://github.com/csucm/Open-Me/blob/dev/BUILDING.md) · [Plugin development](https://github.com/csucm/Open-Me/blob/dev/native/plugin-dev/README.md) · [Upstream credits](README.upstream.md)

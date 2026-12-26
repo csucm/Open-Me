@@ -1,3 +1,5 @@
+> [Open-Me](README.md) · 本页保留上游原文和项目原名，旧版功能和下载方式仅供参考。
+
 # OpenRevo (开源机械革命 / 同方笔记本控制中心与微内核硬件基座)
 
 <div align="center">
