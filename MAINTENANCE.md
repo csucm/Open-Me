@@ -1,57 +1,38 @@
-# Open-Me 源码维护与历史版本
+# Open-Me 源码维护与历史归档
 
-[安装与使用](docs/README.md) · [公开版本](CHANGELOG.md) · [问题反馈](native/DIAGNOSTICS.md)
+[返回首页](README.md) · [使用指南](docs/README.md) · [构建指南](BUILDING.md) · [版本记录](CHANGELOG.md)
 
-以下构建与发布记录适用于本分支的 0.7.2 工程。旧标签和文件名沿用发布时的写法。
+## 当前 0.7.5 架构与源码入口
 
-## 0.7.2 工程入口
+Open-Me 0.7.5 已完成向统一纯 Rust 原生双窗前端与单一常驻硬件核心的架构迁移：
 
-| 目录/文件 | 职责 |
+| 目录 / 文件 | 职责 |
 | --- | --- |
-| `native/src/OpenRevo.Native/` | WinUI 大面板、Mini、交互和可见时的详细采样 |
-| `native/src/OpenRevo.Core/` | 共享 C# 系统服务和旧入口所需实现 |
-| `native/src/OpenRevo.CoreBridge/` | 原生常驻内核、硬件队列、后台策略、托盘、OSD 和 Rust C ABI |
-| `native/src/OpenRevo.Upstream/` | 固定上游 Core、资源、许可与已适配的本地补丁 |
-| `native/src/OpenRevo.Checks/` | 现有定向检查 |
-| `native/src/Branding/` | 正式图标与核对脚本 |
-| `native/build.ps1`、`native/installer.iss` | 当前构建、对应源码归档与安装器 |
-| `native/installer/` | 安装器目录选择辅助，当前仍使用 C++ |
-| `docs/releases/` | 公开版本日志 |
-| `docs/previews/` | 各历史版本的原生界面截图 |
+| `crates/openme-model/` | 共享数据模型、参数边界与原生静态主题包校验 |
+| `crates/openme-protocol/` | 前后端命名管道线协议（`V15UnifiedNative1`）与严格 JSON 校验 |
+| `crates/openme-ipc/` | Windows 命名管道、句柄钉住与本地文件原子写入原语 |
+| `crates/openme-core-domain/` | 纯业务领域状态机、配置迁移与常驻策略（无直接硬件依赖） |
+| `crates/openme-core-isolated/` | 无硬件隔离测试宿主、模拟状态与 OSD/托盘共享实现 |
+| `crates/openme-ui-core/` | Win32 窗口管理、D3D11 / D2D1 / DComp 渲染、Taffy 布局、原生 `EDIT` 与 UIA 语义 |
+| `crates/openme-ui/` | 统一单进程 UI 入口（同时承载 Full 与 Mini 视图）、会话同步与采样调度 |
+| `hardware/` | 生产硬件适配层（`adapter`）、常驻宿主（`host`）、受限只读传感（`readonly`）及生产 UI 构建入口（`candidate`） |
+| `upstream/` | 本地维护的 `OpenRevo.Upstream`（`openrevo-core` 与声明式机型清单）及 `OpenRevo.Readonly` |
+| `installer/` | 安装器脚本（Inno Setup）、轻量启动与升级助手（C#）、独立 GitHub 更新器及目录筛选源码（C++） |
+| `docs/` | 用户使用指南、版本记录与界面预览 |
 
-构建依赖和命令见 [BUILDING.md](BUILDING.md)，协作规则见 [AGENTS.md](AGENTS.md)。`native/` 中部分说明保留历史版本或本地工作区路径，查当前入口时以本页和公开版本日志为准。
+## 架构设计原则
 
-## 归档位置和范围
+- **单一硬件所有者**：所有 EC / WMI / 限充 / 调校 / 背光写操作均由常驻 Core 串行准入、写前核值与写后回读，UI 进程不直接链接完整硬件写模块。
+- **按需渲染与零多余唤醒**：UI 默认优先使用集成显卡渲染，关闭窗口后界面进程退出释放图形资源；常规状态查看不主动唤醒休眠中的独立显卡。
+- **能力透明与保守降级**：不支持或未确认的硬件能力保持只读或明确标记，不采用猜测方式盲写底层寄存器。
 
-完整整理前状态保存在提交 [f69b327](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)。原 `native-v0.6.9` 及更早发布标签保留。
+## 历史工程归档
 
-| 原主分支路径 | 后续查阅位置 |
-| --- | --- |
-| `src/`、根 `index.html` | 归档快照的原 React / TypeScript / CSS 界面 |
-| `src-tauri/` | 归档快照的原 Tauri、Rust 后端、FFI 与 Slint OSD |
-| `plugins_sample/` | 归档快照的网页插件样例和资源，供未来兼容工作参考 |
-| `package.json`、pnpm/Vite/TS 配置、`.npmrc` | 归档快照的原网页构建工具链 |
-| `latest.json` | 归档快照的旧 Tauri 更新清单；Native 更新查询 GitHub `native-v*` Release |
-| `.github/workflows/release.yml` | 归档快照的旧 Tauri/NSIS 发布流程，主分支退役 |
-| `.github/workflows/sync-to-gitee.yml` | 归档快照的原作者 Gitee 镜像流程，主分支退役；未访问或修改 Gitee |
-| 原版协作说明、英文首页和开发手册 | 归档快照相同路径，保留原上下文 |
+不改写 Git 历史，所有历史架构均保留在对应标签与提交中，便于追溯与对照：
 
-需要查阅时可直接浏览归档快照，或在独立工作目录检出它。不要把整个旧 Core 同步覆盖到 Native：两份 Core 有版本和本地适配差异。选择性移植时记录来源 SHA、改动及验证范围，并保留许可和原作者版权。
+| 历史阶段 | 查阅位置 | 说明 |
+| --- | --- | --- |
+| WinUI 3 + Rust CoreBridge（0.7.0–0.7.4） | [f66b7e9](https://github.com/csucm/Open-Me/tree/f66b7e99d78ab9fcd7e612c5a9df94fb41b83d9d) / `native-v0.7.4` 等标签 | 旧版 `native/` C# WinUI 3 前端与 Rust 桥接工程 |
+| 原 Tauri / React 工程 | [f69b327](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733) | 早期网页前端、Tauri 后端、插件样例与旧发布流程 |
 
-## 2026-11-07 归档记录
-
-- `native/` 下全部文件原字节保留，包括硬件协议、机型表、锁文件、图标、资源、WebView2 兼容库配置和构建脚本。
-- 当时的 0.6.9 Release、附件和标签保留，不重新编译、重打包或替换已测试安装包。
-- 旧工程从主分支归档，不改写 Git 历史，保留历史提交和旧标签。
-- 根 `.gitattributes` 只说明文档统计及保留活跃 Core 的可见性，不设置换行或编码转换，不把当前硬件代码伪标为生成文件。
-- 此次维护整理不宣称安装包体积或运行内存下降，也不代表新增硬件功能已验收。
-
-## 旧版开发和发布约定
-
-先定位实际日志和受影响路径，最小范围修复；不顺带重写已验收功能。硬件动作继续保留机型准入、供电和参数限制、串行执行、写前状态比较及回读。未知保持未知。
-
-内部测试代号与公开号独立；公开版本由用户指定。发布时同步程序集、manifest、安装器与公开更新基准，不从内部号推算。软件仅显示公开号；发布标签沿用 `native-v<版本>`，安装包名为 `Open-Revo-<版本>-Setup-x64.exe`。
-
-发布附件只包含安装器和 GPL 完整对应源码；上传前核对源码及载荷，上传后核对附件大小、摘要、下载地址。截图和说明放仓库文档，不另作 Release 下载附件。
-
-当前没有启用新的 GitHub Actions Native 自动发布流程。经验证的构建入口仍是 `native/build.ps1`。未来如接入云构建，应单独验证 Windows SDK、C++ x86 辅助、共享运行时和源码对应检查，再启用；不要把旧 Tauri 流程改名后当作已验证的 Native CI。
+查阅历史版本时请在独立目录检出对应标签或提交，切勿直接覆盖当前 `upstream/` 中的已适配代码。

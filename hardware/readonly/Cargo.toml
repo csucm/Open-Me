@@ -1,0 +1,21 @@
+[package]
+name = "restricted-readonly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+build = "../verify.rs"
+
+[lib]
+doctest = false
+
+[dependencies]
+openme-protocol.workspace = true
+openrevo-readonly.workspace = true
+
+[dev-dependencies]
+openme-core-domain.workspace = true
+
+[build-dependencies]
+input-guard = { path = "../inputs" }

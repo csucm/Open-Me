@@ -1,0 +1,23 @@
+[package]
+name = "hardware-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+build = "../verify.rs"
+
+[lib]
+doctest = false
+
+[dependencies]
+local-files = { path = "../shared/files" }
+serde.workspace = true
+serde_json.workspace = true
+openme-model.workspace = true
+openme-core-domain.workspace = true
+openme-protocol.workspace = true
+openrevo-core.workspace = true
+
+[build-dependencies]
+input-guard = { path = "../inputs" }

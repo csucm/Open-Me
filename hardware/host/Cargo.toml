@@ -1,0 +1,32 @@
+[package]
+name = "openme-core-hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+
+[[bin]]
+name = "openme-core-hardware"
+path = "src/main.rs"
+test = true
+bench = false
+
+[features]
+default = ["candidate"]
+candidate = []
+
+[dependencies]
+openrevo-core.workspace=true
+openrevo-readonly.workspace=true
+windows={workspace=true,features=["Win32_System_Registry","Win32_System_Com","Win32_System_Wmi",
+    "Foundation","System","Storage","Win32_System_WinRT"]}
+openme-model.workspace=true
+openme-ipc={path="../shared/ipc"}
+local-files={path="../shared/files"}
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hardware-adapter = { path = "../adapter" }
+openme-core-domain.workspace = true
+openme-protocol.workspace = true

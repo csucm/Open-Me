@@ -1,0 +1,30 @@
+[package]
+name = "openme-ui"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde={version="1",features=["derive"]}
+sha2="0.10"
+windows = { workspace = true, features = ["Win32_UI_Shell_Common","Win32_System_Diagnostics_ToolHelp"] }
+serde_json.workspace = true
+openme-ui-core = { path = "../ui-core" }
+openme-protocol = { path = "../../shared/protocol" }
+openme-ipc = { path = "../../shared/ipc" }
+
+restricted-readonly={path="../../readonly"}
+
+[dev-dependencies]
+openme-core-domain = { path = "../../shared/domain" }
+
+[features]
+default = ["candidate"]
+candidate = []
+[[bin]]
+name="openme-ui"
+path="../../../crates/openme-ui/src/main.rs"
+
+[lib]
+path="../../../crates/openme-ui/src/lib.rs"

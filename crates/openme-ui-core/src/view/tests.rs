@@ -1,0 +1,468 @@
+use super::*;
+
+fn mini_texts(s: &State) -> Vec<String> {
+    Layout::new(false, 386., 695., s)
+        .cmd
+        .into_iter()
+        .filter_map(|c| match c {
+            Cmd::Text(_, text, ..) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn mini_footer_uses_machine_number_and_safe_fallbacks() {
+    let mut s = State {
+        candidate: true,
+        machine_model: "GM6IQ0C".into(),
+        ..Default::default()
+    };
+    let texts = mini_texts(&s);
+    assert!(texts.iter().any(|text| text == "GM6IQ0C"));
+    s.page = Page::MiniLayout;
+    let preview = Layout::new(true, 1180., 850., &s);
+    assert!(preview
+        .cmd
+        .iter()
+        .any(|c| matches!(c, Cmd::Text(_, t, ..) if t == "GM6IQ0C")));
+
+    s.machine_model.clear();
+    let texts = mini_texts(&s);
+    assert!(texts.iter().any(|text| text == "机型待读取"));
+
+    s.mini.source = openme_model::mini::MiniSource::Fallback {
+        reason: openme_model::mini::LayoutIssue::Malformed,
+        source_version: None,
+    };
+    let texts = mini_texts(&s);
+    assert!(texts
+        .iter()
+        .any(|text| text == "布局无法识别 · 已使用默认布局"));
+
+    s.candidate = false;
+    s.mini.source = openme_model::mini::MiniSource::Default;
+    let capability = s.capability().to_owned();
+    let texts = mini_texts(&s);
+    assert!(texts.iter().any(|text| text == &capability));
+}
+
+#[test]
+fn connection_label_reflects_core_session_and_hardware_takeover() {
+    use openme_model::service::HardwareControl::{Active, Released, Unavailable};
+    let mut s = State {
+        candidate: true,
+        page: Page::Settings,
+        ..Default::default()
+    };
+    for (connected, hardware, full, mini) in [
+        (true, Active, "● 已连接核心", "● 已连接"),
+        (true, Released, "● 未接管硬件", "● 未接管"),
+        (true, Active, "● 已连接核心", "● 已连接"),
+        (true, Unavailable, "● 未接管硬件", "● 未接管"),
+        (false, Active, "● 未连接核心", "● 未连接"),
+    ] {
+        s.core_connected = connected;
+        s.details.hardware = hardware;
+        let layout = Layout::new(true, 1180., 850., &s);
+        let sidebar = layout.cmd.iter().filter_map(|c| match c {
+            Cmd::Text(r, t, ..) if r.x < layout.body_x && t.starts_with('●') => Some(t.as_str()),
+            _ => None,
+        });
+        assert!(sidebar.eq([full]), "{connected} {hardware:?}");
+        assert!(mini_texts(&s).iter().any(|t| t == mini));
+    }
+}
+
+#[test]
+fn candidate_custom_is_an_explicit_ui_action() {
+    let s = State {
+        candidate: true,
+        ..Default::default()
+    };
+    assert!(s.interactive(Action::Mode(3)));
+    assert!(!s.interactive(Action::Mode(4)));
+    assert!(
+        s.interactive(Action::Mode(2))
+            && !s.interactive(Action::Gpu(0))
+            && !s.interactive(Action::Apply)
+    );
+    assert!(s.interactive(Action::Close));
+}
+
+#[test]
+fn unavailable_monitor_controls_keep_geometry_without_actions() {
+    for full in [false, true] {
+        for (dark, contrast) in [(false, false), (true, false), (true, true)] {
+            let s = State {
+                candidate: true,
+                page: Page::Display,
+                hz: 0,
+                low: false,
+                value: -1,
+                dark,
+                contrast,
+                ..Default::default()
+            };
+            let l = Layout::new(
+                full,
+                if full { 1180. } else { 386. },
+                if full { 850. } else { 695. },
+                &s,
+            );
+            assert!(!l.actions.iter().any(|(a, _)| matches!(
+                a,
+                Action::Slider | Action::Preset(_) | Action::ChangeRate | Action::LowRefresh
+            )));
+            for &label in if full {
+                &["25%", "60%", "100%", "10 %", "100 %", "—"][..]
+            } else {
+                &["暗光25%", "室内60%", "户外100%", "拔电低刷", "不可用"][..]
+            } {
+                assert!(
+                    l.cmd
+                        .iter()
+                        .any(|c| matches!(c,Cmd::Text(_,t,..) if t==label)),
+                    "{full} {label}"
+                );
+            }
+            assert!(l
+                .cmd
+                .iter()
+                .any(|c| matches!(c,Cmd::Panel(r,8.,_,None) if r.w==16. && r.h==16.)));
+            if full {
+                assert!(l
+                    .cmd
+                    .iter()
+                    .any(|c| matches!(c,Cmd::Panel(r,12.,_,Some(_)) if r.w==40. && r.h==23.)));
+            }
+        }
+    }
+}
+
+#[test]
+fn q56_full_brightness_preview_matches_rebuilt_control() {
+    let mut s = State::default();
+    s.page = Page::Display;
+    s.candidate = true;
+    s.value = 53;
+    s.hover = Some(Action::Slider);
+    for dpi in [96, 144] {
+        let build = |s: &State| Layout::at_dpi(true, 1100., 860., s, dpi);
+        let mut l = build(&s);
+        let bar = l.area(Action::Slider);
+        assert!(bar.w > 20.);
+        for value in [10, 67, 100, 11] {
+            let x = bar.x + 10. + (bar.w - 20.) * BRIGHTNESS_RANGE.ratio(value);
+            assert_eq!(l.brightness_at(x), Some(value));
+            let dirty = l.preview_brightness(value).unwrap();
+            assert!(dirty.contains(x, bar.y + bar.h / 2.));
+            s.value = value;
+            let reference = build(&s);
+            let parts = |l: &Layout| {
+                let (a, b) = l.brightness_parts.unwrap();
+                let Cmd::Panel(fill, ..) = l.cmd[a] else {
+                    panic!()
+                };
+                let Cmd::Panel(thumb, ..) = l.cmd[b] else {
+                    panic!()
+                };
+                let Cmd::Text(_, ref text, ..) = l.cmd[l.brightness_text.unwrap()] else {
+                    panic!()
+                };
+                (fill.w, thumb.x, text.clone())
+            };
+            assert_eq!(parts(&l), parts(&reference));
+        }
+        assert!(l.preview_brightness(9).is_none());
+        assert!(Layout::new(false, 360., 760., &s)
+            .preview_brightness(60)
+            .is_none());
+    }
+}
+
+#[test]
+fn mini_brightness_presets_and_thumb_have_balanced_clearance() {
+    assert_eq!(MINI, (386., 695.));
+    for dpi in [96, 120, 144, 192] {
+        for (dark, contrast) in [(false, false), (true, false), (true, true)] {
+            for value in [-1, 100] {
+                let s = State {
+                    candidate: true,
+                    dark,
+                    contrast,
+                    value,
+                    ..Default::default()
+                };
+                let l = Layout::at_dpi(false, MINI.0, MINI.1, &s, dpi);
+                let text = |name: &str| {
+                    l.cmd
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            Cmd::Text(r, t, ..) if t == name => Some(*r),
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let title = text(if value == 100 {
+                    "屏幕亮度：100%"
+                } else {
+                    "屏幕亮度：—"
+                });
+                let top = title.y - 8.;
+                let mut right = title.x + title.w;
+                for name in ["暗光25%", "室内60%", "户外100%"] {
+                    let r = text(name);
+                    assert!(r.x >= right + 4. && r.w >= 64. && r.h == 24. && r.y == title.y);
+                    right = r.x + r.w;
+                }
+                assert!(right <= MINI.0 - 20.);
+                let thumb = l
+                    .cmd
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        Cmd::Panel(r, 8., _, None)
+                            if r.w == 16. && r.h == 16. && r.y > title.y && r.y < top + 68. =>
+                        {
+                            Some(*r)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    thumb.y - (title.y + title.h) >= 8. && top + 68. - (thumb.y + thumb.h) >= 7.
+                );
+                assert_eq!(
+                    l.actions.iter().any(|(a, _)| *a == Action::Slider),
+                    value == 100
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mode_focus_follows_button_corners() {
+    for focus in [Action::Mode(1), Action::Gpu(1)] {
+        for contrast in [true, false] {
+            let s = State {
+                keyboard: true,
+                focus,
+                contrast,
+                ..Default::default()
+            };
+            let l = Layout::new(false, MINI.0, MINI.1, &s);
+            let area = l.area(focus);
+            assert!(area.w > 0.);
+            assert!(l
+                .cmd
+                .iter()
+                .any(|c| matches!(c,Cmd::Panel(r,9.,_,_) if r.x==area.x && r.y==area.y)));
+            assert!(
+                matches!(l.cmd.last(),Some(Cmd::Stroke(r,rad,_,_,_)) if r.x+rad==area.x+9. && r.y+rad==area.y+9.)
+            );
+        }
+    }
+}
+
+#[test]
+fn retained_hover_matches_fresh_panels_without_layout_or_grid() {
+    let mut s = State::default();
+    let mut l = Layout::at_dpi(true, 1180., 850., &s, 144);
+    for hover in [
+        Some(Action::Nav(1)),
+        Some(Action::Nav(2)),
+        Some(Action::Mode(0)),
+        None,
+    ] {
+        let before = layout_counts();
+        assert!(l.patch_hover(hover));
+        assert_eq!(before, layout_counts());
+        assert!(l.take_hover_region().is_some());
+        s.hover = hover;
+        let fresh = Layout::at_dpi(true, 1180., 850., &s, 144);
+        for &(_, i, ..) in &l.fills {
+            let (Cmd::Panel(r, _, fill, _), Cmd::Panel(_, _, expected, _)) =
+                (&l.cmd[i], &fresh.cmd[i])
+            else {
+                panic!()
+            };
+            assert_eq!(fill, expected);
+            assert_eq!(l.hit(r.x + 5., r.y + 5.), fresh.hit(r.x + 5., r.y + 5.));
+        }
+    }
+    assert!(!l.patch_hover(Some(Action::Close)));
+}
+
+#[test]
+fn h5_root_clear_tracks_surface_across_overlays_and_theme_changes() {
+    use openme_model::{
+        plugin_package::{static_theme, ThemeColor, STATIC_SURFACES},
+        plugins::{PluginEdit, PluginId},
+    };
+    let colors = STATIC_SURFACES
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, surface)| {
+            [("light", 0xfafaf0), ("dark", 0x101010)].map(|(mode, base)| ThemeColor {
+                surface: surface.into(),
+                mode: mode.into(),
+                token: "background".into(),
+                value: format!("{:06x}", base + i),
+            })
+        })
+        .collect::<Vec<_>>();
+    let theme = static_theme(
+        "ocean",
+        &"A".repeat(64),
+        &["ui.theme".into()],
+        "",
+        "",
+        false,
+        &colors,
+    )
+    .unwrap();
+    for full in [false, true] {
+        let layout =
+            |s: &State| Layout::at_dpi(full, if full { 1180. } else { 386. }, 695., s, 144);
+        let mut s = State {
+            candidate: true,
+            ..Default::default()
+        };
+        s.details.active_theme = Some(theme.clone());
+        for (dark, base) in [(false, 0xfafaf0), (true, 0x101010)] {
+            s.dark = dark;
+            for i in 0..4 {
+                assert_eq!(s.palette_for(i).bg, base + i as u32);
+            }
+            let bg = base + u32::from(!full);
+            assert_eq!(layout(&s).clear_bg, bg);
+            s.menu = Some(Flyout::new(Action::ChangeLimit, &["60%", "80%"], 1));
+            assert_eq!(layout(&s).clear_bg, bg);
+            s.open_prompt(openme_model::CustomPrompt::First);
+            let modal = layout(&s);
+            assert!(modal.area(Action::ResolveCustom(false)).w > 0.);
+            assert_eq!(modal.clear_bg, bg);
+            s.prompt = None;
+            s.contrast = true;
+            assert_eq!(layout(&s).clear_bg, Palette::new(dark, true).bg);
+            s.contrast = false;
+        }
+        s.details.active_theme = None;
+        let builtin = Palette::new(s.dark, false).bg;
+        assert_eq!(layout(&s).clear_bg, builtin);
+        let mut tiles = TileOrder::default();
+        let id = PluginId::Mint;
+        let plugins = &mut s.details.plugins;
+        plugins
+            .edit(PluginEdit::Enable(id, true), &mut tiles)
+            .unwrap();
+        plugins
+            .edit(PluginEdit::Grant(id, true), &mut tiles)
+            .unwrap();
+        let lease = plugins.lease(id, 1, 1).unwrap();
+        plugins
+            .edit(PluginEdit::ApplyTheme(lease), &mut tiles)
+            .unwrap();
+        assert_eq!(s.palette().accent, id.colors(s.dark).unwrap().0);
+        assert_eq!(layout(&s).clear_bg, builtin);
+    }
+}
+
+#[test]
+fn q74d_rate_layout_and_mouse_pages() {
+    for dpi in [96, 144, 192] {
+        for (full, w, h) in [
+            (true, 920., 600.),
+            (true, 1180., 850.),
+            (false, 386., 156.),
+            (false, 386., 695.),
+        ] {
+            let mut s = State {
+                candidate: true,
+                hz: 240,
+                rates: vec![
+                    24, 30, 40, 48, 50, 59, 60, 72, 75, 90, 100, 120, 144, 165, 200, 240,
+                ],
+                contrast: dpi == 192,
+                ..Default::default()
+            };
+            let l = Layout::at_dpi(full, w, h, &s, dpi);
+            let mut menu = Flyout::new(Action::ChangeRate, &["Hz"; 16], 15);
+            menu.fit_rates(h);
+            assert!(menu.row(&l, 15).h >= 24.);
+            assert_eq!(menu.row(&l, 0).h, 0.);
+            let mut seen = vec![];
+            for page in menu.rate_pages() {
+                let (r, _, _) = menu.page_info(&l, page);
+                assert_eq!(menu.at(&l, r.x + 1., r.y + 1.), Some(page));
+                assert!(menu.turn_rate_page(page));
+                for i in 0..16 {
+                    let rect = menu.row(&l, i);
+                    if rect.h > 0. {
+                        assert!(rect.y >= 32. && rect.y + rect.h <= h && rect.h >= 24.);
+                        assert_eq!(menu.at(&l, rect.x + 1., rect.y + 1.), Some(i));
+                        seen.push(i);
+                    }
+                }
+            }
+            assert_eq!(seen, (0..16).collect::<Vec<_>>());
+            menu.rate_edge(false);
+            assert_eq!(menu.cursor, Some(0));
+            menu.step(-1);
+            assert_eq!(menu.cursor, Some(15));
+            menu.step(1);
+            assert_eq!(menu.cursor, Some(0));
+            menu.rate_edge(true);
+            assert!(menu.row(&l, 15).h > 0.);
+            s.menu = Some(menu);
+            assert!(s.blocks_wheel());
+            Layout::at_dpi(full, w, h, &s, dpi);
+        }
+    }
+}
+#[test]
+fn q74d_all_entries_reflect_real_rates() {
+    for (full, page, w) in [
+        (true, Page::Display, 920.),
+        (true, State::default().page, 1180.),
+        (false, Page::Display, 386.),
+    ] {
+        for (hz, list, enabled, lower) in [
+            (144, vec![60, 144], true, true),
+            (60, vec![60, 120], true, false),
+            (120, vec![120], false, false),
+            (144, vec![60, 120], false, false),
+            (0, vec![], false, false),
+        ] {
+            let mut s = State {
+                candidate: true,
+                page,
+                hz,
+                rates: list,
+                low: false,
+                ..Default::default()
+            };
+            let l = Layout::new(full, w, 850., &s);
+            assert_eq!(
+                l.area(Action::ChangeRate).w > 0.,
+                enabled,
+                "{full} {w} {hz}"
+            );
+            assert_eq!(l.area(Action::LowRefresh).w > 0., lower);
+            if enabled {
+                let rate = l.area(Action::ChangeRate);
+                assert!(
+                    l.cmd.iter().any(|c| matches!(c, Cmd::Icon(r, name)
+                    if name.starts_with("utility-chevron-")
+                        && rate.contains(r.x + r.w / 2., r.y + r.h / 2.))),
+                    "missing refresh rate chevron: {full} {page:?} {hz}"
+                );
+            }
+            s.details.hardware = openme_model::service::HardwareControl::Released;
+            s.low = true;
+            let l = Layout::new(full, w, 850., &s);
+            assert!(l.area(Action::ChangeRate).w == 0. && l.area(Action::LowRefresh).w > 0.);
+        }
+    }
+}

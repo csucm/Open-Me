@@ -1,0 +1,13 @@
+[package]
+name="openme-ipc"
+edition.workspace=true
+version.workspace=true
+publish.workspace=true
+license.workspace=true
+
+[dependencies]
+windows.workspace=true
+openme-protocol={path="../openme-protocol"}
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("candidate"))'] }

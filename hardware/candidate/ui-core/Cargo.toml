@@ -1,0 +1,15 @@
+[package]
+name = "openme-ui-core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+openme-model = { path = "../../shared/model" }
+windows = { workspace = true, features = ["implement", "Win32_System_Ole", "Win32_System_Variant"] }
+windows-core = "=0.58.0"
+taffy.workspace = true
+
+[lib]
+path="../../../crates/openme-ui-core/src/lib.rs"

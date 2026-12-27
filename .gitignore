@@ -12,24 +12,22 @@ ehthumbs.db
 *.user
 *.swp
 
-# Current Native build outputs and dependency caches
-**/bin/
-**/bin-*/
-**/obj/
+# Build outputs and dependency caches
 **/target/
+**/bin/
+**/obj/
+**/__pycache__/
+/build-out/
 /.build/
-native/app-*/
-native/core-proof/
-native/evidence/
-native/src/**/Generated Files/
-native/installer/FolderFilter.obj
-native/installer/FolderFilter.lib
-native/installer/FolderFilter.exp
-native/native-source-*.zip
-native/native-source-*.zip.sha256
-/Open-Revo-*-Setup-x64.exe
-/Open-Revo-*-Setup-x64.exe.sha256
-node_modules/
+/vendor/
+/hardware/vendor/
+/offline-source/
+installer/folder-filter/*.obj
+installer/folder-filter/*.lib
+installer/folder-filter/*.exp
+installer/folder-filter/*.dll
+/Open-Me-*-Setup-x64.exe
+/Open-Me-*-Setup-x64.exe.sha256
 
 # Local data, environment and temporary outputs
 .env
@@ -44,7 +42,3 @@ node_modules/
 **/diagnostics/
 .private/
 **/.private/
-decompiled/
-probe_scripts/
-
-# Build sources, licenses and the installer helper DLL stay trackable.

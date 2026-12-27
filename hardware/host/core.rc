@@ -1,0 +1,4 @@
+32512 ICON "../../crates/openme-ui-core/assets/Branding/App.ico"
+#define ROLE_FILE "OpenMe.Core.exe"
+#define ROLE_DESCRIPTION "Open-Me Core"
+#include "../../installer/version.rcinc"

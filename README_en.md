@@ -123,4 +123,4 @@ Open-Me is a community-maintained project derived from [OpenRevo](https://github
 
 Licensed under [GPL-3.0-or-later](LICENSE). Keep copyright and license notices and provide corresponding source code when redistributing as required by the license. Provided “as is”, without warranty to the extent permitted by law.
 
-[Changelog](CHANGELOG.md) · [Build guide](BUILDING.md) · [Plugin development](native/plugin-dev/README.md) · [Upstream credits](README.upstream.md)
+[Changelog](CHANGELOG.md) · [Build guide](BUILDING.md) · [Maintenance](MAINTENANCE.md) · [Upstream credits](README.upstream.md)

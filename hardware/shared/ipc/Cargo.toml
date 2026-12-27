@@ -1,0 +1,17 @@
+[package]
+name="openme-ipc"
+edition.workspace=true
+version.workspace=true
+publish.workspace=true
+license.workspace=true
+
+[features]
+default = ["candidate"]
+candidate = []
+
+[lib]
+path="../../../crates/openme-ipc/src/lib.rs"
+
+[dependencies]
+windows={workspace=true, features=["Win32_Devices_DeviceAndDriverInstallation","Win32_System_Registry"]}
+openme-protocol.workspace=true

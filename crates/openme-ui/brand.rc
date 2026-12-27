@@ -1,0 +1,9 @@
+1 24 "app.manifest"
+32512 ICON "../openme-ui-core/assets/Branding/App.ico"
+40001 RCDATA "../openme-ui-core/assets/Approved/LUCIDE-LICENSE.txt"
+40002 RCDATA "../openme-ui-core/assets/Nav/LUCIDE-LICENSE.txt"
+#ifdef OPENME_PRODUCT
+#define ROLE_FILE "OpenMe.UI.exe"
+#define ROLE_DESCRIPTION "Open-Me UI"
+#include "../../installer/version.rcinc"
+#endif

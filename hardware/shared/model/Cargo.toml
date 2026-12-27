@@ -1,0 +1,20 @@
+[package]
+name = "openme-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+
+[lib]
+doctest = false
+# Same source as the isolated workspace, compiled against the CoreBridge pins.
+path = "../../../crates/openme-model/src/lib.rs"
+test = false
+
+[features]
+default = ["board-limits"]
+board-limits = []
+
+[dependencies]
+serde.workspace = true

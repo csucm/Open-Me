@@ -116,7 +116,7 @@
 
 - **性能档位显示“未知”或无法切换**：请先检查供电状态与硬件接管状态。若刚从睡眠恢复，待系统稳定后再重新读取，避免反复强制切档。
 - **部分选项未开放或读数显示“—”**：同系列机型的硬件模具、固件及驱动存在差异。“—”表示无有效确认读数，不等同于零。更多说明参见[使用指南与常见问题](docs/README.md#常见问题)。
-- **问题反馈**：可在「设置与诊断 → 诊断与日志」导出脱敏诊断报告，确认不含个人敏感信息后，附带具体机型、软件版本与复现步骤前往 [Issues](https://github.com/csucm/Open-Me/issues/new/choose) 提交反馈。参见[反馈示例](native/DIAGNOSTICS.md)。
+- **问题反馈**：可在「设置与诊断 → 诊断与日志」导出脱敏诊断报告，确认不含个人敏感信息后，附带具体机型、软件版本与复现步骤前往 [Issues](https://github.com/csucm/Open-Me/issues/new/choose) 提交反馈。
 
 ## 关于项目
 
@@ -124,4 +124,4 @@ Open-Me 源自 [OpenRevo](https://github.com/faintonce/open-revo)，由社区独
 
 本项目按 [GPL-3.0-or-later](LICENSE) 许可协议开源。再分发时请保留版权与许可声明，并按许可证要求提供对应源码。软件在适用法律允许的范围内按“现状”提供，不作任何明示或默示担保。
 
-[版本记录](CHANGELOG.md) · [对应源码与构建](BUILDING.md) · [插件开发](native/plugin-dev/README.md) · [上游与致谢](README.upstream.md)
+[版本记录](CHANGELOG.md) · [构建指南](BUILDING.md) · [源码维护](MAINTENANCE.md) · [上游与致谢](README.upstream.md)

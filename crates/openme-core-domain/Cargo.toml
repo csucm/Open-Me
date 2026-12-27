@@ -1,0 +1,15 @@
+[package]
+name = "openme-core-domain"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+openme-model = { path = "../openme-model" }
+openme-protocol = { path = "../openme-protocol" }
+
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "openme-ui"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+openme-core-domain = { path = "../openme-core-domain" }
+windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }
+serde_json.workspace = true
+openme-ui-core = { path = "../openme-ui-core" }
+openme-protocol = { path = "../openme-protocol" }
+openme-ipc = { path = "../openme-ipc" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("candidate"))'] }

@@ -29,7 +29,7 @@
 ## 常见问题
 
 **为什么不能切换性能档？**
-查看是否插电、是否已接管，以及面板上显示的具体提示。读数为“未知”时，程序无法确认当前档位。先记录出现时间和触发动作，等设备稳定后重新读取。反复出现时请[导出诊断报告](../native/DIAGNOSTICS.md)。
+查看是否插电、是否已接管，以及面板上显示的具体提示。读数为“未知”时，程序无法确认当前档位。先记录出现时间和触发动作，等设备稳定后重新读取。反复出现时可在「设置与诊断 → 诊断与日志」导出脱敏诊断报告并[提交问题](https://github.com/csucm/Open-Me/issues/new/choose)。
 
 **为什么刷新率只有一档？**
 可选值取决于内屏、分辨率和驱动。只有一档时不显示下拉箭头。未确认当前值或可切换列表时，先在 Windows「设置 → 系统 → 显示 → 高级显示」核对内屏和刷新率。
@@ -45,4 +45,4 @@
 
 ## 更多资料
 
-[版本记录](../CHANGELOG.md) · [诊断与反馈](../native/DIAGNOSTICS.md) · [对应源码](https://github.com/csucm/Open-Me/releases) · [源码说明](../native/README.md)
+[版本记录](../CHANGELOG.md) · [构建指南](../BUILDING.md) · [源码维护](../MAINTENANCE.md) · [发布页](https://github.com/csucm/Open-Me/releases)

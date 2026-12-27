@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Version>0.7.5</Version>
+    <Product>Open-Me</Product>
+    <ApplicationIcon>..\..\crates\openme-ui-core\assets\Branding\App.ico</ApplicationIcon>
+    <AssemblyTitle>Open-Me Update</AssemblyTitle>
+    <Description>Open-Me Update</Description>
+    <PublishAot>true</PublishAot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs;GitHubChannel.cs;ReleaseTransfer.cs;OfflineTests.cs" />
+  </ItemGroup>
+</Project>
