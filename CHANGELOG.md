@@ -2,9 +2,24 @@
 
 [下载最新版本](https://github.com/csucm/Open-Me/releases/latest) · [使用指南](docs/README.md) · [0.7.5 界面预览](docs/previews/open-me-0.7.5/README.md)
 
+## [0.7.5](https://github.com/csucm/Open-Me/releases/tag/v0.7.5) · 2026-12-27
+
+0.7.5 是一次面向性能、硬件控制和日常交互的大更新。相较 0.7.4，本版进一步收紧了硬件能力判定，完善了独显直连与混合模式下的 GPU 功耗调校，加入了实体灯状态反馈，并继续减轻常驻 Core、Mini 和完整面板的资源占用。
+
+- 新增四档刷新间隔，可在 0.5、1、2、5 秒之间选择。
+- 新增记住 Mini 小面板位置，支持拖动松手后保存，并在退出和重启后恢复。
+- 新增群聊 1:1 二维码、赞助支持和诊断入口。
+- 新增真实连接核心和硬件接管状态显示。
+- 新增独显直连与混合模式统一 GPU 状态判据。
+- 新增自定义模式 GPU 功耗调校支持和自定义模式实体灯白色指示。
+- 优化常驻性能、面板切换、后台采样、托盘交互、刷新率、亮度、颜色和安装构建流程。
+- 修复独显直连下自定义模式 GPU 写入失败、实体灯颜色残留、连接状态静态显示、小面板位置恢复和 Windows 长路径问题。
+
+详细内容见[0.7.5 更新日志](docs/releases/0.7.5.md)和[GitHub 发布页](https://github.com/csucm/Open-Me/releases/tag/v0.7.5)。
+
 ## [0.7.4](https://github.com/csucm/Open-Me/releases/tag/native-v0.7.4)
 
-改进更新检查和覆盖升级，优化大小面板切换及白光背光显示，改善部分机型的信息读取。该版本安装包保留原名 `Open-Revo-0.7.4-Setup-x64.exe`。
+改进更新检查和覆盖升级，优化大小面板切换及白光背光显示，改善部分机型的信息读取。该版本安装包保留原名 Open-Revo-0.7.4-Setup-x64.exe。
 
 ## [0.7.3](https://github.com/csucm/Open-Me/releases/tag/native-v0.7.3)
 
@@ -28,7 +43,7 @@
 
 ## 仓库整理 · 2026-11-07
 
-原 Tauri/Web 工程、网页插件示例及旧构建流程保存在 [旧工程快照](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)，主分支聚焦 `native/`。补充 Native 构建和维护入口。当前 Native 文件、已发布 0.6.9 安装包及对应源码附件未变，不构成新软件版本。
+原 Tauri/Web 工程、网页插件示例及旧构建流程保存在 [旧工程快照](https://github.com/csucm/Open-Me/tree/f69b32709e5bdebed38c17c7f32ae12c39112733)，主分支聚焦 native/。补充 Native 构建和维护入口。当前 Native 文件、已发布 0.6.9 安装包及对应源码附件未变，不构成新软件版本。
 
 ## 0.6.9 · 2026-11-07
 
