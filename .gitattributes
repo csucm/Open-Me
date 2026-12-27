@@ -5,4 +5,17 @@ docs/** linguist-documentation
 # The active hardware core has maintained local patches. Keep it visible.
 native/src/OpenRevo.Upstream/** linguist-vendored=false
 
+# Exclude legacy 0.7.4 C# WinUI 3 / managed host directories from language statistics.
+native/src/OpenRevo.Checks/** linguist-vendored
+native/src/OpenRevo.Core/** linguist-vendored
+native/src/OpenRevo.Native/** linguist-vendored
+native/src/OpenRevo.PluginChecks/** linguist-vendored
+native/src/OpenRevo.PluginHost/** linguist-vendored
+native/src/OpenRevo.PluginSdk/** linguist-vendored
+native/src/OpenRevo.PluginWorker/** linguist-vendored
+native/src/OpenRevo.Resident/** linguist-vendored
+native/src/OpenRevo.ResidentPanel/** linguist-vendored
+native/src/OpenRevo.ResidentProtocol/** linguist-vendored
+
 # No text/eol/encoding filters: preserve the accepted source bytes.
+* -text
