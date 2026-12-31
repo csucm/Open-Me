@@ -1,4 +1,4 @@
-// OpenRevo - Auto Updater Checker & Dual-Source Race Engine
+// OpenRevo - Auto Updater Checker
 // Pure ASCII compliant
 
 use std::time::Duration;
@@ -6,7 +6,6 @@ use semver::Version;
 use super::types::{ReleaseManifest, UpdateCheckResult};
 
 pub const DEFAULT_GITHUB_URL: &str = "https://raw.githubusercontent.com/faintonce/open-revo/main/latest.json";
-pub const DEFAULT_GITEE_URL: &str = "https://gitee.com/faintonce/open-revo/raw/master/latest.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DistributionType {
@@ -49,56 +48,20 @@ pub fn create_http_agent(timeout_ms: u64) -> ureq::Agent {
     builder.build()
 }
 
-/// Single manifest fetch helper with timeout and branch fallback (master <-> main)
+/// Fetch the manifest from GitHub or the exact debug URL supplied by the caller.
 fn fetch_single_manifest(url: &str, timeout_ms: u64) -> Result<ReleaseManifest, String> {
-    let agent = create_http_agent(timeout_ms);
-
-    let try_fetch = |target: &str| -> Result<Option<ReleaseManifest>, String> {
-        let resp = match agent.get(target).call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(404, _)) => return Ok(None),
-            Err(e) => return Err(format!("Network request failed: {}", e)),
-        };
-
-        if resp.status() == 404 {
-            return Ok(None);
-        }
-
-        if resp.status() != 200 {
-            return Err(format!("Server returned HTTP {}", resp.status()));
-        }
-
-        resp.into_json::<ReleaseManifest>()
-            .map(Some)
-            .map_err(|e| format!("Failed to parse release manifest JSON: {}", e))
-    };
-
-    // 1. Primary attempt
-    if let Some(manifest) = try_fetch(url)? {
-        return Ok(manifest);
+    let resp = create_http_agent(timeout_ms)
+        .get(url)
+        .call()
+        .map_err(|e| format!("Network request failed: {}", e))?;
+    if resp.status() != 200 {
+        return Err(format!("Server returned HTTP {}", resp.status()));
     }
-
-    // 2. Branch fallback: master <-> main
-    let alt_url = if url.contains("/raw/master/") {
-        Some(url.replace("/raw/master/", "/raw/main/"))
-    } else if url.contains("/raw/main/") {
-        Some(url.replace("/raw/main/", "/raw/master/"))
-    } else {
-        None
-    };
-
-    if let Some(alt) = alt_url {
-        crate::log_info!("UPDATER", "URL 404 encountered, attempting alternative branch: {}", alt);
-        if let Some(manifest) = try_fetch(&alt)? {
-            return Ok(manifest);
-        }
-    }
-
-    Err(format!("Network request failed: {}: status code 404", url))
+    resp.into_json::<ReleaseManifest>()
+        .map_err(|e| format!("Failed to parse release manifest JSON: {}", e))
 }
 
-/// Dual-source race and fallback engine using lightweight threads & mpsc channel
-pub fn race_manifest_fetch_sync(
+fn fetch_manifest_sync(
     preferred_source: Option<&str>,
 ) -> Result<(String, ReleaseManifest), String> {
     // 1. Check local debug mock override (supports both http(s) URL and direct file path)
@@ -124,73 +87,14 @@ pub fn race_manifest_fetch_sync(
         }
     }
 
-    // 2. User explicit preference
-    if let Some(pref) = preferred_source {
-        match pref.to_lowercase().as_str() {
-            "gitee" => {
-                let m = fetch_single_manifest(DEFAULT_GITEE_URL, 5000)?;
-                return Ok(("gitee".to_string(), m));
-            }
-            "github" => {
-                let m = fetch_single_manifest(DEFAULT_GITHUB_URL, 5000)?;
-                return Ok(("github".to_string(), m));
-            }
-            _ => {}
-        }
-    }
-
-    // 3. Dual-source race: probe both simultaneously with 2000ms threshold
-    crate::log_info!("UPDATER", "Starting dual-source race between Gitee and GitHub via lightweight threads...");
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    let tx_gitee = tx.clone();
-    let tx_github = tx;
-
-    let _ = std::thread::Builder::new()
-        .name("updater-race-gitee".to_string())
-        .spawn(move || {
-            let res = fetch_single_manifest(DEFAULT_GITEE_URL, 2000);
-            let _ = tx_gitee.send(("gitee".to_string(), res));
-        });
-
-    let _ = std::thread::Builder::new()
-        .name("updater-race-github".to_string())
-        .spawn(move || {
-            let res = fetch_single_manifest(DEFAULT_GITHUB_URL, 2000);
-            let _ = tx_github.send(("github".to_string(), res));
-        });
-
-    // Wait for the first responder
-    let first = rx.recv_timeout(Duration::from_millis(2500))
-        .map_err(|_| "Dual-source probe timed out after 2500ms".to_string())?;
-
-    match first.1 {
-        Ok(m) => {
-            crate::log_info!("UPDATER", "{} responded first and succeeded!", first.0);
-            Ok((first.0, m))
-        }
-        Err(first_err) => {
-            let fallback_name = if first.0 == "gitee" { "github" } else { "gitee" };
-            crate::log_warn!("UPDATER", "{} fast probe failed ({}). Awaiting fallback {}...", first.0, first_err, fallback_name);
-            // Wait for the second responder
-            match rx.recv_timeout(Duration::from_millis(3000)) {
-                Ok((second_name, Ok(m))) => {
-                    crate::log_info!("UPDATER", "Fallback {} succeeded!", second_name);
-                    Ok((second_name, m))
-                }
-                Ok((second_name, Err(second_err))) => {
-                    Err(format!("Both sources failed: {} ({}), {} ({})", first.0, first_err, second_name, second_err))
-                }
-                Err(_) => {
-                    // Fallback to a single retry on the alternative with 5000ms
-                    let fallback_url = if first.0 == "gitee" { DEFAULT_GITHUB_URL } else { DEFAULT_GITEE_URL };
-                    crate::log_info!("UPDATER", "Retrying fallback {} with extended 5000ms timeout...", fallback_name);
-                    let m = fetch_single_manifest(fallback_url, 5000)?;
-                    Ok((fallback_name.to_string(), m))
-                }
-            }
-        }
-    }
+    // The legacy preference only selects a release asset, never a manifest endpoint.
+    let manifest = fetch_single_manifest(DEFAULT_GITHUB_URL, 5000)?;
+    let source = if preferred_source.is_some_and(|s| s.eq_ignore_ascii_case("gitee")) {
+        "gitee"
+    } else {
+        "github"
+    };
+    Ok((source.to_string(), manifest))
 }
 
 /// Checks whether an update is available based strictly on SemVer
@@ -213,7 +117,7 @@ pub fn evaluate_update(
 }
 
 fn check_for_updates_sync(preferred_source: Option<&str>) -> Result<UpdateCheckResult, String> {
-    let (chosen_source, manifest) = race_manifest_fetch_sync(preferred_source)?;
+    let (chosen_source, manifest) = fetch_manifest_sync(preferred_source)?;
 
     let local_version = env!("CARGO_PKG_VERSION");
     let local_commit = option_env!("OPENREVO_GIT_COMMIT").unwrap_or("");
