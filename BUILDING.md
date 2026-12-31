@@ -1,8 +1,8 @@
-# Open-Me 构建指南 · 0.7.5 源码
+# Open-Me 构建指南 · 0.7.7 源码
 
 只想使用软件？请直接前往 [最新发布页](https://github.com/csucm/Open-Me/releases/latest) 下载 `Setup-x64.exe` 安装包。
 
-Open-Me 0.7.5 采用纯 Rust + Windows 原生图形栈（Win32 / Direct3D 11 / Direct2D / DirectComposition / Taffy）实现主程序与常驻硬件核心，并配合少量 C# 辅助程序（启动器、更新器）与 Inno Setup 打包。
+Open-Me 0.7.7 采用纯 Rust + Windows 原生图形栈（Win32 / Direct3D 11 / Direct2D / DirectComposition / Taffy）实现主程序、常驻硬件核心与独立更新器，并配合轻量 C# 启动助手与 Inno Setup 打包。
 
 ## 仓库目录结构
 
@@ -10,16 +10,15 @@ Open-Me 0.7.5 采用纯 Rust + Windows 原生图形栈（Win32 / Direct3D 11 / D
 - `hardware/`：生产硬件常驻核工作区（`openme-core-hardware`，打包后为 `OpenMe.Core.exe`）与受限只读传感库（`restricted-readonly`）。
 - `hardware/candidate/`：生产候选 UI 工作区（`openme-ui`，打包后为 `OpenMe.UI.exe`，编译期禁止链接完整硬件或领域写模块）。
 - `upstream/`：本地维护的 `OpenRevo.Upstream`（硬件底层库 `openrevo-core` 与声明式机型清单）与 `OpenRevo.Readonly`（受限只读传感实现）。
-- `installer/`：Windows 启动助手（`Launcher.cs`、`InstallLocation.cs`、`Upgrade.cs`）、独立 GitHub 更新器（`updater/`）、安装器目录筛选源码（`folder-filter/`）与 Inno Setup 脚本（`OpenMe.iss`）。
+- `installer/`：Windows 启动助手（`Launcher.cs`、`InstallLocation.cs`、`Upgrade.cs`）、独立纯 Rust 更新器工作区（`updater/`）、安装器目录筛选源码（`folder-filter/`）、统一版本资源（`version.rcinc`）与 Inno Setup 脚本（`OpenMe.iss`）。
 
 ## 构建环境要求
 
 - **操作系统**：Windows 10 2004（19041）或 Windows 11 x64
 - **Rust 工具链**：MSVC x64（`x86_64-pc-windows-msvc`）与 Cargo
-- **Visual Studio C++ Build Tools**：包含 x64 / x86 MSVC 工具集与 Windows 10/11 SDK
+- **Visual Studio C++ Build Tools**：包含 x64 / x86 MSVC 工具集与 Windows 10/11 SDK（含 `rc.exe`）
 - **可选（仅打包安装程序时需要）**：
   - .NET Framework 4.x `csc.exe`（编译轻量启动器 `OpenMe.exe`）
-  - .NET 10 SDK（Native AOT 编译更新器 `installer/updater/OpenMe.Update.csproj`）
   - Inno Setup 6/7（`ISCC.exe`）
 
 ## 构建命令
@@ -57,11 +56,13 @@ cargo test --manifest-path hardware/candidate/Cargo.toml --workspace --release -
    ```powershell
    & .\installer\folder-filter\build-filter.ps1
    ```
-2. 发布独立更新器（Native AOT）：
+2. 构建独立纯 Rust 更新器（需提供 32 位小写十六进制 `OPENME_PACKAGE_BUILD` 构建标识）：
    ```powershell
-   dotnet publish installer/updater/OpenMe.Update.csproj -r win-x64 -c Release
+   $env:OPENME_PACKAGE_BUILD = '00000000000000000000000000000000'
+   cargo build --manifest-path installer/updater/Cargo.toml --release --target x86_64-pc-windows-msvc
+   cargo test --manifest-path installer/updater/Cargo.toml --release --target x86_64-pc-windows-msvc
    ```
-3. 使用配对脚本整理 `Runtime/`（含 `OpenMe.Core.exe`、`OpenMe.UI.exe`、`pair.sha256`、`manifest.json`）后，通过 Inno Setup 编译 `installer/OpenMe.iss` 生成 `Open-Me-0.7.5-Setup-x64.exe`。
+3. 使用配对脚本整理 `Runtime/`（含 `OpenMe.Core.exe`、`OpenMe.UI.exe`、`pair.sha256`、`manifest.json`）后，通过 Inno Setup 编译 `installer/OpenMe.iss` 生成 `Open-Me-0.7.7-Setup-x64.exe`。
 
 ## 安全边界说明
 

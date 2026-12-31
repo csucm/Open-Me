@@ -20,6 +20,7 @@ mod telemetry;
 pub enum Event {
     Tray(Revision),
     Osd(usize, ResidentPrefs),
+    TurboOsd(openme_model::TurboSubmode),
     TestOsd,
     Feature(&'static str, bool),
     PanelClosed,
@@ -87,6 +88,9 @@ pub(crate) fn earliest<const N: usize>(
 }
 
 pub trait System {
+    fn ac_online(&self) -> Option<bool> {
+        None
+    }
     fn screen_pending(&self) -> bool {
         false
     }
@@ -95,6 +99,9 @@ pub trait System {
     }
     fn poll_open(&mut self) -> Option<OpenResult> {
         Some(OpenResult::Failed)
+    }
+    fn update_preparing(&self) -> bool {
+        false
     }
     fn update_active(&self) -> bool {
         false
@@ -144,6 +151,9 @@ pub struct Runtime<B: Backend, S: System> {
     policy: Policy,
     update: bool,
     stopping: bool,
+    pub(crate) fence: crate::tray::SessionFence,
+    session_stamp: usize,
+    last_office: Option<(bool, bool)>,
     storage_offer: Option<(Revision, u64)>,
     opening: Option<OpenTarget>,
     pub(crate) display: Option<crate::platform::lcd::Shared>,
@@ -155,6 +165,7 @@ pub struct Runtime<B: Backend, S: System> {
     pending_write: Option<openme_core_domain::PendingDisplay>,
     brightness_pending: bool,
     charge_pending: bool,
+    charge_plug_seen: bool,
     rates_due: Option<std::time::Instant>,
     power_stable_at: Option<std::time::Instant>,
     sleep_mode: Option<(usize, bool)>,
@@ -216,6 +227,9 @@ impl<B: Backend, S: System> Runtime<B, S> {
             policy: Policy::default(),
             update: false,
             stopping: false,
+            fence: Default::default(),
+            session_stamp: 0,
+            last_office: None,
             storage_offer: None,
             opening: None,
             display: None,
@@ -226,6 +240,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
             pending_write: None,
             brightness_pending: false,
             charge_pending: false,
+            charge_plug_seen: false,
             rates_due: None,
             power_stable_at: None,
             sleep_mode: None,
@@ -266,7 +281,9 @@ impl<B: Backend, S: System> Runtime<B, S> {
             if s.fans == FanTopology::Unknown {
                 audit.record(Op::FanDetection, Status::Unknown);
             }
-            if !s.switching.status.confirmed() {
+            if s.switching.status == openme_protocol::GpuStatus::PanelOnly {
+                audit.record(Op::GpuDetection, Status::ReadOnly);
+            } else if !s.switching.status.confirmed() {
                 audit.record(Op::GpuDetection, Status::Unknown);
             }
             if s.brightness < 0 {
@@ -445,12 +462,73 @@ impl<B: Backend, S: System> Runtime<B, S> {
     fn released(&self) -> bool {
         self.core.as_ref().is_some_and(|c| c.current().released())
     }
+    fn exit_trace(&self, kind: diagnostics::ExitKind) -> diagnostics::ExitTrace {
+        let active = self
+            .current()
+            .ok()
+            .filter(|s| !s.declarative && !s.released());
+        diagnostics::ExitTrace {
+            kind,
+            sleep_office_enabled: active.and_then(|s| s.power.supply[3].enabled),
+            last_sleep_office_attempted: self.last_office.map(|v| v.0),
+            last_sleep_office_confirmed: self
+                .last_office
+                .and_then(|(attempted, ok)| attempted.then_some(ok)),
+            ap_owned_before: active
+                .and_then(|_| self.audit.as_ref())
+                .and_then(|a| a.native.try_borrow().ok().map(|t| t.ap_exist_owned)),
+            return_key_called: false,
+            shutdown_recorded: false,
+        }
+    }
+    pub(crate) fn sync_session(&mut self) {
+        use diagnostics::ExitKind::*;
+        let stamp = self.fence.stamp();
+        if stamp == self.session_stamp {
+            return;
+        }
+        self.session_stamp = stamp;
+        self.telemetry = Default::default();
+        // A complete query/cancel cycle can pass while the actor is busy.
+        // Drop old policy work even if we missed the frozen interval.
+        self.keys.clear_pending();
+        self.charge_pending = false;
+        self.rates_due = None;
+        self.power_stable_at = None;
+        self.wake_due = None;
+        self.sleep_mode = None;
+        self.reread_level = false;
+        let kind = if self.fence.ended() {
+            EndSession
+        } else if self.fence.stopped() {
+            Stop
+        } else if self.fence.frozen() {
+            Query
+        } else {
+            Cancelled
+        };
+        self.record(Op::Exit(self.exit_trace(kind)), Status::ReadOnly);
+    }
+    fn writes_frozen(&self) -> bool {
+        self.stopping || !self.fence.accepts(self.session_stamp)
+    }
+    fn preparing_blocks(&self, command: &Command) -> bool {
+        // Existing trials must remain confirmable and reversible while the helper waits.
+        self.writes_frozen()
+            || self.sys.update_preparing()
+                && !matches!(
+                    command,
+                    Command::ConfirmRefresh { .. } | Command::RestoreRefresh { .. }
+                )
+    }
     fn control_blocked(&self) -> bool {
+        self.sys.update_active() || self.update_conflict()
+    }
+    pub(crate) fn update_conflict(&self) -> bool {
         self.sleeping
             || self.wake_due.is_some()
-            || self.stopping
+            || self.writes_frozen()
             || self.update
-            || self.sys.update_active()
             || self.sys.repair_active()
             || self.sys.screen_pending()
             || self.charge_pending
@@ -496,12 +574,31 @@ impl<B: Backend, S: System> Runtime<B, S> {
         }
         let lease = self.lease;
         let wake = WakeSequence(self.wake.0.max(1));
+        // Observe the original request before silent preparation becomes Mode(2).
+        // This Windows observation is never a power grant for the EC transaction.
+        let requested = match &msg {
+            Wire::Request(r) => match r.command {
+                Command::Mode(n @ 0..=2) => Some(n as u8),
+                Command::TurboSubmode { .. } | Command::PrepareCustomTurbo => Some(2),
+                Command::ApplyCpuFans { .. } | Command::ApplyTuning(_) => Some(3),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(target) = requested {
+            self.diagnostics.probes.last_mode_request = Some(diagnostics::ModeRequest {
+                rel_ms: self.diagnostics.elapsed_ms(),
+                target,
+                ac_online: self.sys.ac_online(),
+                outcome: diagnostics::ResultCode::Failed,
+            });
+        }
         let handoff =
             matches!(&msg, Wire::Request(r) if matches!(r.command, Command::Hardware { .. }));
         let crossed = matches!(&msg, Wire::Request(r) if self.core.as_ref().is_some_and(|c| c.display_race(r.revision)));
         if !crossed
             && ((handoff && self.control_blocked())
-                || matches!(&msg, Wire::Request(r) if self.repair_blocks(&r.command)))
+                || matches!(&msg, Wire::Request(r) if self.preparing_blocks(&r.command) || self.repair_blocks(&r.command)))
         {
             let Wire::Request(r) = msg else {
                 unreachable!()
@@ -512,24 +609,37 @@ impl<B: Backend, S: System> Runtime<B, S> {
                 reply.message = Some("仍有设备操作或保护待确认，请完成后重试".into());
             }
             self.record(op, Status::Busy);
+            if requested.is_some() {
+                if let Some(last) = &mut self.diagnostics.probes.last_mode_request {
+                    last.outcome = diagnostics::ResultCode::Busy;
+                }
+            }
             return Ok(Wire::Receipt(reply));
         }
         // Capture intent before silent turbo preparation becomes Mode(2).
-        let leaving_custom = matches!(&msg, Wire::Request(r) if matches!(r.command, Command::Mode(0..=2)))
+        let leaving_custom = matches!(&msg, Wire::Request(r) if matches!(r.command, Command::Mode(0..=2) | Command::TurboSubmode { .. }))
             && self.current()?.mode == 3
             && !self.sleeping;
         let notice = match &mut msg {
             Wire::Request(r) => match r.command {
                 Command::TestOsd => Some(Event::TestOsd),
-                Command::PrepareCustomTurbo if !self.current()?.declarative => {
+                Command::PrepareCustomTurbo
+                    if !self.current()?.declarative && !self.current()?.tuning_read_only() =>
+                {
                     // Keep the request id, revision, mode audit and tray update.
-                    r.command = Command::Mode(2);
+                    if !self.current()?.turbo_submode.supported && !self.current()?.linked_fans_only
+                    {
+                        r.command = Command::Mode(2);
+                    }
                     None
                 }
                 Command::ApplyCpuFans { .. } => {
                     Some(Event::Osd(3, self.current()?.options.resident))
                 }
                 Command::Mode(i @ 0..=2) => Some(Event::Osd(i, self.current()?.options.resident)),
+                Command::TurboSubmode { .. } => {
+                    Some(Event::Osd(2, self.current()?.options.resident))
+                }
                 Command::Toggle(i @ (0..=4 | 6 | 7)) => Some(Event::Feature(
                     [
                         "touchpad",
@@ -558,16 +668,24 @@ impl<B: Backend, S: System> Runtime<B, S> {
             Wire::Request(r) => Some(Op::command(&r.command)),
             _ => None,
         };
-        let mode = matches!(&msg, Wire::Request(r) if matches!(r.command, Command::Mode(0..=2)));
+        let mode = matches!(&msg, Wire::Request(r) if matches!(r.command, Command::Mode(0..=2) | Command::TurboSubmode { .. } | Command::PrepareCustomTurbo));
         let overrides_wake = matches!(&msg, Wire::Request(r) if matches!(r.command,
-            Command::Mode(_) | Command::ApplyCpuFans { .. } | Command::Manage { .. }
+            Command::Mode(_) | Command::TurboSubmode { .. } | Command::PrepareCustomTurbo | Command::ApplyCpuFans { .. } | Command::Manage { .. }
             | Command::Toggle(6) | Command::ApplyTuning(_)));
         let diagnostics = &self.diagnostics;
         let audit = self.audit.as_ref();
         let core = self.core.as_mut().ok_or("host closed")?;
+        let sys = &self.sys;
         let mut result = core.dispatch_with_diagnostics(lease, wake, msg, |snapshot, part| {
-            diagnostics.page(snapshot, part, audit)
+            diagnostics.page_on_power(snapshot, part, audit, sys.ac_online())
         });
+        if let (Some(_), Ok(Wire::Receipt(r)), Some(last)) = (
+            requested,
+            &result,
+            &mut self.diagnostics.probes.last_mode_request,
+        ) {
+            last.outcome = crate::diagnostics::event(0, Op::Mode, r.outcome.into(), 0).outcome;
+        }
         if matches!(result, Ok(Wire::Receipt(_))) {
             self.diagnostics.configure(core.current().options.panel);
             if handoff && matches!(&result,Ok(Wire::Receipt(r)) if r.snapshot.is_some()) {
@@ -583,7 +701,12 @@ impl<B: Backend, S: System> Runtime<B, S> {
         // Settle on the same owner before publishing the mode or ending the
         // transaction. Silent preparation may only use an already awake GPU.
         if let Ok(Wire::Receipt(r)) = &mut result {
-            if mode && r.outcome == Outcome::ReadbackConfirmed && self.core()?.owns_clocks() {
+            let main_confirmed = r.outcome == Outcome::ReadbackConfirmed
+                || (r.outcome == Outcome::Unknown
+                    && r.snapshot.as_ref().is_some_and(|s| {
+                        s.mode == 2 && !s.mode_pending && s.turbo_submode.pending
+                    }));
+            if mode && main_confirmed && self.core()?.owns_clocks() {
                 let restored = self.restore_clocks(leaving_custom);
                 if !restored || r.message.is_none() {
                     r.message = Some(
@@ -653,6 +776,8 @@ impl<B: Backend, S: System> Runtime<B, S> {
                                 },
                                 Status::Unknown,
                             );
+                        }
+                        if t.recovery != 0 {
                             self.record(
                                 Op::CoolingRecovery,
                                 if t.recovery == 1 {
@@ -682,6 +807,10 @@ impl<B: Backend, S: System> Runtime<B, S> {
         }
         if let Some(event) = notice {
             if self.current()?.toggles[5] && event.confirmed_by(&reply) {
+                let event = match (event, self.current()?.turbo_submode.active) {
+                    (Event::Osd(2, _), Some(v)) => Event::TurboOsd(v),
+                    _ => event,
+                };
                 self.sys.event(event)
             }
         }
@@ -834,6 +963,15 @@ impl<B: Backend, S: System> Runtime<B, S> {
         if let Wire::Community(op) = wire {
             return self.community_request(op);
         }
+        // Cover asynchronous brightness and GPU requests before they bypass dispatch.
+        if matches!(&wire, Wire::Request(r) if self.preparing_blocks(&r.command)) {
+            let Wire::Request(req) = wire else {
+                unreachable!()
+            };
+            let lease = self.lease;
+            let reply = self.core()?.busy_operation(lease, req)?;
+            return self.emit(Wire::Receipt(reply));
+        }
         // A timed-out stage can still be inside firmware. A new panel
         // must not interleave hardware commands until the worker is joined.
         if self.sleeping
@@ -906,7 +1044,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
                 let pending = self.core()?.begin_display(lease, request)?;
                 self.drain.accept(self.drain.reserve()?)?;
                 self.pending_write = Some(pending);
-                if !slot.borrow_mut().start(Some(value)) {
+                if self.writes_frozen() || !slot.borrow_mut().start(Some(value)) {
                     return self.finish_display();
                 }
                 return Ok(());
@@ -928,7 +1066,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
             self.emit(Wire::Snapshot(self.current()?.clone()))?;
         }
         if self.brightness_pending
-            && !self.stopping
+            && !self.writes_frozen()
             && matches!(self.phase, Phase::Panel | Phase::Idle)
         {
             self.refresh_display()?;
@@ -949,18 +1087,27 @@ impl<B: Backend, S: System> Runtime<B, S> {
         Ok(expired)
     }
     pub(crate) fn schedule_charge_sync(&mut self) {
-        if self.current().is_ok_and(|s| s.declarative) || self.released() {
+        if self.writes_frozen() || self.current().is_ok_and(|s| s.declarative) || self.released() {
             return;
         }
         self.charge_pending = true;
     }
     fn sync_charge_if_idle(&mut self) -> PanelResult {
         if self.charge_pending && self.rates_ready() {
+            // A foreground click may have overtaken a queued supply event.
+            // Leave its 2s/7s observation and generation intact.
+            if self.core()?.charge_deadline().is_some() {
+                self.charge_pending = false;
+                return Ok(());
+            }
             if self.idle() {
                 self.prepare_idle()?
             }
             // Consume before I/O. A failure is not a new resume notification.
             self.charge_pending = false;
+            if self.writes_frozen() {
+                return Ok(());
+            }
             let changed = self.core()?.sync_charge()?;
             self.record(Op::ChargeSync, Status::Ok);
             if changed {
@@ -1008,7 +1155,11 @@ impl<B: Backend, S: System> Runtime<B, S> {
         if self.released() {
             return Ok(());
         }
-        if !self.idle() || self.gpu_busy() || self.repair_blocks(&command) {
+        if !self.idle()
+            || self.gpu_busy()
+            || self.preparing_blocks(&command)
+            || self.repair_blocks(&command)
+        {
             return Ok(());
         }
         if command.balance_before_igpu(self.current()?) {
@@ -1062,12 +1213,13 @@ impl<B: Backend, S: System> Runtime<B, S> {
         }
         self.pending_gpu = true;
         self.pending_op = Some(Op::command(&command));
-        let started = self
-            .gpu
-            .as_ref()
-            .ok_or("missing GPU slot")?
-            .borrow_mut()
-            .start(command, self.current()?);
+        let started = !self.writes_frozen()
+            && self
+                .gpu
+                .as_ref()
+                .ok_or("missing GPU slot")?
+                .borrow_mut()
+                .start(command, self.current()?);
         if !started {
             return self.finish_display();
         }
@@ -1078,7 +1230,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
             return false;
         }
         !self.gpu_busy()
-            && !self.stopping
+            && !self.writes_frozen()
             && !self.sleeping
             && self.pending_write.is_none()
             && matches!(self.phase, Phase::Panel | Phase::Idle)
@@ -1122,7 +1274,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
             return false;
         }
         !self.gpu_busy()
-            && !self.stopping
+            && !self.writes_frozen()
             && !self.sleeping
             && !self.reread_level
             && (self.rotate_idle || self.core.as_ref().is_some_and(|c| !c.display_reserved()))
@@ -1242,7 +1394,17 @@ impl<B: Backend, S: System> Runtime<B, S> {
             self.prepare_idle()?;
         }
         let before = self.current()?.revision;
+        if self.writes_frozen() {
+            return Ok(());
+        }
         let confirmed = self.core()?.wake_mode(applied)?;
+        if confirmed
+            && mode <= 2
+            && self.current()?.turbo_submode.supported
+            && self.current()?.mode == mode
+        {
+            self.core()?.refresh_turbo(true)?;
+        }
         self.record(
             Op::ResumeMode,
             if confirmed {
@@ -1260,10 +1422,32 @@ impl<B: Backend, S: System> Runtime<B, S> {
         Ok(())
     }
     pub(crate) fn poll_display(&mut self) -> PanelResult {
+        self.sync_session();
+        if self.writes_frozen() {
+            self.interrupt_pending()?;
+        }
         if let Some(gpu) = self.gpu.clone() {
             let ready = gpu.borrow_mut().poll(std::time::Instant::now())?;
             if ready {
-                self.finish_display()?;
+                let checked = gpu.borrow_mut().finish_panel_check();
+                if let Some(result) = checked {
+                    if let Some(epoch) = result {
+                        if !self.sleeping
+                            && !self.writes_frozen()
+                            && matches!(self.phase, Phase::Panel | Phase::Idle)
+                            && self.core()?.renew_panel(epoch)?
+                        {
+                            self.sys.event(Event::Tray(self.current()?.revision));
+                            if self.phase == Phase::Panel {
+                                self.emit(Wire::Snapshot(self.current()?.clone()))?;
+                            }
+                        } else {
+                            gpu.borrow_mut().withdraw();
+                        }
+                    }
+                } else {
+                    self.finish_display()?;
+                }
             }
             if self.gpu_busy() {
                 return Ok(());
@@ -1313,6 +1497,9 @@ impl<B: Backend, S: System> Runtime<B, S> {
             }
             let before = self.current()?.revision;
             self.power_stable_at = None;
+            if self.writes_frozen() {
+                return Ok(());
+            }
             self.rates_due = self.core()?.evaluate_display()?;
             if self.current()?.revision != before {
                 self.reread_level = true;
@@ -1324,6 +1511,11 @@ impl<B: Backend, S: System> Runtime<B, S> {
             if self.reread_level {
                 slot.borrow_mut().invalidate();
                 self.reread_level = false;
+            }
+        }
+        if self.gpu_available() && !self.mode_changes_blocked() {
+            if let Some(gpu) = &self.gpu {
+                gpu.borrow_mut().start_panel_check(self.current()?);
             }
         }
         if self.can_refresh() {
@@ -1342,7 +1534,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
     }
     // Only the active internal display level is observed. Do not run the legacy mode policy.
     fn refresh_display(&mut self) -> PanelResult {
-        if self.stopping || self.sleeping {
+        if self.writes_frozen() || self.sleeping {
             return Ok(());
         }
         if self.phase == Phase::Draining {
@@ -1374,7 +1566,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
         Ok(status)
     }
     pub fn press(&mut self, generation: u64, ms: u64) -> Press {
-        if self.stopping || self.released() {
+        if self.writes_frozen() || self.released() {
             return Press::Obsolete;
         }
         self.keys.press(generation, ms)
@@ -1386,17 +1578,92 @@ impl<B: Backend, S: System> Runtime<B, S> {
         &mut self,
         generation: u64,
         ms: u64,
-        available: [bool; 3],
+        mut available: [bool; 3],
+        online: impl FnOnce() -> Option<bool>,
     ) -> Checked<Option<Receipt>> {
-        if self.released() || self.current()?.mode_unknown() {
-            return Ok(None);
+        // Consume even a blocked press. Never replay it after a trial, a
+        // power transition or a reconnect.
+        let s = self.current()?;
+        let current = if s.mode_pending || s.mode_unknown() {
+            openme_model::MODE_UNKNOWN
+        } else {
+            s.mode
+        };
+        let blocked = self.writes_frozen()
+            || self.sleeping
+            || self.mode_changes_blocked()
+            || self.tray_pending
+            || self.opening.is_some()
+            || self.pending_write.is_some()
+            || self.gpu_busy()
+            || !matches!(self.phase, Phase::Idle | Phase::Panel)
+            || s.trial.is_some()
+            || s.released()
+            || s.declarative;
+        use diagnostics::{KeyDispatch, ModeKeyReport};
+        let check_turbo = !blocked && available[2] && current == 1;
+        let ac_online = if check_turbo {
+            online()
+        } else {
+            self.sys.ac_online()
+        };
+        let mut key = ModeKeyReport {
+            rel_ms: self.diagnostics.elapsed_ms(),
+            ac_online,
+            target: None,
+            dispatch: if blocked {
+                KeyDispatch::Busy
+            } else {
+                KeyDispatch::NoTarget
+            },
+        };
+        if blocked {
+            available = [false; 3];
+        } else if check_turbo {
+            // The board still rechecks the power source and EC adapter bit.
+            available[2] = match ac_online {
+                Some(true) => true,
+                Some(false) => s.options.battery_performance,
+                None => false,
+            };
         }
-        let current = self.current()?.mode;
         let Some(q) = self.keys.take(generation, ms, current, available) else {
+            self.diagnostics.probes.last_mode_key = Some(key);
+            self.record(
+                Op::ModeListener,
+                if blocked {
+                    Status::Busy
+                } else {
+                    Status::ReadOnly
+                },
+            );
             return Ok(None);
         };
-        let r = self.quick(q)?;
-        Ok(Some(r))
+        if let Quick::Mode(n) = q {
+            key.target = Some(n as u8);
+        }
+        let s = self.current()?;
+        if !q.command(s).is_ok_and(|c| c.candidate_for(s)) {
+            key.dispatch = KeyDispatch::Rejected;
+            self.diagnostics.probes.last_mode_key = Some(key);
+            self.record(Op::ModeListener, Status::Rejected);
+            return Ok(None);
+        }
+        if self.phase == Phase::Panel {
+            // The attached UI owns the next request ID and revision. Reuse
+            // the tray handshake instead of writing behind its snapshot.
+            self.panel(|rt| rt.desktop(Desktop::Run(q)))?;
+            key.dispatch = if self.tray_pending {
+                KeyDispatch::Forwarded
+            } else {
+                KeyDispatch::Rejected
+            };
+            self.diagnostics.probes.last_mode_key = Some(key);
+            return Ok(None);
+        }
+        key.dispatch = KeyDispatch::Resident;
+        self.diagnostics.probes.last_mode_key = Some(key);
+        self.quick(q).map(Some)
     }
     fn prepare_idle(&mut self) -> Checked<()> {
         // Use a private, fresh generation after ExitAck. No old peer may
@@ -1440,21 +1707,25 @@ impl<B: Backend, S: System> Runtime<B, S> {
     pub(crate) fn stopping(&self) -> bool {
         self.stopping
     }
+    fn interrupt_pending(&mut self) -> PanelResult {
+        if self.pending_write.is_some() {
+            if self.pending_gpu {
+                self.gpu
+                    .as_ref()
+                    .ok_or("missing GPU slot")?
+                    .borrow_mut()
+                    .cancel();
+            } else if let Some(slot) = &self.display {
+                slot.borrow_mut().interrupt();
+            }
+            self.finish_display()?;
+        }
+        Ok(())
+    }
     pub(crate) fn shutdown(&mut self) -> PanelResult {
         if !self.stopping {
             self.halt();
-            if self.pending_write.is_some() {
-                if self.pending_gpu {
-                    self.gpu
-                        .as_ref()
-                        .ok_or("missing GPU slot")?
-                        .borrow_mut()
-                        .cancel();
-                } else if let Some(slot) = &self.display {
-                    slot.borrow_mut().interrupt();
-                }
-                self.finish_display()?;
-            }
+            self.interrupt_pending()?;
             if self.phase == Phase::Panel {
                 self.emit(Wire::Desktop(Desktop::Shutdown))?
             }
@@ -1462,7 +1733,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
         Ok(())
     }
     pub(crate) fn desktop(&mut self, e: Desktop) -> PanelResult {
-        if self.phase == Phase::Panel && !self.stopping && !self.tray_pending {
+        if self.phase == Phase::Panel && !self.writes_frozen() && !self.tray_pending {
             self.tray_pending = matches!(e, Desktop::Run(_));
             if self.tray_pending {
                 self.tray_error = false;
@@ -1473,6 +1744,8 @@ impl<B: Backend, S: System> Runtime<B, S> {
     }
     pub fn halt(&mut self) {
         if !self.stopping {
+            self.fence.stop(false);
+            self.sync_session();
             if let Some(c) = &mut self.core {
                 c.cancel_charge_effect();
             }
@@ -1528,13 +1801,25 @@ impl<B: Backend, S: System> Runtime<B, S> {
         // Preserve the old no-write boundary on display or worker failure.
         let clocks_ok =
             normal_exit || self.released() || (first_err.is_none() && self.restore_clocks(false));
+        let mut trace = self.exit_trace(if !normal_exit {
+            diagnostics::ExitKind::Abort
+        } else if self.fence.ended() {
+            diagnostics::ExitKind::EndSession
+        } else {
+            diagnostics::ExitKind::Stop
+        });
         if let Some(mut core) = self.core.take() {
             let revoke_err = core.revoke().err();
+            if normal_exit {
+                core.return_mode_key();
+                trace.return_key_called = true;
+            }
             first_err = first_err.or(revoke_err);
             drop(core);
             self.phase = Phase::Closed;
             self.sys.event(Event::Released);
             if let Some(mut audit) = self.audit.take() {
+                audit.record(Op::Exit(trace), Status::Ok);
                 audit.record(
                     Op::Shutdown,
                     if first_err.is_some() {

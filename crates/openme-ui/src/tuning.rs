@@ -280,6 +280,33 @@ impl App {
     }
 
     pub(super) async unsafe fn tune_action(&mut self, op: TuneAction) -> Result<()> {
+        #[cfg(feature = "candidate")]
+        if op == Reacquire {
+            if self.active != 1 || !self.state.can_reacquire_tuning() || self.motion.is_some() {
+                return Ok(());
+            }
+            if link::busy(&mut self.host) {
+                self.state.notice = Some("正在读取设备，请稍后重试");
+                return self.render(1);
+            }
+            let snapshot = self.host.session.snapshot();
+            if snapshot.released() || !snapshot.native_modes || !snapshot.mode_unknown() {
+                return self.render(1);
+            }
+            let cmd = Command::Hardware {
+                active: true,
+                expected: snapshot.revision,
+            };
+            if self.change_control(cmd).await {
+                self.state.focus = Action::Tuning(Read);
+                if self.state.tuning_read_only() {
+                    self.state.notice = Some("仍无法确认硬件档位，调校保持只读");
+                }
+                self.tuning_read_pending = true;
+                self.read_presented_tuning(false).await?;
+            }
+            return self.render(1);
+        }
         if self.state.candidate && self.active == 1 && self.state.page == Page::Tuning && op == Read
         {
             return self.read_presented_tuning(true).await;
@@ -470,7 +497,7 @@ impl App {
                     }
                 }
             }
-            More | Presets | Confirm => (),
+            More | Presets | Confirm | Reacquire => (),
         }
         self.render(1)
     }

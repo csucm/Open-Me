@@ -6,7 +6,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
     pub(super) fn manage_native_plugins(&mut self, op: NativePluginOp) -> PanelResult {
         let revision = self.current()?.revision;
         let result = if self.phase != Phase::Panel
-            || self.stopping
+            || self.writes_frozen()
             || self.sleeping
             || self.pending_write.is_some()
             || self.gpu_busy()
@@ -44,7 +44,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
         let s = self.current()?;
         let revision = s.revision;
         let result = if self.phase != Phase::Panel
-            || self.stopping
+            || self.writes_frozen()
             || self.pending_write.is_some()
             || self.sleeping
             || self.wake_due.is_some()
@@ -78,7 +78,12 @@ impl<B: Backend, S: System> Runtime<B, S> {
         self.emit(Wire::StorageState(result))
     }
     pub(crate) fn mode_changes_blocked(&self) -> bool {
-        self.sys.repair_active()
+        self.writes_frozen() || self.sys.repair_active() || self.sys.update_preparing()
+    }
+    // A pending resume itself blocks shutdown. Withdraw preparation first so
+    // the resident can restore the previous mode without waiting on the helper.
+    pub(crate) fn update_must_yield(&self) -> bool {
+        self.sys.update_preparing() && self.wake_due.is_some()
     }
     // All user entry points share this policy, including a tray GPU switch
     // that would first leave Custom. DC protection remains a resident action.
@@ -87,8 +92,10 @@ impl<B: Backend, S: System> Runtime<B, S> {
             && (matches!(
                 command,
                 Command::Power(_)
+                    | Command::Preference(Preference::BatteryPerformance)
                     | Command::Mode(_)
                     | Command::PrepareCustomTurbo
+                    | Command::TurboSubmode { .. }
                     | Command::ApplyCpuFans { .. }
             ) || self.current().is_ok_and(|s| command.balance_before_igpu(s)))
     }
@@ -114,7 +121,7 @@ impl<B: Backend, S: System> Runtime<B, S> {
                     RepairState::Stale
                 } else if self.phase != Phase::Panel
                     || self.sleeping
-                    || self.stopping
+                    || self.writes_frozen()
                     || self.update
                     || self.sys.update_active()
                     || self.gpu_busy()

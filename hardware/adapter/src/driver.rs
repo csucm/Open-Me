@@ -123,13 +123,30 @@ pub enum WakeCheck {
     Custom { matched: bool },
 }
 pub trait Board {
+    fn diagnose_cpu_temperature(&mut self, s: &Snapshot, fields: openme_protocol::Demand);
+    fn turbo_busy(&self) -> bool {
+        false
+    }
+    fn turbo(
+        &mut self,
+        _: &mut Snapshot,
+        _: Option<openme_model::TurboSubmode>,
+        _: bool,
+    ) -> Option<&'static str> {
+        None
+    }
+    fn refresh_turbo(&mut self, _: &mut Snapshot) {}
     fn white(&mut self, _expected: u8, _target: u8) -> Checked<()> {
         Err("未确认白光背光能力")
     }
     fn control_ready(&self, _active: bool) -> Checked<bool> {
         Err("当前设备无法接管")
     }
+    fn return_key(&mut self) {}
     fn relinquish(&mut self) {}
+    fn commit_control(&mut self, _s: &Snapshot) -> Option<crate::projection::Limits> {
+        None
+    }
     fn observe_control(&mut self, _s: &mut Snapshot) -> Checked<()> {
         Err("设备身份未确认")
     }
@@ -146,6 +163,13 @@ pub trait Board {
         openme_protocol::wire::StorageState::Failed
     }
     fn discard_tuning(&mut self) {}
+    fn tuning_rejected(
+        &mut self,
+        _reason: &'static str,
+        _cooling: Option<bool>,
+        _restored: Option<bool>,
+    ) {
+    }
     fn sleep_office(
         &mut self,
         _s: &Snapshot,
@@ -215,7 +239,6 @@ pub trait Board {
 
     fn rates(&mut self) -> &mut dyn RateControl;
     fn display_busy(&self) -> bool;
-    fn tuning_allowed(&self) -> bool;
     fn apply_cpu_fans(
         &mut self,
         _cpu: Cpu,
@@ -237,15 +260,10 @@ pub trait Board {
     ) -> openme_protocol::TuningBaseline;
     fn rgb(&mut self, target: Image, expected: Option<Image>, level_only: bool) -> Checked<Image>;
     fn brightness(&mut self, write: Option<u8>) -> Brightness;
-    fn control(
-        &mut self,
-        index: usize,
-        tune: Option<crate::control::Tune<'_>>,
-        link: bool,
-    ) -> Checked<Option<&'static str>>;
+    fn control(&mut self, index: usize, link: bool) -> Checked<Option<&'static str>>;
     fn controlled_route(&mut self) -> Option<Route>;
     fn unlock(&mut self, current: GpuSwitch, enable: bool) -> Save;
-    fn observation(&mut self, cmd: &Command) -> Option<(Route, Route, GpuSwitch)>;
+    fn observation(&mut self, cmd: &Command) -> Option<crate::commands::GpuRead>;
     fn selected(&self) -> Option<Route>;
     fn supply(&self) -> (Option<u16>, Option<bool>);
     fn ready(&self) -> bool;
@@ -267,7 +285,9 @@ pub trait Board {
 
     fn running(&mut self) -> Option<Route>;
 
-    fn factory_table(&mut self) -> Option<[u8; 96]>;
+    fn dc_notice(&self) -> Option<&'static str> {
+        None
+    }
     fn save(&mut self, cmd: &Command, state: &Snapshot) -> Save;
 }
 
@@ -287,6 +307,18 @@ impl Brightness {
     }
 }
 pub(super) trait Driver {
+    fn turbo_busy(&self) -> bool {
+        false
+    }
+    fn turbo(
+        &mut self,
+        _: &mut Snapshot,
+        _: Option<openme_model::TurboSubmode>,
+        _: bool,
+    ) -> Option<&'static str> {
+        None
+    }
+    fn refresh_turbo(&mut self, _: &mut Snapshot) {}
     fn panel_action(
         &mut self,
         _: openme_protocol::PanelAction,
@@ -297,7 +329,11 @@ pub(super) trait Driver {
     fn control_ready(&self, _active: bool) -> Checked<bool> {
         Err("当前设备无法接管")
     }
+    fn return_key(&mut self) {}
     fn relinquish(&mut self) {}
+    fn commit_control(&mut self, _s: &Snapshot) -> Option<crate::projection::Limits> {
+        None
+    }
     fn observe_control(&mut self, _s: &mut Snapshot) -> Checked<()> {
         Err("设备身份未确认")
     }
@@ -317,6 +353,13 @@ pub(super) trait Driver {
         Err("白光背光不可用")
     }
     fn discard_tuning(&mut self) {}
+    fn tuning_rejected(
+        &mut self,
+        _reason: &'static str,
+        _cooling: Option<bool>,
+        _restored: Option<bool>,
+    ) {
+    }
     fn sleep_office(
         &mut self,
         _s: &Snapshot,
@@ -407,12 +450,7 @@ pub(super) trait Driver {
     fn brightness(&mut self, write: Option<u8>) -> Brightness;
     fn prepare(&mut self, c: Cpu, g: Option<Gpu>, t: &[u8; 96], dual: bool) -> Checked<()>;
     fn verify(&mut self, c: Cpu, g: Option<Gpu>, t: &[u8; 96]) -> Checked<()>;
-    fn control(
-        &mut self,
-        _index: usize,
-        _tune: Option<crate::control::Tune<'_>>,
-        _link: bool,
-    ) -> Checked<Option<&'static str>> {
+    fn control(&mut self, _index: usize, _link: bool) -> Checked<Option<&'static str>> {
         Err("未确证的机型，已禁止写入")
     }
     fn apply_cpu_fans(
@@ -426,12 +464,9 @@ pub(super) trait Driver {
     ) -> Result<openme_protocol::ClockResult, TuningFailure> {
         Err(TuningFailure::Rejected("CPU 调校写入不可用"))
     }
-    fn controlled_route(&mut self) -> Option<Route> {
-        None
-    }
     fn observe(
         &mut self,
-        _mode: usize,
+        _s: &Snapshot,
         _f: openme_protocol::Demand,
     ) -> openme_protocol::BoardValues {
         Default::default()
@@ -454,11 +489,15 @@ pub(super) trait Driver {
     }
     fn sync_charge(&mut self) -> (Battery, Option<u8>);
     fn battery(&mut self, b: BatteryHealthMode) -> ChargeResult;
-    fn observation(&mut self, cmd: &Command) -> Option<(Route, Route, GpuSwitch)> {
+    fn observation(&mut self, cmd: &Command) -> Option<crate::commands::GpuRead> {
         if !matches!(cmd, Command::ReadGpu) {
             return None;
         }
-        Some((self.route(false)?, self.route(true)?, GpuSwitch::default()))
+        Some(crate::commands::GpuRead::Routes(
+            self.route(false)?,
+            self.route(true)?,
+            GpuSwitch::default(),
+        ))
     }
     fn unlock(&mut self, _: GpuSwitch, _: bool) -> Save {
         Save::Blocked
@@ -467,7 +506,9 @@ pub(super) trait Driver {
     fn select(&mut self, r: Route, hot: bool) -> bool;
     fn light(&mut self, l: Light) -> bool;
     fn read_light(&mut self, l: Light) -> Option<Light>;
-    fn factory_table(&mut self) -> Option<[u8; 96]>;
+    fn factory_table(&mut self) -> Option<[u8; 96]> {
+        None
+    }
     fn cpu(&mut self, c: Cpu) -> Checked<Cpu>;
     fn gpu(&mut self, g: Gpu) -> Checked<Gpu>;
     fn fans(&mut self, table: &[u8; 96], dual: bool) -> Checked<[u8; 96]>;
@@ -477,6 +518,9 @@ pub(super) trait Driver {
     fn evaluate(&mut self, _low: bool) -> Checked<openme_core_domain::DisplayUpdate> {
         Err("no rate controller")
     }
+    fn dc_notice(&self) -> Option<&'static str> {
+        None
+    }
     fn save(&mut self, cmd: &Command, s: &Snapshot) -> Save;
 }
 pub struct Live {
@@ -485,19 +529,38 @@ pub struct Live {
     pub battery: Battery,
 }
 impl Driver for Live {
+    fn turbo_busy(&self) -> bool {
+        self.board.turbo_busy()
+    }
+    fn turbo(
+        &mut self,
+        s: &mut Snapshot,
+        target: Option<openme_model::TurboSubmode>,
+        manual: bool,
+    ) -> Option<&'static str> {
+        self.board.turbo(s, target, manual)
+    }
+    fn refresh_turbo(&mut self, s: &mut Snapshot) {
+        self.board.refresh_turbo(s)
+    }
     fn white(&mut self, expected: u8, target: u8) -> Checked<()> {
         self.board.white(expected, target)
     }
     fn control_ready(&self, active: bool) -> Checked<bool> {
         self.board.control_ready(active)
     }
+    fn return_key(&mut self) {
+        self.board.return_key();
+    }
     fn relinquish(&mut self) {
         self.board.relinquish();
     }
     fn observe_control(&mut self, s: &mut Snapshot) -> Checked<()> {
-        self.board.observe_control(s)?;
+        self.board.observe_control(s)
+    }
+    fn commit_control(&mut self, s: &Snapshot) -> Option<crate::projection::Limits> {
         self.battery = s.charge.route;
-        Ok(())
+        self.board.commit_control(s)
     }
     fn native_plugins(
         &mut self,
@@ -537,6 +600,14 @@ impl Driver for Live {
     fn restore_clocks(&mut self, allow_wake: bool) -> Checked<()> {
         self.board.restore_clocks(allow_wake)
     }
+    fn tuning_rejected(
+        &mut self,
+        reason: &'static str,
+        cooling: Option<bool>,
+        restored: Option<bool>,
+    ) {
+        self.board.tuning_rejected(reason, cooling, restored)
+    }
     fn discard_tuning(&mut self) {
         self.board.discard_tuning()
     }
@@ -555,8 +626,13 @@ impl Driver for Live {
     fn invalidate_color(&mut self) {
         self.board.invalidate_color()
     }
-    fn observe(&mut self, mode: usize, f: openme_protocol::Demand) -> openme_protocol::BoardValues {
+    fn observe(
+        &mut self,
+        s: &Snapshot,
+        f: openme_protocol::Demand,
+    ) -> openme_protocol::BoardValues {
         use openme_protocol::{BoardValues, Demand};
+        let mode = s.mode;
         let mut v = BoardValues::default();
         if f.has(Demand::CPU_TEMP) {
             v.cpu_temp = self.hal.read_live_cpu_temp().map(u16::from)
@@ -567,7 +643,7 @@ impl Driver for Live {
             }
         }
         // Refreshing the preset cache can open a GPU session. Never do that here.
-        if f.has(Demand::FACTORY) && mode < 3 {
+        if f.has(Demand::FACTORY | Demand::CPU_PL1) && mode < 3 {
             use openrevo_core::driver::wmi_ec as ec;
             let key = [
                 ec::ADDR_OFFICE_PL1,
@@ -582,6 +658,9 @@ impl Driver for Live {
         }
         if f.has(Demand::BATTERY) {
             (v.battery, v.plugged) = self.board.supply()
+        }
+        if v.cpu_temp.is_none() {
+            self.board.diagnose_cpu_temperature(s, f);
         }
         v
     }
@@ -629,13 +708,8 @@ impl Driver for Live {
     fn stored_tuning(&self) -> Option<openme_core_domain::Settings> {
         self.board.stored_tuning()
     }
-    fn control(
-        &mut self,
-        index: usize,
-        tune: Option<crate::control::Tune<'_>>,
-        link: bool,
-    ) -> Checked<Option<&'static str>> {
-        self.board.control(index, tune, link)
+    fn control(&mut self, index: usize, link: bool) -> Checked<Option<&'static str>> {
+        self.board.control(index, link)
     }
     fn apply_cpu_fans(
         &mut self,
@@ -648,9 +722,6 @@ impl Driver for Live {
     ) -> Result<openme_protocol::ClockResult, TuningFailure> {
         self.board
             .apply_cpu_fans(cpu, fans, dual, thermal, gpu, offsets)
-    }
-    fn controlled_route(&mut self) -> Option<Route> {
-        self.board.controlled_route()
     }
     fn prepare(&mut self, _: Cpu, _: Option<Gpu>, _: &[u8; 96], _: bool) -> Checked<()> {
         Err("requires transaction")
@@ -694,7 +765,7 @@ impl Driver for Live {
         }
         self.board.set_charge(b)
     }
-    fn observation(&mut self, cmd: &Command) -> Option<(Route, Route, GpuSwitch)> {
+    fn observation(&mut self, cmd: &Command) -> Option<crate::commands::GpuRead> {
         self.board.observation(cmd)
     }
     fn unlock(&mut self, current: GpuSwitch, enable: bool) -> Save {
@@ -717,9 +788,6 @@ impl Driver for Live {
     }
     fn read_light(&mut self, _: Light) -> Option<Light> {
         None
-    }
-    fn factory_table(&mut self) -> Option<[u8; 96]> {
-        self.board.factory_table()
     }
     fn cpu(&mut self, _: Cpu) -> Checked<Cpu> {
         Err("requires transaction")
@@ -754,6 +822,9 @@ impl Driver for Live {
         }
         self.board.rates().evaluate(low)
     }
+    fn dc_notice(&self) -> Option<&'static str> {
+        self.board.dc_notice()
+    }
     fn save(&mut self, cmd: &Command, s: &Snapshot) -> Save {
         self.board.save(cmd, s)
     }
@@ -761,6 +832,10 @@ impl Driver for Live {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TuningFailure {
+    Protected {
+        reason: &'static str,
+        cooling_confirmed: bool,
+    },
     Rejected(&'static str),
     // The one-shot hardware grant is consumed. The local editor may stay open.
     ClockBlocked(&'static str),

@@ -69,6 +69,13 @@ pub struct Namespace {
     root: PathBuf,
 }
 impl Namespace {
+    /// A per-launch endpoint, disjoint from panel and stop pipes even if a
+    /// caller supplies an existing build ID in the environment.
+    pub fn login(tag: &str) -> Result<Self> {
+        let mut ns = Self::paired(tag)?;
+        ns.pipe = format!(r"\\.\pipe\OpenMe.Logon.{tag}");
+        Ok(ns)
+    }
     pub fn paired(tag: &str) -> Result<Self> {
         if tag.len() != 32
             || !tag

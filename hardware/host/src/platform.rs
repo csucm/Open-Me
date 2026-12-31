@@ -29,6 +29,7 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 mod clocks;
 mod color;
+mod dc_power;
 mod declared;
 pub(crate) mod gpu;
 pub mod helpers;
@@ -42,6 +43,7 @@ mod probe;
 mod rates;
 mod recovery;
 mod startup;
+mod turbo_submode;
 pub use startup::Stage;
 mod switches;
 mod updates;
@@ -134,15 +136,18 @@ fn execute_inner(args: &[&str], stage: &mut Stage) -> Result<()> {
             if installed != group.installed {
                 return Err("resident location mismatch".into());
             }
-            if installed {
+            let startup = if installed {
                 *stage = Stage::Login;
-                logon::validate(group.build(), open)?;
+                let task = logon::validate(group.build(), open, stage)?;
                 *stage = Stage::Wake;
                 if open && logon::wake(group.build())? {
                     return Ok(());
                 }
-            }
-            Resident::start(args, group, stage)?.run(open, stage)
+                Some(task)
+            } else {
+                None
+            };
+            Resident::start(args, group, startup, stage)?.run(open, stage)
         }
         Entry::Inspect(dir) => {
             let group = Group::load(std::path::Path::new(dir))?;
@@ -254,6 +259,18 @@ fn battery() -> Option<u16> {
     let p = status()?;
     (p.BatteryLifePercent <= 100 && p.BatteryFlag & 128 == 0).then_some(p.BatteryLifePercent.into())
 }
+fn stop_batch(events: &[tray::Event]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, tray::Event::Open(Activation::Stop)))
+}
+#[test]
+fn r34_stop_wins_both_sleep_orderings() {
+    let sleep = tray::Event::Power(4, 0);
+    let stop = tray::Event::Open(Activation::Stop);
+    assert!(stop_batch(&[sleep, stop]) && stop_batch(&[stop, sleep]));
+    assert!(!stop_batch(&[sleep, tray::Event::Power(18, 0)]));
+}
 fn power(code: usize, read: impl FnOnce() -> Option<bool>) -> Option<PowerEvent> {
     match code {
         7 | 18 => Some(PowerEvent::Resume), // user / automatic resume
@@ -284,7 +301,7 @@ fn assemble(
     slot: lcd::Shared,
     gpu: gpu::Shared,
     controls: switches::DesktopControls,
-    installed: bool,
+    startup: Option<hardware_adapter::board::LoginTask>,
     stage: &mut Stage,
 ) -> Checked<(HardwareCore, [bool; 3], crate::audit::Audit)> {
     // Group::load holds the build and all its ancestors against renames.
@@ -304,6 +321,7 @@ fn assemble(
             ensure(&root.join(name))?;
         }
         let mut store = Store::open(&root).map_err(|_| "unsafe or locked store")?;
+        store.bind_dc_policy(dc_power::begin);
         store
             .initialize_clean()
             .map_err(|_| "cannot initialize candidate store")?;
@@ -358,8 +376,6 @@ fn assemble(
                 )
             })
         })?;
-        let startup =
-            installed.then(|| Box::new(logon::task) as hardware_adapter::board::LoginTask);
         *stage = Stage::Binding;
         let mut binding_error = |error| match error {
             hardware_adapter::board::AssemblyError::Configuration => {
@@ -369,6 +385,21 @@ fn assemble(
             hardware_adapter::board::AssemblyError::Binding(reason) => reason,
         };
         let Some((base, mut platform, facts)) = native else {
+            let (family, proof) = if family.bld() {
+                use openme_protocol::DisplayTopology::*;
+                let (topology, proof) = owner.while_owned(|| Ok(gpu::panel_proof()))?;
+                if matches!(
+                    (family, topology),
+                    (PanelRoute::T140, Integrated) | (PanelRoute::Mrid6, Nvidia)
+                ) && proof.is_some()
+                {
+                    (family, proof.map(std::rc::Rc::new))
+                } else {
+                    (PanelRoute::External, None)
+                }
+            } else {
+                (family, None)
+            };
             let mut basic = probe::basic_panel();
             basic.active_theme = store.persisted_active_theme();
             basic.charge = ChargeState::for_route(match (family, panel_route) {
@@ -392,21 +423,29 @@ fn assemble(
                 icc: Box::new(icc::Controller::new(root.clone())),
                 color: Box::new(color::ColorEngine::default()),
             };
+            let keyboard = declared::keyboard(&panel_id, &mut audit.machine, proof.clone());
+            use openme_protocol::diagnostics::ProfileMatch;
+            audit.machine.profile_match = match family {
+                PanelRoute::External => ProfileMatch::External,
+                PanelRoute::Windows => ProfileMatch::Windows,
+                _ => ProfileMatch::Manifest,
+            };
+            let channel = declared::Channel::new(panel_id, family, controls, proof);
             let actor = HardwareCore::assemble_channels(
                 lease,
                 owner,
                 basic,
                 store,
                 startup,
-                declared::keyboard(&panel_id, &mut audit.machine),
-                Some(Box::new(declared::Channel::new(panel_id, family, controls))),
+                keyboard,
+                Some(Box::new(channel)),
                 Some(windows),
             )
             .map_err(&mut binding_error)?;
             return Ok((actor, [false; 3]));
         };
         platform.startup = startup;
-        let supported = platform.standard_modes || platform.family_presets;
+        let supported = platform.native_modes;
         let unknown = base.mode_unknown();
         let (actor, _) = HardwareCore::assemble(lease, owner, base, store, platform, facts)
             .map_err(binding_error)?;
@@ -466,6 +505,9 @@ pub struct Desktop {
     helpers: helpers::Coordinator,
 }
 impl System for Desktop {
+    fn ac_online(&self) -> Option<bool> {
+        online()
+    }
     fn screen_pending(&self) -> bool {
         self.controls.pending()
     }
@@ -477,6 +519,9 @@ impl System for Desktop {
     }
     fn query_startup(&mut self) -> Option<bool> {
         logon::task(None)
+    }
+    fn update_preparing(&self) -> bool {
+        self.updates.phase() == CommunityPhase::Preparing
     }
     fn update_active(&self) -> bool {
         self.updates.active_job()
@@ -512,6 +557,11 @@ impl System for Desktop {
         match e {
             Event::Feature(name, on) => self.overlay = Some(osd::Message::feature(name, on)),
             Event::TestOsd => self.overlay = Some(osd::Message::feature("caps_lock", true)),
+            Event::TurboOsd(variant) => {
+                let mut message = osd::Message::mode(3);
+                message.text = variant.label().into();
+                self.overlay = Some(message);
+            }
             Event::Osd(mode, _) => {
                 let mut message = osd::Message::mode((mode + 1) as u8);
                 if mode == 3 {
@@ -659,7 +709,9 @@ impl Resident {
         drop(self.tray);
         drop(self.listener);
         self.runtime.finish()?;
-        self.runtime.sys.updates.commit()?;
+        if !self.external_stop {
+            self.runtime.sys.updates.commit()?;
+        }
         if self.external_stop {
             self.control.write(b"released")?;
             if self.control.read()? != b"received" {
@@ -668,7 +720,12 @@ impl Resident {
         }
         Ok(())
     }
-    fn start(args: &[&str], group: Group, stage: &mut Stage) -> Result<Self> {
+    fn start(
+        args: &[&str],
+        group: Group,
+        startup: Option<hardware_adapter::board::LoginTask>,
+        stage: &mut Stage,
+    ) -> Result<Self> {
         *stage = Stage::Images;
         let installed = group.installed;
         let root = if installed {
@@ -708,7 +765,7 @@ impl Resident {
                     display.clone(),
                     gpu.clone(),
                     controls,
-                    installed,
+                    startup,
                     stage,
                 )?;
                 config = Some((modes, audit));
@@ -727,11 +784,13 @@ impl Resident {
         let control = Pipe::listen(&Namespace::paired(group.build())?, true)?;
         *stage = Stage::Tray;
         let tray = tray::Tray::start(group.build(), runtime.current()?, false)?;
+        runtime.fence = tray.fence.clone();
         *stage = Stage::Listener;
         let listener = native
-            .then(|| Listener::start(0, Instant::now()).ok())
+            .then(|| Listener::start(0, Instant::now(), tray.fence.clone()).ok())
             .flatten();
         runtime.enable_audit(audit);
+        runtime.diagnostics.mode_key_worker = native.then_some(listener.is_some());
         if native && listener.is_none() {
             runtime.record(
                 crate::audit::Op::ModeListener,
@@ -802,6 +861,10 @@ impl Resident {
     }
     pub fn pump(&mut self) -> Result<Vec<Activation>> {
         let rt = &mut self.runtime;
+        rt.sync_session();
+        if rt.fence.stopped() && !rt.stopping() {
+            return Ok(vec![Activation::Stop]);
+        }
         rt.expire_at(Instant::now())?;
         rt.panel(Runtime::poll_display)?;
         rt.panel(Runtime::poll_open)?;
@@ -827,9 +890,15 @@ impl Resident {
             return Ok(wakes);
         }
         if !rt.stopping() {
-            let verified = rt.sys.updates.poll();
+            if rt.update_must_yield() {
+                rt.sys.updates.yield_to_resume();
+            }
+            let blocked = rt.sys.updates.phase() == CommunityPhase::Preparing
+                && (rt.update_conflict() || rt.tray_pending || rt.sys.launcher.pending());
+            let verified = rt.sys.updates.poll(blocked);
             rt.diagnostics.update(rt.sys.updates.phase());
             if verified {
+                rt.fence.stop(false);
                 return Ok(vec![Activation::Stop]);
             }
         }
@@ -886,20 +955,32 @@ impl Resident {
         let next = frame.into_iter().chain(self.open_deadline).min();
         let timeout = wait_budget(now, rt.wait_ms(), controls, next, drain_deadline);
         let index = openme_ipc::wait_until(&plan.handles, timeout)?;
+        rt.sync_session();
+        if rt.fence.stopped() && !rt.stopping() {
+            return Ok(vec![Activation::Stop]);
+        }
         match index.map(|i| plan.signal(i)).transpose()? {
             None => {
                 rt.expire_at(Instant::now())?;
             }
             Some(Signal::Tray) => {
-                for event in self.tray.drain()? {
-                    if rt.stopping() {
+                let stamp = rt.fence.stamp();
+                let events = self.tray.drain()?;
+                if !rt.stopping() && (rt.fence.stopped() || stop_batch(&events)) {
+                    rt.fence.stop(false);
+                    return Ok(vec![Activation::Stop]);
+                }
+                for event in events {
+                    if rt.stopping() || !rt.fence.admits_event(stamp, event) {
                         continue;
                     }
                     match event {
                         tray::Event::Open(a) => wakes.push(a),
                         tray::Event::Hover => rt.begin_hover(),
                         tray::Event::Run(q) => match q.command(rt.current()?) {
-                            Ok(c) if rt.repair_blocks(&c) => rt.tray_error = true,
+                            Ok(c) if rt.sys.update_preparing() || rt.repair_blocks(&c) => {
+                                rt.tray_error = true
+                            }
                             Ok(_) if rt.idle() && rt.gpu_busy() => {
                                 rt.tray_error = true;
                                 eprintln!("GPU observation busy")
@@ -933,7 +1014,9 @@ impl Resident {
                                 // Resume and topology changes evaluate immediately. Only an
                                 // actual AC/DC notification needs the short settling window.
                                 let event = power(code, online);
-                                rt.panel(|rt| rt.display_power_at(event, Some(posted)))?;
+                                if rt.fence.stamp() == stamp {
+                                    rt.panel(|rt| rt.display_power_at(event, Some(posted)))?;
+                                }
                             }
                         }
                         tray::Event::Settings => {
@@ -956,8 +1039,10 @@ impl Resident {
                 if lost {
                     self.listener = None;
                     if self.listener_lost() {
-                        self.listener = Listener::start(self.generation, origin).ok();
+                        self.listener =
+                            Listener::start(self.generation, origin, self.tray.fence.clone()).ok();
                     }
+                    self.runtime.diagnostics.mode_key_worker = Some(self.listener.is_some());
                     if self.listener.is_none() {
                         self.runtime.record(
                             crate::audit::Op::ModeListener,
@@ -974,6 +1059,7 @@ impl Resident {
                         // A caller that leaves early must not interrupt maintenance.
                         let _ = self.control.write(REPAIR_PENDING);
                     }
+                    rt.fence.stop(false);
                     self.external_stop = true;
                     wakes.push(Activation::Stop)
                 } else if matches!(request, Ok(Activation::Preferred)) {
@@ -1028,18 +1114,16 @@ impl Resident {
         Ok(wakes)
     }
     pub fn mode_key(&mut self, generation: u64, at: u64, now: u64) -> Result<()> {
+        // Count delivered WMI notifications even when stale or debounced.
+        // A live worker alone does not establish that firmware sent a key.
+        let diag = &mut self.runtime.diagnostics;
+        diag.mode_key_events = diag.mode_key_events.saturating_add(1);
         if self.generation == generation
-            && !self.runtime.current()?.released()
-            && !self.runtime.current()?.mode_unknown()
-            && !self.runtime.mode_changes_blocked()
             && now >= at
             && now - at < 2000
-            && self.runtime.idle()
-            && !self.runtime.gpu_busy()
-            && !self.runtime.stopping()
+            && self.runtime.press(generation, at) == openme_core_domain::resident::Press::Queued
         {
-            self.runtime.press(generation, at);
-            if let Some(receipt) = self.runtime.key(generation, now, self.available)? {
+            if let Some(receipt) = self.runtime.key(generation, now, self.available, online)? {
                 report_quick(receipt);
             }
             let overlay = self.runtime.sys.overlay.take();

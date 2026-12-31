@@ -3,7 +3,7 @@
 use hardware_adapter::board::clocks::{Reason, Trace};
 use local_files::{dispose, invalid, open, optional, pin, rename};
 use openme_core_domain::resident::PowerEvent;
-use openme_protocol::{Command, Outcome};
+use openme_protocol::{diagnostics::ExitTrace, Command, Outcome};
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, rc::Rc};
 use std::{
@@ -60,6 +60,7 @@ pub(crate) enum Op {
     ModeListener,
     FanDetection,
     GpuDetection,
+    Exit(ExitTrace),
     Shutdown,
     Attach,
     Disconnect,
@@ -130,7 +131,7 @@ impl Op {
             } => Self::Toggle,
             Panel { .. } => Self::Lighting,
             Battery(_) => Self::Battery,
-            Mode(_) | PrepareCustomTurbo => Self::Mode,
+            Mode(_) | PrepareCustomTurbo | TurboSubmode { .. } => Self::Mode,
             Gpu { .. } | SetIgpuUnlock(_) => Self::Gpu,
             ReadGpu => Self::ReadGpu,
             Brightness(_) => Self::Brightness,
@@ -256,6 +257,50 @@ impl Directory {
         Ok(Self { path, _pins: pins })
     }
 
+    // Only the final checkpoint or its immediately consecutive Shutdown can
+    // describe the last run. Never search past a later boot or a torn tail.
+    fn previous_exit(&self) -> Option<ExitTrace> {
+        let file = optional(&self.path.join(NAMES[0]), 0x8000_0000).ok()??;
+        let len = file.metadata().ok()?.len();
+        if !(1..=FILE_LIMIT).contains(&len) {
+            return None;
+        }
+        let mut buf = [0; 2 * LINE_LIMIT + 1];
+        let n = buf.len().min(len as usize);
+        if file.seek_read(&mut buf[..n], len - n as u64).ok()? != n || buf[n - 1] != b'\n' {
+            return None;
+        }
+        let mut lines = buf[..n - 1].rsplit(|&b| b == b'\n');
+        let mut take = || {
+            let line = lines.next()?;
+            if line.len() >= LINE_LIMIT {
+                return None;
+            }
+            serde_json::from_slice::<Record>(line).ok()
+        };
+        let last = take()?;
+        let ended = last.op == Op::Shutdown;
+        let row = if ended {
+            let row = take()?;
+            if row.seq.checked_add(1) != Some(last.seq)
+                || row.rel_ms > last.rel_ms
+                || last.dropped != 0
+            {
+                return None;
+            }
+            row
+        } else {
+            last
+        };
+        let Op::Exit(mut trace) = row.op else {
+            return None;
+        };
+        if row.seq == 0 || row.suppressed != 0 || row.clocks.is_some() {
+            return None;
+        }
+        trace.shutdown_recorded = ended;
+        Some(trace)
+    }
     fn check_tail(file: &File, len: u64) -> io::Result<()> {
         if len == 0 {
             return Ok(());
@@ -453,7 +498,13 @@ struct Window {
     count: u64,
 }
 pub(crate) struct Audit {
+    pub(crate) previous_exit: Option<ExitTrace>,
+    pub(crate) native: Rc<std::cell::RefCell<openme_protocol::diagnostics::NativeReport>>,
+    pub(crate) turbo: Rc<std::cell::RefCell<Option<openme_protocol::diagnostics::TurboReport>>>,
     pub(crate) machine: openme_protocol::diagnostics::Machine,
+    pub(crate) unrecognized:
+        Rc<std::cell::RefCell<Option<openme_protocol::diagnostics::UnrecognizedMode>>>,
+    pub(crate) factory: Rc<std::cell::RefCell<Option<openme_protocol::diagnostics::FactoryReport>>>,
     writer: Arc<Writer>,
     start: Instant,
     seq: Rc<Cell<u64>>,
@@ -462,16 +513,23 @@ pub(crate) struct Audit {
 impl Audit {
     pub(crate) fn new(root: &Path) -> Self {
         let writer = Arc::new(Writer::default());
+        let dir = Directory::create(root).ok();
+        let previous_exit = dir.as_ref().and_then(Directory::previous_exit);
         writer.lock().idle = Some(Sink {
             root: root.to_owned(),
-            dir: Directory::create(root).ok(),
+            dir,
             limit: FILE_LIMIT,
             #[cfg(test)]
             fault: None,
         });
         Self {
             writer,
+            previous_exit,
             machine: Default::default(),
+            native: Default::default(),
+            factory: Default::default(),
+            turbo: Default::default(),
+            unrecognized: Default::default(),
             start: Instant::now(),
             seq: Default::default(),
             last: None,

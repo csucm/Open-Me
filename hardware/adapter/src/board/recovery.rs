@@ -1,114 +1,71 @@
-//! Device-bound targets are separate from live mode projection. A reset
-//! permit is private to this one owner transaction, never an IPC capability.
+//! Device-bound startup preferences are never hardware observations.
 use super::{
-    mode::{ResetPermit, RestoreResult},
+    mode::RestoreResult,
     quick::{startup_target, supply_ok},
     *,
 };
 use crate::storage::CustomRestore;
 
+// Use the same identity-bound, double-sampled route as foreground tuning.
+// No fallback to a cached selection or to the legacy single-topology reader.
+pub(super) fn confirmed_route(
+    expected: Option<Route>,
+    native: bool,
+    awake: impl FnOnce() -> bool,
+    read: impl FnOnce() -> Option<Route>,
+) -> Option<Route> {
+    let route = expected?;
+    if !native || route == Route::Discrete && !awake() {
+        return None;
+    }
+    read().filter(|r| *r == route)
+}
+
+// The same decision gates both a direct preset and deferred custom recovery.
+// A live custom owner may still be identified by the read-only path below.
+fn startup_action(
+    auto: bool,
+    enabled: bool,
+    target: Option<usize>,
+    observed: mode::Mode,
+    stable: bool,
+    supply: bool,
+    custom_live: bool,
+    has_row: bool,
+) -> Result<usize, RestoreResult> {
+    use mode::Mode;
+    if !auto {
+        return Err(RestoreResult::Unsupported);
+    }
+    if enabled && stable && supply {
+        if target == Some(3) && has_row && (custom_live || matches!(observed, Mode::Factory(_))) {
+            return Err(RestoreResult::CustomPending);
+        }
+        if let Some(n @ 0..=2) = target.filter(|_| custom_live) {
+            return Ok(n);
+        }
+    }
+    mode::decide(enabled, auto, target, observed, supply, stable)
+}
+
 impl Physical {
-    pub(super) fn permit_reset(
-        &self,
-        enabled: bool,
-        target: Option<usize>,
-        before: Option<ModeEvidence>,
-        ac: Option<bool>,
-    ) -> Result<ResetPermit, RestoreResult> {
-        if !enabled {
-            return Err(RestoreResult::Disabled);
-        }
-        if target.is_none() {
-            return Err(RestoreResult::NoValidRecord);
-        }
-        if !self.platform.standard_modes
-            || !before.is_some_and(ModeEvidence::reset_image)
-            || !self.native_switch()
-        {
-            return Err(RestoreResult::Unsupported);
-        }
-        ResetPermit::issue(
-            enabled,
-            self.platform.standard_modes,
-            target,
-            before,
-            (self.platform.current_mode)(),
-            (ac, self.read(0x07cc)),
-            self.battery_performance,
-        )
-    }
-    pub(super) fn reset_supply(&self, permit: ResetPermit) -> bool {
-        (self.platform.ac_online)() == Some(permit.ac) && self.read(0x07cc) == Some(permit.power)
-    }
-    fn preflight_custom(&mut self, s: &Snapshot, row: &CustomRestore) -> bool {
-        if s.startup_clock_warning
-            || !s.switching.status.confirmed()
-            || (s.tuning_access().discrete && !(self.platform.awake)())
-            || self.controlled_route().is_none()
-            || (self.platform.tuning_route)() != self.platform.route
-            || !(self.tuning_allowed() || self.compatible_fans())
-        {
-            return false;
-        }
-        let b = self.read_tuning(1, s.tuning_access().discrete, s.switching.epoch, true);
-        self.discard_tuning();
-        let Ok(sample) = b.sample else {
-            return false;
-        };
-        let mut check = s.clone();
-        let disk = self.stored_tuning();
-        check
-            .book
-            .project_turbo(sample.reference(), disk.as_ref().map(|x| &x.book));
-        check.book.project_factory(Some(sample));
-        row.permits_preparation(&check, b)
-    }
-    pub(super) fn apply_reset(
-        &mut self,
-        s: &Snapshot,
-        permit: ResetPermit,
-        row: Option<&CustomRestore>,
-        link: bool,
-    ) -> Checked<usize> {
-        let n = permit.target.min(2);
-        if self.owned_gpu.get().is_some()
-            || self.owns_clocks()
-            || !self.reset_supply(permit)
-            || (permit.target == 3 && !row.is_some_and(|r| self.preflight_custom(s, r)))
-            || !self.native_switch()
-        {
-            return Err("reset prerequisites not confirmed");
-        }
-        self.restoring = Some(n);
-        self.reset = Some(permit);
-        let write = crate::boundary(std::panic::AssertUnwindSafe(|| self.control(n, None, link)));
-        self.reset = None;
-        self.restoring = None;
-        write?;
-        if !self.native_switch()
-            || !self.reset_supply(permit)
-            || !(self.platform.current_mode)()
-                .is_some_and(|e| e.classify(true) == mode::Mode::Latched(n))
-        {
-            return Err("reset readback mismatch");
-        }
-        Ok(n)
-    }
     pub(super) fn restore_at_startup(
         &mut self,
         s: &mut Snapshot,
         link: bool,
     ) -> (Option<CustomRestore>, bool, Option<CustomRestore>) {
         let enabled = s.options.restore_mode;
-        let standard = self.platform.standard_modes;
+        let standard = self.platform.native_modes;
+        let auto = standard && self.automatic_factory();
         let saved = standard
             .then(|| {
                 self.store
-                    .factory_mode(&self.platform.device_key, self.platform.control)
+                    .mode_record(&self.platform.device_key, self.platform.control)
             })
             .flatten();
-        use super::mode::{decide, settled, Mode};
-        let original = saved.as_ref().map(|(_, n, _)| *n);
+        use super::mode::{settled, Mode};
+        let original = saved.as_ref().map(|(_, n, _, _)| *n);
+        let replay = saved.as_ref().is_some_and(|(_, _, _, exact)| *exact);
         let before = self.platform.initial_mode;
         let observed = before
             .map(|e| e.classify(standard))
@@ -117,23 +74,8 @@ impl Physical {
 
         let target = original.map(|n| startup_target(n, ac, self.battery_performance));
         if s.mode_unknown() {
-            let row = saved.as_ref().and_then(|(_, _, r)| r.as_ref());
-            let result = self
-                .permit_reset(enabled, target, before, ac)
-                .and_then(|permit| {
-                    self.apply_reset(s, permit, row, link)
-                        .map_err(|_| RestoreResult::Unconfirmed)
-                });
-            eprintln!("mode.restore reset={result:?} saved={original:?} target={target:?}");
-            if let Ok(confirmed) = result {
-                s.mode = confirmed;
-                s.mode_pending = false;
-                let custom = target == Some(3);
-                return (row.filter(|_| custom).cloned(), !custom, None);
-            }
             return (None, false, None);
         }
-
         let power = self.read(0x07cc);
         let supply = target.is_some_and(|n| supply_ok(n, self.battery_performance, ac, power));
         let mut after = None;
@@ -145,39 +87,45 @@ impl Physical {
                 == before.map(ModeEvidence::masks)
             && self.same();
         let custom_live = before.and_then(|v| v.startup(standard)) == Some(3);
-        let custom = saved.as_ref().and_then(|(_, _, row)| row.as_ref());
+        let custom = saved.as_ref().and_then(|(_, _, row, _)| row.as_ref());
         if stable && custom_live && self.gpu_power_platform() {
             if let (Some(owner), Some((id, _)), Some(image)) = (
-                custom.and_then(|r| r.owner),
+                custom.and_then(|r| r.releasable_gpu()),
                 (self.platform.device_state)(),
                 quick::observed_gpu_image(),
             ) {
-                if owner.matches(id, image) && self.gpu_device(id, true) {
+                if owner.matches(id, image)
+                    && self.gpu_device(id, true)
+                    && quick::observed_gpu_image() == Some(image)
+                    && self.native_switch()
+                {
                     self.owned_gpu.set(Some(owner));
                 }
             }
         }
-        let pending = (enabled
-            && stable
-            && supply
-            && target == Some(3)
-            && (custom_live || matches!(observed, Mode::Latched(_) | Mode::UnlatchedDefault)))
-        .then(|| custom.cloned())
-        .flatten();
-        let decision =
-            if enabled && stable && custom_live && supply && target.is_some_and(|n| n < 3) {
-                Ok(target.unwrap())
-            } else if pending.is_some() {
-                Err(RestoreResult::CustomPending)
-            } else {
-                decide(enabled, standard, target, observed, supply, stable)
-            };
+        if !replay && custom.is_some() {
+            // An old interpolated curve is not a target for startup or wake.
+            return (None, false, None);
+        }
+        let decision = startup_action(
+            auto,
+            enabled,
+            target,
+            observed,
+            stable,
+            supply,
+            custom_live,
+            custom.is_some(),
+        );
+        let pending = (decision == Err(RestoreResult::CustomPending))
+            .then(|| custom.cloned())
+            .flatten();
         let reason = match decision {
             Err(r) => r,
             Ok(n) => {
                 self.restoring = Some(n);
                 attempted = true;
-                let ok = self.control(n, None, link).is_ok();
+                let ok = self.control(n, link).is_ok();
                 self.restoring = None;
                 after = (self.platform.current_mode)().filter(|_| self.native_switch());
                 project_readback(s, after, standard);
@@ -212,7 +160,7 @@ impl Physical {
 
 // A failed read after an attempted change invalidates the pre-write label.
 fn project_readback(s: &mut Snapshot, after: Option<ModeEvidence>, standard: bool) {
-    let live = after.and_then(|e| e.projected(standard));
+    let live = after.and_then(|e| e.startup(standard));
     s.mode = live.unwrap_or(openme_model::MODE_UNKNOWN);
     s.mode_pending = live.is_none();
 }
@@ -239,4 +187,39 @@ fn q61_readback_loss_cannot_leave_the_old_mode_selected() {
         true,
     );
     assert!(!s.mode_pending && s.mode == 2 && s.valid());
+}
+
+#[test]
+fn r29_controlled_route_uses_only_bound_native_evidence() {
+    use Route::*;
+    assert_eq!(
+        confirmed_route(
+            Some(Hybrid),
+            true,
+            || panic!("must not wake"),
+            || Some(Hybrid)
+        ),
+        Some(Hybrid)
+    );
+    assert_eq!(
+        confirmed_route(Some(Hybrid), true, || true, || Some(Discrete)),
+        None
+    );
+    assert_eq!(confirmed_route(Some(Hybrid), true, || true, || None), None);
+    assert_eq!(
+        confirmed_route(Some(Hybrid), false, || true, || panic!("legacy")),
+        None
+    );
+    assert_eq!(
+        confirmed_route(None, true, || true, || panic!("missing")),
+        None
+    );
+    assert_eq!(
+        confirmed_route(Some(Discrete), true, || false, || panic!("asleep")),
+        None
+    );
+    assert_eq!(
+        confirmed_route(Some(Discrete), true, || true, || Some(Discrete)),
+        Some(Discrete)
+    );
 }

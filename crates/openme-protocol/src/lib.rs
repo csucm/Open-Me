@@ -31,7 +31,7 @@ pub mod strict_json;
 pub mod wire;
 pub use facts::*;
 pub use openme_model::{tuning_name, FanTopology, TuneBook, TuningAccess};
-pub use openme_model::{ColorId, IccProfile, Preferences, Tuning};
+pub use openme_model::{ColorId, IccProfile, Preferences, Tuning, TurboSubmode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub use session::*;
 
@@ -64,7 +64,92 @@ impl PanelRoute {
     }
 }
 
-pub const FRONTEND_CONTRACT: u16 = 59;
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DisplayTopology {
+    #[default]
+    NotProbed,
+    Integrated,
+    Unconfirmed,
+    Nvidia,
+    Multiple,
+    NoPanel,
+    Unstable,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VendorProtocol {
+    #[default]
+    NotProbed,
+    IdentityConflict,
+    TopologyConflict,
+    TransportRejected,
+    T140Read,
+    Mrid6Read,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PanelRead {
+    pub display: DisplayTopology,
+    pub vendor: VendorProtocol,
+    // Start-of-session observations, never writable targets.
+    pub mode: Option<u8>,
+    pub white: Option<u8>,
+    pub fn_lock: Option<bool>,
+    pub mux: Option<bool>,
+}
+impl PanelRead {
+    pub fn integrated(self) -> bool {
+        self.display == DisplayTopology::Integrated
+    }
+    pub fn sensors(self) -> bool {
+        matches!(
+            self.vendor,
+            VendorProtocol::T140Read | VendorProtocol::Mrid6Read
+        )
+    }
+    pub fn valid(self, route: Option<PanelRoute>) -> bool {
+        if self == Self::default() {
+            return true;
+        }
+        if !matches!(route, Some(PanelRoute::Windows | PanelRoute::External))
+            || self.mode.is_some_and(|n| n > 2)
+            || self.white.is_some_and(|v| v > 3)
+        {
+            return false;
+        }
+        match self.vendor {
+            VendorProtocol::T140Read => {
+                route == Some(PanelRoute::External) && self.integrated() && self.mux.is_none()
+            }
+            VendorProtocol::Mrid6Read => {
+                route == Some(PanelRoute::External)
+                    && self.display == DisplayTopology::Nvidia
+                    && self.white.is_none()
+                    && self.fn_lock.is_none()
+            }
+            _ => {
+                self.mode.is_none()
+                    && self.white.is_none()
+                    && self.fn_lock.is_none()
+                    && self.mux.is_none()
+            }
+        }
+    }
+}
+/// Windows camera eligibility from the last acquisition. No device identifier
+/// crosses the session boundary. The live switch state remains in toggles[3].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraProbe {
+    #[default]
+    NotProbed,
+    Available,
+    NoCamera,
+    VirtualOnly,
+    Ambiguous,
+    ExternalOrUnproven,
+    UnsupportedState,
+    ProbeFailed,
+}
+pub const FRONTEND_CONTRACT: u16 = 72;
 /// The panel must outwait the helper's bounded mutation and query.
 pub const STARTUP_TASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const DEVICE_PROTOCOL: u16 = 15;
@@ -153,6 +238,11 @@ pub enum Command {
     },
     White(i32),
     Mode(usize),
+    #[cfg(feature = "candidate")]
+    TurboSubmode {
+        target: TurboSubmode,
+        expected: Revision,
+    },
     /// Same transaction and receipt as Mode(2), without a standalone mode OSD.
     #[cfg(feature = "candidate")]
     PrepareCustomTurbo,
@@ -295,9 +385,12 @@ pub struct Snapshot {
     pub declarative: bool,
     #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     pub panel_route: Option<PanelRoute>,
+    pub panel_read: PanelRead,
+    pub windows_camera: CameraProbe,
     pub panel_mux: PanelMux,
-    /// Independent native presets. Never a GPU, auto-restore or curve grant.
-    pub family_presets: bool,
+    pub native_modes: bool,
+    pub linked_fans_only: bool,
+    pub custom_slot: bool,
     pub mode_pending: bool,
     pub custom_targets: openme_model::CustomTargets,
     #[serde(with = "selection")]
@@ -314,6 +407,7 @@ pub struct Snapshot {
     pub revision: Revision,
     pub profile: usize,
     pub mode: usize,
+    pub turbo_submode: openme_model::TurboSubmodeState,
     pub gpu: usize,
     pub brightness: i32,
     pub light: i32,
@@ -346,6 +440,59 @@ fn required_percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>
 }
 pub use openme_model::service::HardwareControl;
 impl Snapshot {
+    /// Compare a readback against the exact admitted operation. A stored
+    /// preference is only allowed to change on a matching explicit selection.
+    #[cfg(feature = "candidate")]
+    pub fn verify_turbo(&self, cmd: &Command, actual: &Self, outcome: Outcome) -> Checked<()> {
+        let target = match cmd {
+            Command::TurboSubmode { target, .. } => Some(*target),
+            Command::Mode(2) if self.mode != 2 => self.turbo_submode.saved,
+            Command::Mode(2) | Command::PrepareCustomTurbo => None,
+            _ => return Err("not a turbo command"),
+        };
+        let mut expected = cmd.apply(self)?;
+        let state = actual.turbo_submode;
+        if !actual.valid()
+            || !self.turbo_submode.supported
+            || !state.supported
+            || (self.turbo_submode.variant_changed && !state.variant_changed)
+            || (target.is_none() && state.variant_changed != self.turbo_submode.variant_changed)
+            || (state.saved != self.turbo_submode.saved
+                && !matches!(cmd, Command::TurboSubmode { target, .. } if state.saved == Some(*target)))
+        {
+            return Err("turbo authority or preference changed");
+        }
+        match outcome {
+            Outcome::ReadbackConfirmed
+                if !state.pending && target.is_none_or(|v| state.active == Some(v)) =>
+            {
+                ()
+            }
+            Outcome::Unknown
+                if state.pending
+                    && state.active.is_none()
+                    && state.saved == self.turbo_submode.saved
+                    && target.is_some() =>
+            {
+                ()
+            }
+            _ => return Err("invalid turbo readback"),
+        }
+        expected.turbo_submode = state;
+        if (self.toggle_caps[6]
+            || (self.native_modes
+                && matches!(cmd, Command::Mode(2))
+                && outcome == Outcome::ReadbackConfirmed))
+            && (actual.toggle_caps[6] || !actual.toggles[6])
+        {
+            expected.toggle_caps[6] = actual.toggle_caps[6];
+            expected.toggles[6] = actual.toggles[6];
+        }
+        if expected != *actual {
+            return Err("unrelated turbo readback change");
+        }
+        Ok(())
+    }
     pub fn initial_hardware() -> HardwareControl {
         if cfg!(feature = "candidate") {
             HardwareControl::Active
@@ -368,13 +515,18 @@ impl Snapshot {
     pub fn released(&self) -> bool {
         self.hardware == HardwareControl::Released
     }
+    /// A mode-uncertain read may expose evidence, but never grants an editable baseline.
+    pub fn tuning_read_only(&self) -> bool {
+        cfg!(feature = "candidate")
+            && (self.mode_unknown() || !self.declarative && !self.custom_slot)
+    }
     pub fn mode_unknown(&self) -> bool {
         self.mode == openme_model::MODE_UNKNOWN
     }
     pub fn can_set_igpu_unlock(&self, enable: bool) -> bool {
-        !self.mode_unknown()
+        !self.released()
+            && !self.declarative
             && self.profile != 2
-            && self.fans == FanTopology::Dual
             && self.switching.status.confirmed()
             && self
                 .switching
@@ -390,7 +542,24 @@ impl Snapshot {
     pub fn valid(&self) -> bool {
         (matches!(self.hardware, HardwareControl::Unavailable)
             == (!cfg!(feature = "candidate") || (self.declarative && self.panel_route.is_none())))
-            && (!self.family_presets || cfg!(feature = "candidate") && !self.declarative)
+            && self.panel_read.valid(self.panel_route)
+            && (self.turbo_submode == Default::default()
+                || (cfg!(feature = "candidate")
+                    && self.hardware == HardwareControl::Active
+                    && !self.declarative
+                    && self.profile != 2
+                    && self.turbo_submode.supported
+                    && (self.turbo_submode.active.is_none()
+                        || (self.mode == 2 && !self.mode_pending && !self.turbo_submode.pending))))
+            && if self.declarative && self.panel_route.is_some() {
+                self.toggle_caps[3] == (self.windows_camera == CameraProbe::Available)
+                    && (!self.toggles[3] || self.toggle_caps[3])
+            } else {
+                self.windows_camera == CameraProbe::NotProbed
+            }
+            && (!self.custom_slot || self.native_modes)
+            && (!self.native_modes || cfg!(feature = "candidate") && !self.declarative)
+            && (!self.linked_fans_only || cfg!(feature = "candidate") && !self.declarative)
             && (self.panel_mux == PanelMux::default()
                 || self.panel_route == Some(PanelRoute::Mrid6))
             && self.panel_route.is_none_or(|r| {
@@ -438,11 +607,20 @@ impl Snapshot {
                     && ![0, 1, 3].iter().any(|&i| self.power.supply[i].supported)
                     && self.toggle_caps.iter().enumerate().all(|(i, &v)| {
                         !v || matches!(i, 2 | 5)
-                            || (self.panel_route.is_some() && matches!(i, 0 | 1 | 4 | 7 | 8))
+                            || (self.panel_route.is_some() && matches!(i, 0 | 1 | 3 | 4 | 7 | 8))
                     })
                     && self.book.turbo.is_none()))
             && self.icc_status.valid()
             && self.options.valid()
+            && (self.switching.status != GpuStatus::RunningOnly
+                || (cfg!(feature = "candidate") && self.gpu == self.prefs.running_gpu))
+            && (self.switching.status != GpuStatus::PanelOnly
+                || (cfg!(feature = "candidate")
+                    && !self.declarative
+                    && self.hardware == HardwareControl::Active
+                    && self.profile != 2
+                    && self.gpu == 0
+                    && self.prefs.running_gpu == 0))
             && self.switching.valid(self.profile == 2)
             && (self.switching.status == GpuStatus::Ready || self.switching.epoch > 0)
             && (self.switching.status != GpuStatus::BalanceFailed
@@ -533,7 +711,19 @@ impl Snapshot {
 }
 #[cfg(feature = "candidate")]
 pub const BRIGHTNESS_STEP: &str = "已按面板支持的亮度档位设置";
+#[cfg(all(test, feature = "candidate"))]
+#[test]
+fn dc_power_requires_control_while_local_preferences_remain_available() {
+    assert!(!Command::Preference(Preference::BatteryPerformance).released_allowed());
+    assert!(Command::Preference(Preference::RestoreMode).released_allowed());
+}
 impl Command {
+    // A powered in-place edit no longer changes mode first. An old baseline
+    // must still fail on both sides before it can reserve the device queue.
+    pub fn stale_power_edit(&self, last: RequestId) -> bool {
+        matches!(self, Self::ApplyCpuFans { baseline_id, gpu_power, .. }
+            if *gpu_power != GpuPower::Keep && *baseline_id != last.0)
+    }
     /// Q28. Shared by the candidate client and the owning hardware
     /// queue. Unknown commands, including future writes, have no admission.
     #[cfg(feature = "candidate")]
@@ -544,6 +734,7 @@ impl Command {
                 | Self::Toggle(0..=8)
                 | Self::Hardware { .. }
                 | Self::Mode(0..=2)
+                | Self::TurboSubmode { .. }
                 | Self::PrepareCustomTurbo
                 | Self::Lighting(Effect::Off | Effect::Static | Effect::Rainbow)
                 | Self::RgbLevel(0..=4)
@@ -624,11 +815,10 @@ impl Command {
         matches!(
             self,
             Self::Mode(_)
+                | Self::TurboSubmode { .. }
                 | Self::PrepareCustomTurbo
                 | Self::ApplyCpuFans { .. }
                 | Self::ApplyTuning(_)
-                | Self::Gpu { .. }
-                | Self::SetIgpuUnlock(_)
                 | Self::Toggle(6)
         )
     }
@@ -689,6 +879,9 @@ impl Command {
     }
     #[cfg(feature = "candidate")]
     pub fn released_allowed(&self) -> bool {
+        if matches!(self, Self::Preference(Preference::BatteryPerformance)) {
+            return false;
+        }
         matches!(
             self,
             Self::Hardware { active: true, .. }
@@ -712,6 +905,35 @@ impl Command {
     #[cfg(feature = "candidate")]
     pub fn candidate_for(&self, s: &Snapshot) -> bool {
         self.candidate_allowed()
+            && !(s.linked_fans_only
+                && matches!(
+                    self,
+                    Self::Mode(3)
+                        | Self::ApplyTuning(_)
+                        | Self::ApplyCpuFans {
+                            fans: CpuFans::Curve(..),
+                            ..
+                        }
+                ))
+            && !((s.turbo_submode.variant_changed || s.turbo_submode.pending)
+                && matches!(
+                    self,
+                    Self::Mode(3)
+                        | Self::PrepareCustomTurbo
+                        | Self::ApplyTuning(_)
+                        | Self::ApplyCpuFans { .. }
+                ))
+            && !(matches!(
+                s.panel_route,
+                Some(PanelRoute::External | PanelRoute::Windows)
+            ) && matches!(
+                self,
+                Self::Panel { .. }
+                    | Self::Toggle(0 | 2 | 6)
+                    | Self::White(_)
+                    | Self::Mode(_)
+                    | Self::Preference(Preference::RestoreMode | Preference::BatteryPerformance)
+            ))
             && (!s.released() || self.released_allowed())
             && !matches!(self, Self::Hardware {expected,..} if *expected != s.revision || s.trial.is_some())
             && (!matches!(self, Self::Battery(_)) || s.charge.writable())
@@ -722,32 +944,53 @@ impl Command {
                 || matches!(self, Self::White(_) | Self::Toggle(2))
                 || (s.panel_route.is_some_and(PanelRoute::wmi)
                     && matches!(self, Self::Preference(Preference::BatteryPerformance)))
+                || (s.panel_route == Some(PanelRoute::T140)
+                    && matches!(self, Self::Preference(Preference::RestoreMode))
+                    && (s.options.restore_mode
+                        || (s.hardware == HardwareControl::Active
+                            && !s.mode_pending
+                            && s.mode <= 2)))
                 || (s.panel_route.is_some()
                     && matches!(
                         self,
-                        Self::Hardware { .. } | Self::Toggle(0 | 1 | 4 | 7 | 8) | Self::Mode(0..=2)
+                        Self::Hardware { .. }
+                            | Self::Toggle(0 | 1 | 3 | 4 | 7 | 8)
+                            | Self::Mode(0..=2)
                     )))
             && !(s.mode_unknown() && self.needs_mode())
+            && !(!s.custom_slot
+                && matches!(
+                    self,
+                    Self::PrepareCustomTurbo
+                        | Self::Mode(3)
+                        | Self::ApplyCpuFans { .. }
+                        | Self::ApplyTuning(_)
+                ))
             && match self {
+                Self::TurboSubmode { expected, .. } => {
+                    *expected == s.revision
+                        && s.hardware == HardwareControl::Active
+                        && !s.declarative
+                        && s.profile != 2
+                        && s.trial.is_none()
+                        && !s.mode_pending
+                        && s.mode <= 3
+                        && s.turbo_submode.supported
+                        && !s.turbo_submode.pending
+                        && Self::Mode(2).candidate_for(s)
+                }
                 Self::Panel { action, expected } => {
                     s.panel_route == Some(PanelRoute::Mrid6)
                         && action.valid()
                         && *expected == s.panel_mux
                         && !matches!(action,PanelAction::SetMux(_) if expected.selected_discrete.is_none())
                 }
-                Self::Mode(0..=2) if s.family_presets => !s.mode_pending,
-                Self::Mode(_)
-                    if !s.declarative
-                        && (s.fans == FanTopology::Unknown
-                            || s.switching.status == GpuStatus::Unconfirmed) =>
-                {
-                    false
-                }
+                Self::PrepareCustomTurbo => !s.declarative && Self::Mode(2).candidate_for(s),
+                Self::Mode(0..=2) if !s.declarative => s.native_modes && !s.mode_pending,
                 // No live plugin registry in the candidate.
                 Self::Preference(Preference::Automatic) => {
                     s.startup_access != StartupAccess::NotInstalled
                 }
-                Self::Preference(Preference::RestoreMode) if s.family_presets => false,
                 Self::Preference(Preference::SaveMiniPosition(pos)) => {
                     s.options.panel.remember_mini_position && pos.valid()
                 }
@@ -787,21 +1030,18 @@ impl Command {
                     ramp_ms,
                     ..
                 } => {
-                    (if s.family_presets {
-                        s.switching.status != GpuStatus::BalanceFailed
-                            && *gpu_power == GpuPower::Keep
-                            && offsets.is_none()
-                            && (s.fans == FanTopology::Dual || matches!(fans, CpuFans::KeepFactory))
-                    } else {
-                        s.switching.status.confirmed() && s.fans != FanTopology::Unknown
-                    }) && *offsets == gpu_power.clock_target(&s.book.saved)
+                    (s.switching.status != GpuStatus::BalanceFailed
+                        && s.native_modes
+                        && s.custom_slot
+                        && (s.fans == FanTopology::Dual || matches!(fans, CpuFans::KeepFactory)))
+                        && *offsets == gpu_power.clock_target(&s.book.saved)
                         && (*gpu_power != GpuPower::Keep || s.book.saved.offsets().is_none())
                         && (*gpu_power == GpuPower::Keep
-                            || (s.mode == 2
+                            || (s.mode <= 3
                                 && !s.mode_pending
                                 && s.tuning_access().discrete
-                                && s.fans == FanTopology::Dual
-                                && GpuPower::from_tuning(&s.book.saved) == Some(*gpu_power)))
+                                && s.switching.status.confirmed()
+                                && gpu_power.matches_tuning(&s.book.saved)))
                         && *baseline_id != 0
                         && active == &s.book.active
                         && s.book.valid()
@@ -836,7 +1076,6 @@ impl Command {
                         && *expected == s.gpu
                         && *running == s.prefs.running_gpu
                         && *epoch == s.switching.epoch
-                        && s.fans == FanTopology::Dual
                         && s.switching.candidate_valid(*expected, *running)
                         && s.switching.candidate_target(*target)
                         // A quiet or user-defined preset can also own EC GPU power.
@@ -875,6 +1114,13 @@ impl Command {
                 | Self::ImportColor { .. }
         )
     }
+    pub fn is_factory_transition(&self) -> bool {
+        #[cfg(feature = "candidate")]
+        if matches!(self, Self::TurboSubmode { .. } | Self::PrepareCustomTurbo) {
+            return true;
+        }
+        matches!(self, Self::Mode(0..=2))
+    }
     pub fn representative(&self) -> bool {
         matches!(
             self,
@@ -889,6 +1135,31 @@ impl Command {
         self.apply_request(source).map_err(DomainError::reason)
     }
     pub fn apply_request(&self, source: &Snapshot) -> DomainResult<Snapshot> {
+        if (source.linked_fans_only
+            && matches!(
+                self,
+                Self::Mode(3)
+                    | Self::ApplyTuning(_)
+                    | Self::ApplyCpuFans {
+                        fans: CpuFans::Curve(..),
+                        ..
+                    }
+            ))
+            || (source.turbo_submode.variant_changed || source.turbo_submode.pending)
+                && matches!(
+                    self,
+                    Self::Mode(3) | Self::ApplyTuning(_) | Self::ApplyCpuFans { .. }
+                )
+        {
+            return Err(DomainError::Peer("independent fan control unavailable"));
+        }
+        #[cfg(feature = "candidate")]
+        if matches!(self, Self::TurboSubmode { .. }) {
+            if !self.candidate_for(source) {
+                return Err(DomainError::Peer("turbo submode unavailable or stale"));
+            }
+            return Self::Mode(2).apply_request(source);
+        }
         #[cfg(feature = "candidate")]
         if (source.declarative
             || source.released()
@@ -898,11 +1169,24 @@ impl Command {
             return Err(DomainError::Peer("panel-only session"));
         }
         #[cfg(feature = "candidate")]
-        if source.mode_unknown() && self.needs_mode() {
+        if source.mode_unknown() && self.needs_mode()
+            || (!source.declarative && !source.native_modes && matches!(self, Self::Mode(0..=2)))
+            || (!source.custom_slot
+                && matches!(
+                    self,
+                    Self::PrepareCustomTurbo
+                        | Self::Mode(3)
+                        | Self::ApplyCpuFans { .. }
+                        | Self::ApplyTuning(_)
+                ))
+        {
             return Err(DomainError::Peer("performance mode unknown"));
         }
         #[cfg(feature = "candidate")]
         if matches!(self, Self::PrepareCustomTurbo) {
+            if source.turbo_submode.variant_changed || source.turbo_submode.pending {
+                return Err(DomainError::Peer("independent fan control unavailable"));
+            }
             return Self::Mode(2).apply_request(source);
         }
         #[cfg(feature = "candidate")]
@@ -915,8 +1199,9 @@ impl Command {
             s.switching.status = GpuStatus::Ready;
         }
         if !s.switching.status.confirmed()
-            && !((s.declarative || s.family_presets) && matches!(self, Self::Mode(0..=2)))
-            && !(s.family_presets
+            && !((s.declarative || s.native_modes) && matches!(self, Self::Mode(0..=2)))
+            && !(s.native_modes
+                && s.switching.status != GpuStatus::BalanceFailed
                 && matches!(
                     self,
                     Self::ApplyCpuFans {
@@ -940,7 +1225,9 @@ impl Command {
         match self {
             #[cfg(feature = "candidate")]
             Self::Hardware { active, .. } => {
+                s.turbo_submode = Default::default();
                 // Retain the observed routes, never a previous write grant.
+                s.withdraw_panel_telemetry()?;
                 s.switching.revoke();
                 if s.switching.status == GpuStatus::BalanceFailed {
                     s.switching.status = GpuStatus::Unconfirmed;
@@ -1129,15 +1416,11 @@ impl Command {
                         t.values[3] = i32::from(*v);
                     }
                 }
-                if *gpu_power != GpuPower::Keep {
-                    t.values[4] = 115;
-                    t.boost = matches!(gpu_power, GpuPower::Dynamic(_));
-                    t.turbo = *gpu_power == GpuPower::Super;
-                    t.values[5] = match gpu_power {
-                        GpuPower::Dynamic(w) => i32::from(*w),
-                        GpuPower::Super => 25,
-                        _ => 0,
-                    };
+                if let Some((base, boost)) = gpu_power.target() {
+                    t.values[4] = i32::from(base);
+                    t.turbo = gpu_power.is_super();
+                    t.boost = boost > 0 && !t.turbo;
+                    t.values[5] = i32::from(boost);
                 }
                 t.values[6..8].copy_from_slice(&offsets.unwrap_or_default());
                 t.smooth = *ramp_smooth;
@@ -1214,7 +1497,10 @@ impl Command {
                         .checked_add(1)
                         .ok_or("GPU epoch exhausted")?;
                 }
-                if s.switching.status == GpuStatus::Unconfirmed {
+                if matches!(
+                    s.switching.status,
+                    GpuStatus::Unconfirmed | GpuStatus::PanelOnly
+                ) {
                     s.switching.status = GpuStatus::Ready;
                 }
             }
@@ -1230,8 +1516,7 @@ impl Command {
                 && s.switching.permits(*target) =>
             {
                 #[cfg(feature = "candidate")]
-                if s.fans != FanTopology::Dual
-                    || !s.switching.candidate_valid(*expected, *running)
+                if !s.switching.candidate_valid(*expected, *running)
                     || !s.switching.candidate_target(*target)
                 {
                     return Err(DomainError::Fatal("candidate GPU transition denied"));
@@ -1350,6 +1635,9 @@ impl Command {
             Self::Mode(_) | Self::ApplyTuning(_) | Self::ApplyCpuFans { .. }
         ) {
             s.mode_pending = false;
+        }
+        if s.mode != 2 || s.mode_pending {
+            s.turbo_submode.active = None;
         }
         if s.mode != 3 {
             s.custom_targets = Default::default();
@@ -1548,20 +1836,47 @@ impl Snapshot {
                     {
                         return Err("panel observation changed unrelated hardware");
                     }
+                    if matches!(
+                        self.panel_route,
+                        Some(PanelRoute::External | PanelRoute::Windows)
+                    ) && self.charge.route != ChargeRoute::LegacyBlocked
+                    {
+                        expected.panel_read = actual.panel_read;
+                    }
+                    expected.windows_camera = actual.windows_camera;
                     expected.panel_mux = actual.panel_mux;
                     expected.lighting = actual.lighting;
                     expected.light = actual.light;
                     expected.prefs.last_white_level = actual.prefs.last_white_level;
                 }
+                if !self.declarative && self.panel_route.is_none() {
+                    // A fresh native observation can change fan capabilities only.
+                    // GPU grants stay revoked until an independent GPU read.
+                    expected.fans = actual.fans;
+                    expected.native_modes = actual.native_modes;
+                    expected.custom_slot = actual.custom_slot;
+                    if actual.book.turbo.is_some()
+                        && (actual.tuning_read_only() || actual.declarative)
+                    {
+                        return Err("invalid observed tuning reference");
+                    }
+                    expected
+                        .book
+                        .project_turbo(actual.book.turbo, Some(&self.book));
+                }
                 expected.mode = actual.mode;
                 expected.mode_pending = actual.mode_pending;
+                expected.turbo_submode = actual.turbo_submode;
                 expected.startup_clock_warning = actual.startup_clock_warning;
                 expected.brightness = actual.brightness;
                 expected.display.clone_from(&actual.display);
                 expected.refresh = actual.refresh;
                 expected.rates.clone_from(&actual.rates);
                 if !self.charge.compatible(actual.charge)
-                    || actual.charge.phase != ChargePhase::Unknown
+                    || !matches!(
+                        actual.charge.phase,
+                        ChargePhase::Unknown | ChargePhase::NoLimit
+                    )
                     || actual.charge.override_owned != Signal::Unknown
                     || actual.charge.gate_active != Signal::Unknown
                 {

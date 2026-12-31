@@ -11,13 +11,27 @@ impl Ui<'_> {
 
         self.panel(row, 12., c.card, Some(c.edge));
         self.icon(id, 20., y + 8., 24., true, true);
+        let restart_title = card == Gpu
+            && s.switching.status.confirmed()
+            && (s.mini_second_fan() || s.mini_gpu_live())
+            && s.gpu != s.details.prefs.running_gpu;
         let (label, meta) = match card {
             Performance if s.mode_pending => (format!("性能模式：{}", s.performance_name()), ""),
             Performance if s.custom_selected() => {
                 (format!("自定义模式：{}", s.performance_name()), "")
             }
-            Performance => (format!("性能模式：{}", MODES[s.mode]), ""),
+            Performance => (format!("性能模式：{}", s.performance_name()), ""),
+            Gpu if s.switching.status == openme_model::GpuStatus::PanelOnly => {
+                ("独显驱动内屏".into(), "仅监测")
+            }
             Gpu if !s.switching.status.confirmed() => ("显卡状态待确认".into(), "请刷新状态"),
+            Gpu if restart_title => (
+                format!(
+                    "{} → {} · 待重启",
+                    GPU[s.details.prefs.running_gpu], GPU[s.gpu]
+                ),
+                "",
+            ),
             Gpu => (
                 format!(
                     "显卡模式：{}",
@@ -65,12 +79,17 @@ impl Ui<'_> {
             Battery => (
                 "电池健康".into(),
                 s.charge_reason.unwrap_or_else(|| {
-                    s.limit
-                        .map_or("上限 —", |i| ["上限 60%", "上限 80%", "上限 100%"][i])
+                    if s.charge_status == ChargeStatus::NoLimit {
+                        "不限充"
+                    } else {
+                        s.limit
+                            .map_or("上限 —", |i| ["上限 60%", "上限 80%", "上限 100%"][i])
+                    }
                 }),
             ),
         };
-        let r = b(198., y + 8., w - 218., 24.);
+        let live_x = if restart_title { 222. } else { 198. };
+        let r = b(live_x, y + 8., w - live_x - 20., 24.);
         if s.candidate && card == Refresh {
             self.l.descriptions.push((
                 "mini/panel",
@@ -83,6 +102,8 @@ impl Ui<'_> {
             (presets_x - 50. - 6., 5)
         } else if card == Performance {
             (r.x - 50. - 6., MINI_PRESET)
+        } else if restart_title {
+            (r.x - 50. - 6., 5)
         } else {
             (150., 5)
         };
@@ -105,6 +126,9 @@ impl Ui<'_> {
                 c.muted,
                 2,
             ),
+            Gpu if s.mini_second_fan() && !self.artwork => {
+                self.live_text(Field::Rpm(1, s.fan_label(1)), r, 0, c.muted, 2);
+            }
             _ => self.text(meta, r, 0, c.muted, 2),
         }
         let t = y + 36.;
@@ -305,6 +329,7 @@ impl Ui<'_> {
             match i {
                 1 => "Win键锁",
                 2 => "Fn 键",
+                3 if s.declarative => "摄像头",
                 5 => "OSD",
                 _ => KEYS[i],
             },

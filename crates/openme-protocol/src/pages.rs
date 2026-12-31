@@ -139,7 +139,7 @@ mod tests {
     }
     #[test]
     fn v15_strict_version_and_page_keys() {
-        assert_eq!(FRONTEND_CONTRACT, 59);
+        assert_eq!(FRONTEND_CONTRACT, 72);
         for old in 0..FRONTEND_CONTRACT {
             let mut f = Frame::new(KEY, Wire::Hello);
             f.frontend_contract = old;

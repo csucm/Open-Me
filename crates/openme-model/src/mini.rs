@@ -138,6 +138,8 @@ impl Demand {
     pub const BATTERY: u16 = 128;
     // Full only. A factory target can still yield PL1 when the dGPU sleeps.
     pub const FACTORY: u16 = 256;
+    // EC-only PL1. This field must never start an adapter capability probe.
+    pub const CPU_PL1: u16 = 512;
     pub const CPU_MINI: u16 = Self::CPU_TEMP | Self::CPU_FAN;
     pub const GPU_FIELDS: u16 = Self::GPU_TEMP | Self::GPU_METRICS | Self::VRAM;
     pub fn for_fans(self, fans: crate::FanTopology) -> Self {
@@ -160,7 +162,8 @@ impl Demand {
         | Self::GPU_FIELDS
         | Self::SECOND_FAN
         | Self::BATTERY
-        | Self::FACTORY;
+        | Self::FACTORY
+        | Self::CPU_PL1;
     pub fn has(self, field: u16) -> bool {
         self.0 & field != 0
     }

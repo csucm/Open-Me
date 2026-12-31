@@ -97,7 +97,8 @@ impl Ui<'_> {
         let line = |dy, h| b(area.x, copy_y + dy, area.w, h);
         let value = line(22., 34.);
         let source = line(60., 20.);
-        if [bar, value, source]
+        let status = line(84., 20.);
+        if [bar, value, source, status]
             .into_iter()
             .any(|slot| self.l.visible(slot))
         {
@@ -112,13 +113,7 @@ impl Ui<'_> {
         self.text("剩余电量", line(0., 20.), 0, c.muted, 1);
         self.live_text(Field::Battery, value, 3, c.text, 1);
         self.live_text(Field::Plugged, source, 0, c.muted, 1);
-        self.text(
-            format!("限充回读 {}  {}", s.limit_label(), s.charge_status),
-            line(84., 20.),
-            0,
-            c.muted,
-            1,
-        );
+        self.live_text(Field::ChargeLimit(s.charge_status), status, 0, c.muted, 1);
     }
 
     pub(super) fn power(&mut self, x: f32, y: f32, w: f32) {
@@ -155,8 +150,7 @@ impl Ui<'_> {
                         "唤醒后恢复此前档位的模拟偏好。",
                         "睡眠或休眠前临时切换，唤醒后按供电恢复。",
                     ),
-                    self.s
-                        .wording("此模拟机型未开放睡眠档位控制。", "暂不支持睡眠档位控制。"),
+                    s.wording("此模拟机型未开放睡眠档位控制。", "暂不支持睡眠档位控制。"),
                 ),
             ][i];
             self.policy_row(

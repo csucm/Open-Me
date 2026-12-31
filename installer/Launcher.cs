@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -13,8 +14,8 @@ using System.Windows.Forms;
 using System.Xml.Linq;
 [assembly: AssemblyTitle("Open-Me")]
 [assembly: AssemblyProduct("Open-Me")]
-[assembly: AssemblyVersion("0.7.5.0")]
-[assembly: AssemblyFileVersion("0.7.5.0")]
+[assembly: AssemblyVersion("0.7.7.0")]
+[assembly: AssemblyFileVersion("0.7.7.0")]
 
 internal static class Launcher {
     static readonly XNamespace Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
@@ -100,6 +101,59 @@ internal static class Launcher {
         dynamic after=Read(folder,login);
         Require(enabled ? after!=null && (bool)after.Enabled : after==null);
     }
+    // Read once in the already-running task entry. Cold logon must never
+    // launch another CLR just to ask the same scheduler about this task.
+    static bool LoginEnabled() {
+        dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
+        service.Connect();
+        dynamic task=Read(service.GetFolder(@"\"),true);
+        return task!=null && (bool)task.Enabled;
+    }
+    internal static int CheckLogin(Func<bool> read,int timeout) {
+        // Only the caller can start Core. A late RPC completion has no effect.
+        int status=66;
+        var worker=new Thread(delegate() {
+            try { status=read()?0:63; }
+            catch(InvalidOperationException) { status=45; }
+            catch(Exception) { status=66; }
+        });
+        worker.IsBackground=true;
+        worker.Start();
+        return worker.Join(timeout)?status:64;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
+    internal static NamedPipeServerStream LoginPipe(string name) {
+        var acl=new PipeSecurity();
+        acl.SetAccessRuleProtection(true,false);
+        acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid,null),
+            PipeAccessRights.FullControl,AccessControlType.Deny));
+        acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(Sid),
+            PipeAccessRights.FullControl,AccessControlType.Allow));
+        return new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,256,256,acl);
+    }
+    // Never hand a successful task check to a different process. The child
+    // independently authenticates the server image, logon token and session.
+    internal static int ConfirmChild(NamedPipeServerStream pipe,WaitHandle exited,Func<int> exitCode,
+                                     int expectedPid,int timeout) {
+        // EndWaitForConnection owns the completion event. On early child exit
+        // or timeout the pipe is disposed by our caller. Do not close the
+        // event underneath the asynchronous cancellation callback.
+        var connection=pipe.BeginWaitForConnection(null,null);
+        switch(WaitHandle.WaitAny(new[]{exited,connection.AsyncWaitHandle},timeout)) {
+            case 0: return exitCode();
+            case 1: break;
+            default: return 67;
+        }
+        pipe.EndWaitForConnection(connection);
+        uint pid;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out pid) || pid!=expectedPid) return 67;
+        var data=Encoding.ASCII.GetBytes("logon-v1/"+Package.Build+"/"+pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var frame=BitConverter.GetBytes(data.Length).Concat(data).ToArray();
+        pipe.Write(frame,0,frame.Length);
+        return 0;
+    }
     internal static string StartupMessage(int code) {
         switch(code) {
             case 40: return "设备管理会话已被占用，请退出其他设备管理程序后重试。";
@@ -120,11 +174,16 @@ internal static class Launcher {
             case 55: return "无法初始化按键监听。";
             case 56: return "面板连接或程序身份校验失败。";
             case 57: return "后台程序运行异常。";
-            case 58: return "当前 EC 平台暂不支持设备控制。";
+            case 58: return "当前 EC 平台暂不支持此操作。";
             case 59: return "无法将设备状态与本地配置安全合并。";
             case 60: return "无法识别启动参数。";
             case 61: return "后台已启动，但未能确认面板显示。请从托盘重新打开面板。";
             case 62: return "尚未收到启动结果。请先检查托盘，避免重复启动。";
+            case 63: return "登录任务已关闭或不存在。";
+            case 64: return "等待 Windows 登录任务状态超时。";
+            case 65: return "无法启动或等待登录任务助手。";
+            case 66: return "无法读取 Windows 登录任务状态。";
+            case 67: return "未能确认登录启动器与后台程序的身份。";
             default: return "后台服务启动失败，错误代码 "+code+"。";
         }
     }
@@ -168,17 +227,24 @@ internal static class Launcher {
         string id=Guid.NewGuid().ToString("N");
         si.EnvironmentVariables["OPENME_LAUNCH_ID"]=id;
         int code;
+        using(var proof=login?LoginPipe("OpenMe.Logon."+id):null)
         using(var ready=LaunchSignal(id,"Ready"))
         using(var missing=LaunchSignal(id,"PanelFailed"))
         using(var core=Process.Start(si))
         using(var exited=new ManualResetEvent(false)) {
             exited.SafeWaitHandle=new Microsoft.Win32.SafeHandles.SafeWaitHandle(core.Handle,false);
-            code=WaitStartup(exited,ready,missing,delegate {return core.ExitCode;},30000);
+            var elapsed=Stopwatch.StartNew();
+            Func<int> exitCode=delegate {return core.ExitCode;};
+            if(login) {
+                int check=ConfirmChild(proof,exited,exitCode,core.Id,30000);
+                if(check!=0) return check;
+            }
+            code=WaitStartup(exited,ready,missing,exitCode,(int)Math.Max(0,30000-elapsed.ElapsedMilliseconds));
         }
         if(code!=0 && !login) {
             string heading=code==61 || code==62 ? "Open-Me 启动提示" : "Open-Me 无法启动";
             MessageBox.Show(StartupMessage(code)+"\n\n构建 "+Package.Build.Substring(0,8)+"  ·  S"+code,
-                heading+" 0.7.5",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                heading+" 0.7.7",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
         return code;
     }
@@ -199,9 +265,12 @@ internal static class Launcher {
             Require((File.GetAttributes(Root)&FileAttributes.ReparsePoint)==0 && Process.GetCurrentProcess().SessionId!=0);
             if(op!="--open") Require(new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
             if(op!="--install")Require(File.ReadAllText(Owner)==Stamp);
-            if(op=="--scheduled-logon" || op=="--scheduled-open") {
-                return StartCore(op=="--scheduled-logon");
+            if(op=="--scheduled-logon") {
+                int check=CheckLogin(LoginEnabled,25000);
+                if(check!=0) return check;
+                return StartCore(true);
             }
+            if(op=="--scheduled-open") return StartCore(false);
             dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
             service.Connect();
             dynamic folder=service.GetFolder(@"\");
@@ -247,7 +316,7 @@ internal static class Launcher {
             }
         } catch(Exception e) {
             if(op=="--open" || op=="--scheduled-open")
-                MessageBox.Show("Open-Me 无法启动。\n"+e.Message,"Open-Me 0.7.5",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                MessageBox.Show("Open-Me 无法启动。\n"+e.Message,"Open-Me 0.7.7",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return 1;
         }
     }

@@ -30,6 +30,7 @@ fn pair(profile: usize, mask: u16) -> (Snapshot, Grant, Supplement, Samples) {
         ..Default::default()
     };
     let e = Supplement {
+        integrated_ready: false,
         grant: g,
         at: Duration::ZERO,
         epoch: s.switching.epoch,
@@ -120,6 +121,24 @@ fn thermal_reference_needs_current_board_and_demand() {
             .temp[0],
         None
     );
+}
+#[test]
+fn r33_5060_factory_targets_follow_the_observed_limits_and_mode() {
+    let (mut s, g, mut e, mut v) = pair(0, Demand::FACTORY);
+    let projection = crate::project(&s, KEY, Some((KEY, g.plan.id)), g.plan, g.ack).unwrap();
+    v.factory = projection.factory_limits("NVIDIA GeForce RTX 5060 Laptop GPU", 50, 115);
+    assert_eq!(v.factory, Some((100, 15)));
+    e.cached_limits = None;
+    e.pl1 = Some(145);
+    for (mode, watts) in [(0, 100), (1, 115), (2, 115)] {
+        s.mode = mode;
+        e.mode = mode;
+        let r = project_ui(&s, g, Duration::ZERO, &v, Some(&e));
+        assert_eq!((r.pl1, r.tgp), (Some(145), Some(watts)));
+    }
+    v.factory = None;
+    let r = project_ui(&s, g, Duration::ZERO, &v, Some(&e));
+    assert_eq!((r.pl1, r.tgp), (Some(145), None));
 }
 #[test]
 fn independent_targets_and_epoch_scope() {
@@ -223,4 +242,56 @@ fn adapter_names_require_authorized_metrics_and_current_source() {
             }
         }
     }
+}
+
+#[test]
+fn r26_integrated_requires_current_core_frame() {
+    let (mut s, mut g, mut e, v) = pair(0, Demand::ALL);
+    s.panel_route = Some(openme_protocol::PanelRoute::External);
+    s.panel_read.display = openme_protocol::DisplayTopology::Integrated;
+    g.ack = s.permission(Target::Full, Demand(Demand::ALL), 1);
+    e.grant = g;
+    assert!(g.ack.allow_gpu && !g.ack.sample_gpu);
+    assert_eq!(
+        project_ui(&s, g, Duration::ZERO, &v, Some(&e)).usage[1],
+        None
+    );
+    e.integrated_ready = true;
+    assert_eq!(
+        project_ui(&s, g, Duration::ZERO, &v, Some(&e)).usage[1],
+        Some(43)
+    );
+    assert_eq!(project_ui(&s, g, EXPIRY, &v, Some(&e)).usage[1], None);
+    s.panel_read.display = openme_protocol::DisplayTopology::Unconfirmed;
+    assert_eq!(
+        project_ui(&s, g, Duration::ZERO, &v, Some(&e)).usage[1],
+        None
+    );
+}
+
+#[test]
+fn r30_panel_only_metrics_with_zero_factory_authority() {
+    let (mut s, mut g, mut e, v) = pair(0, Demand::ALL);
+    s.gpu = 0;
+    s.prefs.running_gpu = 0;
+    s.switching = openme_protocol::GpuSwitch {
+        status: openme_protocol::GpuStatus::PanelOnly,
+        epoch: 3,
+        ..Default::default()
+    };
+    g.ack = s.permission(Target::Full, Demand(Demand::ALL), 1);
+    g.plan.fields = g.ack.fields;
+    e.grant = g;
+    e.running = 0;
+    e.epoch = 3;
+    let projection = project(&s, KEY, Some((KEY, 1)), g.plan, g.ack).unwrap();
+    assert!(projection.discrete_metrics() && !projection.limits);
+    let r = project_ui(&s, g, Duration::ZERO, &v, Some(&e));
+    assert_eq!(r.temp[1], Some(52));
+    assert_eq!(r.usage[1], Some(43));
+    assert_eq!(r.rpm, [Some(0), Some(2200)]);
+    assert!(!g.ack.fields.has(Demand::FACTORY));
+    assert_eq!((r.pl1, r.tgp), (Some(41), None));
+    s.withdraw_panel_telemetry().unwrap();
+    assert!(project(&s, KEY, Some((KEY, 1)), g.plan, g.ack).is_err());
 }

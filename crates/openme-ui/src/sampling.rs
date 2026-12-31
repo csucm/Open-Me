@@ -219,7 +219,7 @@ impl MockSampler {
             return false;
         };
         if self.clock == Some(flight.clock)
-            && fan_tick(flight.clock.grant.fields)
+            && board_tick(flight.clock)
             && Cadence::at(
                 Some(flight.slot.cadence),
                 now,
@@ -273,6 +273,12 @@ impl MockSampler {
 }
 
 #[cfg(feature = "candidate")]
+fn board_tick(clock: Clock) -> bool {
+    let a = clock.grant;
+    fan_tick(a.fields)
+        || (clock.profile != 2 && a.allow_gpu && !a.sample_gpu && a.fields.has(Demand::GPU_FIELDS))
+}
+#[cfg(feature = "candidate")]
 fn fan_tick(f: Demand) -> bool {
     f.has(Demand::CPU_TEMP | Demand::CPU_FAN | Demand::SECOND_FAN)
 }
@@ -294,8 +300,8 @@ fn busy_timer_marks_fan_due_without_requesting_ipc() {
 }
 
 #[cfg(feature = "candidate")]
-fn board_is_fresh(fields: Demand, consumed: Option<u64>, grant: u64) -> bool {
-    !fan_tick(fields) || consumed != Some(grant)
+fn board_is_fresh(clock: Clock, consumed: Option<u64>) -> bool {
+    !board_tick(clock) || consumed != Some(clock.grant.id)
 }
 
 fn remaining_ms(last: Instant, now: Instant, period_ms: u32) -> u32 {
@@ -334,8 +340,8 @@ fn session_fields(s: &openme_protocol::Snapshot) -> Option<(Target, Demand)> {
 #[cfg(feature = "candidate")]
 fn same_metrics(old: PlanAck, new: PlanAck) -> bool {
     old == new
-        || ((old.fields.0 ^ new.fields.0) == Demand::FACTORY
-            && old.fields.0 & !Demand::FACTORY != 0
+        || ((old.fields.0 ^ new.fields.0) & !(Demand::FACTORY | Demand::CPU_PL1) == 0
+            && old.fields.0 & !(Demand::FACTORY | Demand::CPU_PL1) != 0
             && PlanAck {
                 fields: new.fields,
                 ..old
@@ -422,6 +428,21 @@ fn publish_reading(state: &mut State, fields: Demand, tick: u64, mut next: Readi
     // Hold only deferred EC channels under the still-current grant. An
     // actual board reply (including a missing value) replaces the hold.
     if !fresh {
+        if state.shared_gpu {
+            let old = &state.readings;
+            if fields.has(Demand::GPU_TEMP) {
+                next.temp[1] = old.temp[1];
+            }
+            if fields.has(Demand::GPU_METRICS) {
+                next.models[1] = old.models[1].clone();
+                next.watts[1] = old.watts[1];
+                next.usage[1] = old.usage[1];
+                next.mhz[1..].copy_from_slice(&old.mhz[1..]);
+            }
+            if fields.has(Demand::VRAM) {
+                next.memory = old.memory;
+            }
+        }
         for (i, field) in [Demand::CPU_FAN, Demand::SECOND_FAN]
             .into_iter()
             .enumerate()
@@ -551,7 +572,7 @@ impl App {
                 == clock
                     .grant
                     .fields
-                    .has(Demand::FACTORY)
+                    .has(Demand::FACTORY | Demand::CPU_PL1)
                     .then_some(self.host.session.snapshot().mode)
     }
 
@@ -706,7 +727,7 @@ impl App {
             }
             self.project_current();
         }
-        if fields.0 == 0 {
+        if ack.fields.0 == 0 {
             if self.host.session.release_sampling() != previous.map(|v| (lease.generation, v)) {
                 return Err("missing sampling release");
             }
@@ -856,6 +877,13 @@ impl App {
             self.disconnected();
             return Ok(());
         };
+        if grant.fields.0 == 0 {
+            // The authenticated snapshot withdrew this plan in flight.
+            // Discard all old readings and let the next pump re-plan.
+            self.silence();
+            self.paint_live()?;
+            return Ok(());
+        }
         if !self.bind_timer() {
             return self.timer_failed().await;
         }
@@ -870,7 +898,7 @@ impl App {
             fans: session.snapshot().fans,
             factory_mode: grant
                 .fields
-                .has(Demand::FACTORY)
+                .has(Demand::FACTORY | Demand::CPU_PL1)
                 .then_some(session.snapshot().mode),
         };
         self.sampler.clock = Some(c);
@@ -919,8 +947,7 @@ impl App {
                 .sampler
                 .adapter
                 .renew(self.host.session.snapshot(), now);
-            if (renew
-                || (fan_tick(c.grant.fields) && self.sampler.consumed_board == Some(c.grant.id)))
+            if (renew || (board_tick(c) && self.sampler.consumed_board == Some(c.grant.id)))
                 && Cadence::at(self.sampler.cadence, now, false, gate.period_ms).is_some()
             {
                 if !request_fan_frame(&mut self.sampler.fan_due, link::busy(&mut self.host)) {
@@ -972,7 +999,7 @@ impl App {
                 self.sampler.clear_published(&mut self.state);
                 return;
             }
-            self.sampler.fan_due |= fan_tick(clock.grant.fields);
+            self.sampler.fan_due |= board_tick(clock);
             let accepted = self
                 .sampler
                 .flight
@@ -1090,7 +1117,7 @@ impl App {
             return false;
         };
         #[cfg(feature = "candidate")]
-        let fresh_board = board_is_fresh(c.grant.fields, self.sampler.consumed_board, c.grant.id);
+        let fresh_board = board_is_fresh(c, self.sampler.consumed_board);
         #[cfg(not(feature = "candidate"))]
         let fresh_board = true;
         let tick = self.sampler.step.saturating_add(advance);
@@ -1182,9 +1209,20 @@ impl App {
         #[cfg(feature = "candidate")]
         {
             self.sampler.held_until = None;
-            if fan_tick(c.grant.fields) && fresh_board {
+            if board_tick(c) && fresh_board {
                 self.sampler.consumed_board = Some(c.grant.id);
             }
+        }
+        let mut next = next;
+        if c.grant.fields.has(Demand::BATTERY) {
+            next.charge_trend = self.state.readings.charge_trend;
+            next.charge_trend.observe(
+                self.state.charge_status,
+                c.grant.id,
+                cadence.last_read,
+                next.battery,
+                next.plugged,
+            );
         }
         publish_reading(&mut self.state, c.grant.fields, tick, next, fresh_board);
         if std::mem::take(&mut self.sampler.custom_refresh)
@@ -1223,7 +1261,7 @@ impl App {
             dark: self.state.dark,
         };
         self.gfx.draw_live(i, hwnd, &scene, damage)?;
-        uia::live(hwnd, self.state.readings.clone());
+        uia::live(hwnd, &self.state);
         let after = view::layout_counts();
         self.gfx.live.layouts += after.0 - before.0;
         self.gfx.live.grids += after.1 - before.1;

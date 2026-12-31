@@ -19,6 +19,7 @@ pub(crate) const MESSAGE: u32 = WM_APP + 31;
 type Lease = (u64, u64);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Target {
+    UpdateNotes,
     Action(Action),
     Row(Action, usize),
 }
@@ -223,7 +224,7 @@ pub unsafe fn publish(h: HWND, dpi: u32, l: &Layout, s: &State, lease: Lease, vi
 }
 // Always publish the latest readings, even for a client that is only querying.
 // A tick with no listeners copies one small value, without constructing any COM objects.
-pub unsafe fn live(h: HWND, readings: Readings) {
+pub unsafe fn live(h: HWND, state: &State) {
     let Some(hub) = current(h) else { return };
     let notify = UiaClientsAreListening().as_bool();
     let (epoch, old, new) = {
@@ -236,17 +237,15 @@ pub unsafe fn live(h: HWND, readings: Readings) {
             }
             return;
         };
-        if t.modal || t.readings == readings {
+        let Some(old) = Tree::refresh_live(t, state) else {
             return;
-        }
-        let old = t.readings.clone();
-        Arc::make_mut(t).readings = readings;
+        };
         if !notify {
             return;
         }
         (epoch, old, t.clone())
     };
-    provider::live_events(hub, epoch, &new, &old);
+    provider::live_events(hub, epoch, &new, &old.0, old.1);
 }
 pub unsafe fn take(h: HWND, lease: Lease, l: &Layout, s: &State) -> Option<(Option<Target>, Op)> {
     let hub = current(h)?;

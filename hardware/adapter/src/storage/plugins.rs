@@ -134,7 +134,7 @@ fn hex_hash(state: Sha256State) -> String {
     state.finish().iter().map(|b| format!("{b:02X}")).collect()
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     let mut h = Sha256State::new();
     h.update(bytes);
     hex_hash(h)

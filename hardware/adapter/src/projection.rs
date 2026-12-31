@@ -73,6 +73,7 @@ pub struct Facts {
     pub battery: Battery,
     pub charge: Option<u8>,
     pub fans: Option<FanTopology>,
+    pub panel_only: bool,
     pub selected: Option<Route>,
     pub running: Option<Route>,
     pub hot_paths: Option<u16>,
@@ -86,10 +87,13 @@ pub struct Facts {
 /// Retain Facts alongside it: v15 has no TGP or tri-state battery capability slot.
 pub fn project(base: &Snapshot, f: Facts) -> Checked<Snapshot> {
     let mut s = base.clone();
+    if s.declarative {
+        s.native_modes = false;
+        s.custom_slot = false;
+    }
     s.fans = f.fans.unwrap_or(FanTopology::Unknown);
-    let tuning = f.limits.turbo.is_some() || f.limits.ceilings.is_some();
-    if s.fans == FanTopology::Unknown && tuning {
-        return Err("tuning requires fan evidence");
+    if f.panel_only && (f.selected.is_some() || f.running.is_some() || f.hot_paths.is_some()) {
+        return Err("panel observation cannot carry routes");
     }
     match (f.selected, f.running, f.hot_paths) {
         (Some(selected), Some(running), Some(paths)) => {
@@ -100,23 +104,34 @@ pub fn project(base: &Snapshot, f: Facts) -> Checked<Snapshot> {
             s.switching.igpu_lock = f.igpu_lock;
             s.switching.soft_hot = f.soft_hot;
         }
-        (None, None, None)
-            if !tuning && f.writable == 0 && f.igpu_lock == IgpuLock::None && !f.soft_hot =>
+        (None, Some(running), Some(0))
+            if f.writable == 0 && f.igpu_lock == IgpuLock::None && !f.soft_hot =>
         {
+            s.gpu = running as usize;
+            s.prefs.running_gpu = running as usize;
+            s.switching = GpuSwitch {
+                epoch: 1,
+                status: GpuStatus::RunningOnly,
+                ..Default::default()
+            };
+        }
+        (None, None, None) if f.writable == 0 && f.igpu_lock == IgpuLock::None && !f.soft_hot => {
             // The v15 indices are inert until a fresh observation is confirmed.
             s.gpu = 0;
             s.prefs.running_gpu = 0;
             s.switching = GpuSwitch {
                 epoch: 1,
-                status: GpuStatus::Unconfirmed,
+                status: if f.panel_only {
+                    GpuStatus::PanelOnly
+                } else {
+                    GpuStatus::Unconfirmed
+                },
                 ..Default::default()
             };
         }
         _ => return Err("inconsistent GPU evidence"),
     }
-    if !s.switching.candidate_valid(s.gpu, s.prefs.running_gpu)
-        || (f.writable != 0 && s.fans != FanTopology::Dual)
-    {
+    if !s.switching.candidate_valid(s.gpu, s.prefs.running_gpu) {
         return Err("invalid GPU capability");
     }
     if s.panel_route
@@ -138,8 +153,8 @@ pub fn project(base: &Snapshot, f: Facts) -> Checked<Snapshot> {
     s.percent = f.charge.filter(|v| {
         matches!(v, 60 | 80 | 100) && !s.declarative && f.battery != Battery::Unsupported
     });
-    s.book.turbo = f.limits.turbo;
-    if let Some(c) = f.limits.ceilings {
+    s.book.turbo = f.limits.turbo.filter(|_| !s.tuning_read_only());
+    if let Some(c) = f.limits.ceilings.filter(|_| s.book.turbo.is_some()) {
         s.book.ceilings = c;
     } else if base.book.turbo.is_some() || s.book.turbo.is_some() {
         return Err("power limits unknown");

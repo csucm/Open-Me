@@ -163,24 +163,30 @@ impl App {
                 let dirty = protect_draft(&self.state, self.dragging);
                 self.state.tuning_confirmed = false;
                 self.project_current();
+                let read_only = self.state.tuning_read_only();
                 let d = &mut self.state.details;
-                d.baseline = reply.tuning.filter(|r| r.sample.is_ok());
+                d.baseline = reply.tuning.filter(|r| read_only || r.sample.is_ok());
                 d.tune_unknown = d
                     .baseline
                     .and_then(|r| r.sample.ok()?.reference())
                     .is_none();
+                d.tune_unknown |= read_only;
                 if !dirty && !d.tune_unknown {
                     d.reload();
                 }
                 if manual && !dirty {
-                    self.state.notice = Some(if d.tune_unknown {
-                        "设备能力未确认"
-                    } else {
-                        "已刷新设备能力，未应用方案"
-                    });
+                    self.state.notice = Some(
+                        if read_only && d.baseline.is_some_and(|v| v.sample.is_ok()) {
+                            "已刷新只读参数，未更改档位或方案"
+                        } else if d.tune_unknown {
+                            "设备能力未确认"
+                        } else {
+                            "已刷新设备能力，未应用方案"
+                        },
+                    );
                     self.state.hover = None;
-                    self.state.focus =
-                        Action::Tuning(if d.book.turbo.is_none() || d.book.items.is_empty() {
+                    self.state.focus = Action::Tuning(
+                        if read_only || d.book.turbo.is_none() || d.book.items.is_empty() {
                             TuneAction::Read
                         } else {
                             TuneAction::More

@@ -25,6 +25,13 @@ pub enum Stage {
     Unsupported = 58,
     Binding = 59,
     Entry = 60,
+    // 61 and 62 are reserved by Launcher.WaitStartup. Scheduled login
+    // has no dialog, so retain the cause in Task Scheduler's result.
+    LoginDisabled = 63,
+    LoginTimeout = 64,
+    LoginHelper = 65,
+    LoginQuery = 66,
+    LoginProof = 67,
 }
 impl Stage {
     pub(super) fn owner(entry: &Result<ResidentEntry, i32>) -> Self {

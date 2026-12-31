@@ -30,5 +30,7 @@ openrevo-core = { path = "../upstream/OpenRevo.Upstream/crates/openrevo-core", v
 # Remove unused upstream thread wrappers across crate boundaries before
 # code folding. Keep public symbols available for the paired PE/PDB audit.
 lto = "thin"
+opt-level = "s"
+codegen-units = 1
 panic = "unwind"
 strip = "symbols"

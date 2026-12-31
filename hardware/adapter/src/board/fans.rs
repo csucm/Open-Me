@@ -1,36 +1,34 @@
-//! A compatibility set for the narrow CPU/fan command only. Never use these
-//! tables for model detection, power limits, GPU capabilities or full tuning.
-use super::{flatten, gm6, ModeEvidence, Physical, SystemInfoSnapshot};
-use openrevo_core::system::power_mode::{FAN_TABLE_GAMING, FAN_TABLE_OFFICE, FAN_TABLE_TURBO};
-
-fn supported(i: &SystemInfoSnapshot, control: [u8; 4]) -> bool {
-    gm6(i, control)
-        && i.bios_version.eq_ignore_ascii_case("N.1.04MRO11")
-        && matches!(control, [16, 0, 0xa1, 0x94 | 0xb4])
+//! Firmware-owned fan RAM requires a stable zero observation or a pinned record.
+use super::{FactoryImage, ModeEvidence, Physical};
+pub fn firmware_zero(i: &FactoryImage) -> bool {
+    i.mode.table_index().is_some() && i.mode.0[8] == 0 && i.table == [0; 96]
 }
-
+/// A historical zero-bank receipt alone never identifies arbitrary RAM.
+/// A retained software image must still have our shape and provenance.
+pub fn firmware_image(
+    i: &FactoryImage,
+    pinned: impl FnOnce() -> bool,
+    software: impl FnOnce() -> bool,
+) -> bool {
+    firmware_zero(i) || (ready(i.mode, &i.table) && pinned() && (i.table == [0; 96] || software()))
+}
+/// A CPU-only entry may leave an empty RAM bank in custom mode. Keep
+/// the factory proof while it can still be captured, never infer it later.
+pub(crate) fn pin_on_entry(firmware: bool, needs_table: bool, e: &super::Evidence) -> bool {
+    firmware
+        && (needs_table
+            || (e.mode.table_index().is_some() && e.mode.0[8] == 0 && e.fans == Some([0; 96])))
+}
 impl Physical {
-    pub(super) fn compatible_fans(&self) -> bool {
-        let p = &self.platform;
-        // standard_modes on this board already requires two observed fans and
-        // the native platform. Do not infer either from a fallback table.
-        p.standard_modes
-            && !p.standard_tuning
-            && p.factory_modes.is_none()
-            && p.nvram_bytes >= 80
-            && supported(&p.identity, p.control)
+    pub(super) fn firmware_fans(&self) -> bool {
+        self.platform.firmware_fans && self.local_fan_bank()
     }
 }
-
 /// RamFan1p5 has 13 regular GPU duties, two maxima and one control byte.
 pub(crate) fn encode(mut table: [u8; 96]) -> [u8; 96] {
     let max = table[95];
     table[93..].copy_from_slice(&[max, max, max.max(160)]);
     table
-}
-
-pub(crate) fn defaults() -> [[u8; 96]; 3] {
-    [FAN_TABLE_OFFICE, FAN_TABLE_GAMING, FAN_TABLE_TURBO].map(|f| encode(flatten(&f)))
 }
 
 pub(crate) fn custom(t: &[u8; 96]) -> bool {
@@ -48,19 +46,16 @@ pub(crate) fn custom(t: &[u8; 96]) -> bool {
     }) && t[93..] == [200; 3]
 }
 
-/// Preparation may request a normal mode transition. A write also requires a
-/// fresh classic turbo observation and the adapter's original EC snapshot.
+/// Require a stable slot, latch and a complete zero or software image.
 pub(crate) fn ready(m: ModeEvidence, t: &[u8; 96]) -> bool {
-    let [ap, _, _, _, _, _, mode, flags, latch, _, _] = m.0;
-    if !matches!(mode, 64 | 65) || flags & !0x88 != 0 || m.startup(true).is_none() {
-        return false;
-    }
-    match (latch, flags & 128) {
-        (0, 0) => *t == [0; 96] && matches!(ap, 0 | 1 | 128 | 129),
-        (4, 0) => ap & 0x81 == 0x81 && defaults().contains(t),
-        (4, 128) => ap & 0x81 == 0x81 && mode == 65 && custom(t),
-        _ => false,
-    }
+    m.custom_slot()
+        && m.startup(true).is_some()
+        && match (m.0[8], m.0[7] & 128) {
+            (0, 0) => *t == [0; 96],
+            (4, 0) => custom(t),
+            (4, 128) => m.startup(true) == Some(3) && custom(t),
+            _ => false,
+        }
 }
 
 pub(super) fn boost_snapshot(
@@ -73,41 +68,19 @@ pub(super) fn boost_snapshot(
 }
 
 #[test]
-fn q40_gm6_boost_release_preserves_verified_image() {
-    let mut m = ModeEvidence([128, 64, 16, 0, 128, 0, 64, 0, 0, 0, 0]);
-    let (on, normal, table) = boost_snapshot(m, [0; 96]).unwrap();
-    assert!(on);
-    m.0[1] = 0;
-    assert_eq!(boost_snapshot(m, table), Some((false, normal, table)));
-    assert!(boost_snapshot(m, defaults()[0]).is_none());
-    let mut m = ModeEvidence([129, 80, 16, 131, 0, 0, 64, 0, 4, 0, 0]);
-    let mut t = defaults()[2];
-    let (on, normal, table) = boost_snapshot(m, t).unwrap();
-    assert!(on);
-    m.0[1] = 16;
-    assert_eq!(boost_snapshot(m, t), Some((false, normal, table)));
-    t[94] -= 1;
-    assert!(boost_snapshot(m, t).is_none());
-}
-
-#[test]
-fn q40_compatibility_is_bound_to_known_board_bios_and_control() {
-    let mut i = SystemInfoSnapshot {
-        board_model: "GM6IQ0C".into(),
-        system_product: "JiguangX Series GM6IQ0C".into(),
-        bios_version: "N.1.04MRO11".into(),
-        cpu_name: "Intel(R) Core(TM) i7-14650HX".into(),
-        os_caption: String::new(),
+fn firmware_zero_requires_both_latch_and_bytes() {
+    let mut i = FactoryImage {
+        mode: ModeEvidence([4, 0, 0, 0, 0, 0, 64, 0, 0, 8, 128]),
+        limits: [0; 9],
+        table: [0; 96],
     };
-    for support in [0x94, 0xb4] {
-        assert!(supported(&i, [16, 0, 161, support]));
-    }
-    for control in [[16, 7, 161, 148], [16, 0, 161, 0], [23, 0, 161, 148]] {
-        assert!(!supported(&i, control));
-    }
-    i.board_model = "GM6AQ0C".into();
-    assert!(!supported(&i, [16, 0, 161, 148]));
-    i.board_model = "GM6IQ0C".into();
-    i.bios_version.clear();
-    assert!(!supported(&i, [16, 0, 161, 148]));
+    assert!(firmware_zero(&i));
+    i.table[40] = 1;
+    assert!(!firmware_zero(&i));
+    i.table[40] = 0;
+    i.mode.0[8] = 4;
+    assert!(!firmware_zero(&i));
+    i.mode.0[8] = 0;
+    i.mode.0[7] = 128;
+    assert!(!firmware_zero(&i));
 }

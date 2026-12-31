@@ -15,6 +15,36 @@ use serde::{Deserialize, Serialize};
 /// Session-only absence of a trustworthy EC mode. Never an index, target or saved mode.
 pub const MODE_UNKNOWN: usize = 4;
 
+/// Tongfang factory sub-mode within the shared turbo performance mode.
+/// This is a confirmed firmware state, never a guessed preference.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurboSubmode {
+    High,
+    Silent,
+}
+
+impl TurboSubmode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "高能狂暴",
+            Self::Silent => "静音狂暴",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TurboSubmodeState {
+    pub supported: bool,
+    pub variant_changed: bool,
+    pub pending: bool,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub active: Option<TurboSubmode>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub saved: Option<TurboSubmode>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Range(pub i32, pub i32, pub i32);
 impl Range {
@@ -44,8 +74,8 @@ pub const LIMITS: [Range; 9] = [
     Range(15, 235, 1),
     Range(35, 255, 1),
     Range(80, 100, 1),
-    Range(35, 115, 1),
-    Range(0, 25, 1),
+    Range(35, 175, 1),
+    Range(0, 35, 1),
     Range(0, 200, 1),
     Range(0, 1000, 5),
     Range(100, 12700, 100),

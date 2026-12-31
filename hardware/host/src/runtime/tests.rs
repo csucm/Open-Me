@@ -10,12 +10,14 @@ const ROOT: OperationLease = OperationLease {
 };
 #[derive(Default)]
 struct Bus {
+    ac_online: Option<bool>,
     screen_pending: bool,
     opened: Vec<OpenTarget>,
     capture: Option<Vec<Vec<u8>>>,
     startup_observed: Option<bool>,
     startup_queries: usize,
     updating: bool,
+    preparing: bool,
     update_requests: Vec<CommunityOp>,
     repair_starts: usize,
     repairing: bool,
@@ -29,6 +31,9 @@ struct Bus {
 #[derive(Clone, Default)]
 struct Mock(Rc<RefCell<Bus>>);
 impl System for Mock {
+    fn ac_online(&self) -> Option<bool> {
+        self.0.borrow().ac_online
+    }
     fn screen_pending(&self) -> bool {
         self.0.borrow().screen_pending
     }
@@ -38,6 +43,9 @@ impl System for Mock {
     }
     fn poll_open(&mut self) -> Option<OpenResult> {
         Some(OpenResult::Accepted)
+    }
+    fn update_preparing(&self) -> bool {
+        self.0.borrow().preparing
     }
     fn update_active(&self) -> bool {
         self.0.borrow().updating
@@ -443,6 +451,7 @@ fn q57_tray_igpu_cannot_prepare_balance_during_repair() {
     h.sys.0.borrow_mut().repairing = true;
     h.disconnect("close panel").unwrap();
     let before = h.current().unwrap().clone();
+    assert!(h.repair_blocks(&Command::Preference(Preference::BatteryPerformance)));
     h.tray_gpu(cmd).unwrap();
     assert_eq!(&before, h.current().unwrap());
     assert!(h.pending_write.is_none());
@@ -904,6 +913,116 @@ fn custom_osd_skips_only_preparation_and_requires_confirmed_custom() {
 }
 
 #[test]
+fn r31_mode_key_cycles_factory_modes_and_skips_battery_turbo() {
+    for (power, expected) in [
+        (Some(true), [2, 0, 1, 2]),
+        (Some(false), [0, 1, 0, 1]),
+        (None, [0, 1, 0, 1]),
+    ] {
+        let mut h = boot();
+        for (i, mode) in expected.into_iter().enumerate() {
+            let at = i as u64 * 600;
+            assert_eq!(h.press(0, at), Press::Queued);
+            let receipt = h.key(0, at + 1, [true; 3], || power).unwrap().unwrap();
+            assert!(receipt.outcome.accepted());
+            assert_eq!(h.current().unwrap().mode, mode);
+            assert_eq!(h.press(0, at + 499), Press::Debounced);
+        }
+    }
+}
+
+#[test]
+fn r31_mode_key_forwards_one_request_and_waits_for_panel_receipt() {
+    for target in [Target::Full, Target::Mini] {
+        let mut h = boot();
+        h.attach(h.next_lease().unwrap(), WakeSequence(1), target)
+            .unwrap();
+        assert!(matches!(exchange(&mut h, Wire::Hello), Wire::Attached(_)));
+        let rev = h.current().unwrap().revision;
+        assert_eq!(h.press(0, 1000), Press::Queued);
+        assert!(h.key(0, 1002, [true; 3], || Some(true)).unwrap().is_none());
+        assert!(h.tray_pending);
+        let msg = std::mem::take(&mut h.sys.0.borrow_mut().packet);
+        let Wire::Desktop(Desktop::Run(q @ Quick::Mode(2))) =
+            Wire::parse(&msg, h.lease, REPLY_LIMIT).unwrap()
+        else {
+            panic!("missing forwarded mode key")
+        };
+        assert_eq!(h.current().unwrap().mode, 1);
+        assert_eq!(h.current().unwrap().revision, rev);
+        assert_eq!(h.press(0, 1600), Press::Queued);
+        assert!(h.key(0, 1600, [true; 3], || panic!()).unwrap().is_none());
+        assert!(h.sys.0.borrow().packet.is_empty());
+        let cmd = q.command(h.current().unwrap()).unwrap();
+        assert!(matches!(exchange(&mut h, command_request(cmd, rev)),
+            Wire::Receipt(r) if r.outcome.accepted()));
+        assert!(matches!(
+            exchange(&mut h, Wire::TrayDone(true)),
+            Wire::TrayDone(true)
+        ));
+        assert!(!h.tray_pending);
+        assert_eq!(h.current().unwrap().mode, 2);
+        assert_eq!(h.current().unwrap().revision.0, rev.0 + 1);
+        assert!(h.key(0, 1601, [true; 3], || panic!()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn r31_mode_key_never_replays_blocked_events() {
+    let mut h = boot();
+    for i in 0..6 {
+        h.sys.0.borrow_mut().preparing = i == 0;
+        h.sys.0.borrow_mut().repairing = i == 1;
+        h.sleeping = i == 2;
+        h.pending_gpu = i == 3;
+        h.tray_pending = i == 4;
+        let at = 600 * i;
+        assert_eq!(h.press(0, at), Press::Queued);
+        let delay = if i == 5 { 2000 } else { 0 };
+        assert!(h
+            .key(0, at + delay, [true; 3], || Some(true))
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(h.current().unwrap().mode, 1);
+    assert!(h.key(0, 5100, [true; 3], || Some(true)).unwrap().is_none());
+    assert_eq!(h.press(0, 5200), Press::Queued);
+    assert!(h.key(0, 5201, [true; 3], || Some(true)).unwrap().is_some());
+}
+
+#[test]
+fn r31_mode_key_uses_only_a_confirmed_manual_selection_as_cycle_cursor() {
+    struct NoWrite;
+    impl Backend for NoWrite {
+        fn execute(&mut self, _: Request, _: &mut Snapshot) -> Checked<Receipt> {
+            panic!("the panel must own the request")
+        }
+    }
+    for allow in [false, true] {
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        s.native_modes = true;
+        s.fans = FanTopology::Dual;
+        s.toggle_caps[6] = false;
+        s.book.project_turbo(None, None);
+        s.options.battery_performance = allow;
+        assert!(s.valid());
+        let mut h = boot_core(Core::new(ROOT, s, NoWrite).unwrap());
+        h.attach(h.next_lease().unwrap(), WakeSequence(1), Target::Mini)
+            .unwrap();
+        h.receive(&Wire::Hello.bytes(h.lease).unwrap()).unwrap();
+        h.sys.0.borrow_mut().packet.clear();
+        assert_eq!(h.press(0, 500), Press::Queued);
+        assert!(h.key(0, 501, [true; 3], || Some(false)).unwrap().is_none());
+        let p = h.sys.0.borrow();
+        assert!(p.packet.is_empty());
+        assert!(h.current().unwrap().mode_unknown() && h.current().unwrap().tuning_read_only());
+    }
+}
+
+#[test]
 fn preflight_before_owner_and_resident_events() {
     assert!(Host::boot(
         &["--candidate"],
@@ -917,7 +1036,7 @@ fn preflight_before_owner_and_resident_events() {
     let mut h = boot();
     assert_eq!(h.press(0, 0), Press::Queued);
     assert_eq!(h.press(0, 1), Press::Coalesced);
-    assert!(h.key(0, 3, [true; 3]).unwrap().is_some());
+    assert!(h.key(0, 3, [true; 3], || Some(true)).unwrap().is_some());
     assert_eq!(h.current().unwrap().mode, 2);
     assert!(h
         .sys
@@ -1233,6 +1352,58 @@ fn disconnect_and_drop_release_exactly_once() {
 }
 
 #[test]
+fn update_conflict_is_reversible_without_stopping() {
+    let mut h = boot();
+    connect(&mut h, 1);
+    h.sys.0.borrow_mut().updating = true;
+    assert!(h.control_blocked() && !h.update_conflict());
+    assert!(!h.mode_changes_blocked());
+    h.sys.0.borrow_mut().preparing = true;
+    assert!(h.mode_changes_blocked());
+    let before = h.current().unwrap().clone();
+    for (i, command) in [
+        Command::Brightness(30),
+        Command::Mode(2),
+        Command::BeginRefresh {
+            display: before.display.clone(),
+            expected_hz: before.refresh,
+            target_hz: 60,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req = Request {
+            revision: before.revision,
+            request_id: RequestId(i as u64 + 1),
+            command,
+        };
+        assert!(
+            matches!(exchange(&mut h,Wire::Request(req)),Wire::Receipt(r) if r.outcome==Outcome::Busy)
+        );
+    }
+    assert_eq!(h.current().unwrap().revision, before.revision);
+    assert!(!h.preparing_blocks(&Command::RestoreRefresh {
+        trial_id: 1,
+        display: before.display.clone()
+    }));
+    h.sys.0.borrow_mut().preparing = false;
+    assert!(!h.preparing_blocks(&Command::Brightness(30)));
+    h.sys.0.borrow_mut().repairing = true;
+    assert!(h.update_conflict());
+    h.sys.0.borrow_mut().repairing = false;
+    h.charge_pending = true;
+    assert!(h.update_conflict());
+    h.charge_pending = false;
+    h.pending_gpu = true;
+    assert!(h.update_conflict());
+    h.pending_gpu = false;
+    h.sleeping = true;
+    assert!(h.update_conflict());
+    h.sleeping = false;
+    assert!(!h.update_conflict() && !h.stopping());
+}
+#[test]
 fn board_scope_and_trial_expiry() {
     let mut h = boot();
     connect(&mut h, 1);
@@ -1250,6 +1421,7 @@ fn board_scope_and_trial_expiry() {
         s,
         a,
         BoardValues {
+            integrated_ready: false,
             rpm: [Some(1300), Some(4700)],
             battery: Some(90),
             cpu_temp: Some(67),
@@ -1289,6 +1461,7 @@ fn board_scope_and_trial_expiry() {
     assert!(
         matches!(exchange(&mut h,Wire::Request(req)),Wire::Receipt(r) if r.outcome==Outcome::TrialStarted)
     );
+    assert!(h.update_conflict());
     h.display = Some(Default::default());
     assert!(!h.gpu_available());
     assert!(h
@@ -1491,11 +1664,47 @@ fn q56_sleep_commit_survives_failed_panel_notification() {
 }
 
 #[test]
+fn r31_manual_selection_has_no_sleep_target_or_power_action() {
+    use PowerEvent::*;
+    for event in [Sleep, Plug, Unplug] {
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        s.native_modes = true;
+        s.fans = openme_protocol::FanTopology::Dual;
+        s.toggle_caps[6] = false;
+        s.book.project_turbo(None, None);
+        let lcd: crate::platform::lcd::Shared = Default::default();
+        let _io = lcd.borrow_mut().simulate_io();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let probe = PowerProbe {
+            lcd: lcd.clone(),
+            calls: calls.clone(),
+            display: s.display.clone(),
+            hz: s.refresh,
+        };
+        let mut h = boot_core(Core::new(ROOT, s, probe).unwrap());
+        h.display = Some(lcd);
+        h.display_power(Some(event)).unwrap();
+        assert!(h.sleep_mode.is_none());
+        let current = h.current().unwrap();
+        assert!(current.mode_unknown());
+        assert!(!calls
+            .borrow()
+            .iter()
+            .any(|&op| matches!(op, "office" | "wake" | "mode")));
+    }
+}
+
+#[test]
 fn q74b_windows_panel_resumes_display_without_native_power_actions() {
     use PowerEvent::*;
     let mut base = initial();
     base.declarative = true;
     base.panel_route = Some(openme_protocol::PanelRoute::Windows);
+    base.toggles[3] = false;
+    base.windows_camera = openme_protocol::CameraProbe::NoCamera;
     base.mode = openme_model::MODE_UNKNOWN;
     base.mode_pending = true;
     base.power = PowerSnapshot::system(vec![], String::new(), false);
@@ -1642,11 +1851,12 @@ fn q60_restricted_session_keeps_display_and_monitoring_without_mode_authority() 
             Command::PrepareCustomTurbo,
             Command::Toggle(6),
             Command::SetIgpuUnlock(true),
+            // A stale switching receipt still fails, independently of mode.
             Command::Gpu {
                 target: 0,
                 expected: s.gpu,
                 running: s.prefs.running_gpu,
-                epoch: s.switching.epoch,
+                epoch: s.switching.epoch + 1,
             },
             Command::ApplyCpuFans {
                 active: s.book.active.clone(),
@@ -1673,7 +1883,10 @@ fn q60_restricted_session_keeps_display_and_monitoring_without_mode_authority() 
         let mut h = boot_core(core);
         let generation = h.keys.generation();
         assert_eq!(h.press(generation, 1000), Press::Queued);
-        assert!(h.key(generation, 1001, [true; 3]).unwrap().is_none());
+        assert!(h
+            .key(generation, 1001, [true; 3], || Some(true))
+            .unwrap()
+            .is_none());
         h.policy.sleep_office = true;
         h.policy.restore_ac = true;
         for event in [
@@ -1762,6 +1975,28 @@ fn q52_temporary_office_is_once_and_never_replaces_the_wake_target() {
     }
 }
 
+#[test]
+fn update_preparation_defers_sleep_and_resume_modes_until_revoked() {
+    use PowerEvent::*;
+    let (mut h, calls, io) = configured_power_host(2, true);
+    h.sys.0.borrow_mut().preparing = true;
+    h.display_power(Some(Sleep)).unwrap();
+    assert!(!calls.borrow().contains(&"office"));
+    h.display_power(Some(Resume)).unwrap();
+    let due = h.wake_deadline().unwrap();
+    while let Ok(f) = io.try_recv() {
+        f();
+        h.poll_display().unwrap();
+    }
+    h.poll_wake(due).unwrap();
+    assert!(!calls.borrow().contains(&"wake"));
+    assert!(h.update_must_yield() && h.update_conflict() && !h.stopping());
+    h.sys.0.borrow_mut().preparing = false;
+    assert!(!h.mode_changes_blocked() && !h.update_must_yield());
+    h.poll_wake(due).unwrap();
+    h.poll_wake(due).unwrap();
+    assert_eq!(calls.borrow().iter().filter(|&&c| c == "wake").count(), 1);
+}
 #[test]
 fn q50_paired_resume_waits_for_settlement_and_consumes_once() {
     use PowerEvent::*;
@@ -2082,6 +2317,60 @@ fn panel_and_idle_tray_stage_only_under_async_admission() {
         assert_eq!(h.current().unwrap().switching.writable, 0);
         assert!(q.command(h.current().unwrap()).is_err());
         assert!(h.pending_write.is_none() && h.drain.panel_settled());
+    }
+}
+
+#[test]
+fn r31_charge_replug_is_one_shot_and_never_restarts_a_watch() {
+    use std::cell::Cell;
+    struct Charge(Rc<Cell<bool>>, Rc<Cell<u32>>);
+    impl Backend for Charge {
+        fn execute(&mut self, _: Request, _: &mut Snapshot) -> Checked<Receipt> {
+            panic!("unexpected command")
+        }
+        fn charge_deadline(&self) -> Option<std::time::Instant> {
+            self.0
+                .get()
+                .then(|| std::time::Instant::now() + std::time::Duration::from_secs(60))
+        }
+        fn sync_charge(&mut self) -> Checked<Option<u8>> {
+            self.1.set(self.1.get() + 1);
+            Ok(Some(80))
+        }
+    }
+    for percent in [60, 80, 100] {
+        let watch = Rc::new(Cell::new(false));
+        let count = Rc::new(Cell::new(0));
+        let mut s = SimHost::isolated(0, ROOT).unwrap().current().clone();
+        s.percent = Some(percent);
+        s.charge = ChargeState {
+            gate_active: openme_protocol::Signal::Off,
+            override_owned: openme_protocol::Signal::Off,
+            phase: if percent == 60 {
+                ChargePhase::RolledBack
+            } else {
+                ChargePhase::Unknown
+            },
+            ..ChargeState::for_route(ChargeRoute::Confirmed)
+        };
+        let mut h = boot_core(Core::new(ROOT, s, Charge(watch.clone(), count.clone())).unwrap());
+        let lcd: crate::platform::lcd::Shared = Default::default();
+        let _rx = lcd.borrow_mut().simulate_io();
+        h.display = Some(lcd);
+        h.gpu = Some(Default::default());
+        h.display_power(Some(PowerEvent::Plug)).unwrap();
+        assert_eq!(count.get(), u32::from(percent != 100));
+        h.display_power(Some(PowerEvent::Plug)).unwrap();
+        assert!(!h.charge_pending);
+        assert_eq!(count.get(), u32::from(percent != 100));
+        h.display_power(Some(PowerEvent::Unplug)).unwrap();
+        watch.set(true);
+        h.display_power(Some(PowerEvent::Plug)).unwrap();
+        assert!(!h.charge_pending);
+        h.schedule_charge_sync();
+        h.sync_charge_if_idle().unwrap();
+        assert!(!h.charge_pending);
+        assert_eq!(count.get(), u32::from(percent != 100));
     }
 }
 
@@ -2448,8 +2737,62 @@ fn initial() -> Snapshot {
 }
 
 #[test]
+fn r32_report_separates_key_request_and_export_power() {
+    use diagnostics::{KeyDispatch, ResultCode, SupportReport};
+    let mut h = boot();
+    h.sys.0.borrow_mut().ac_online = Some(true);
+    assert_eq!(h.press(0, 600), Press::Queued);
+    let r = h.key(0, 601, [true; 3], || Some(true)).unwrap().unwrap();
+    assert!(r.outcome.accepted());
+    let mut s = h.current().unwrap().clone();
+    s.hardware = HardwareControl::Active;
+    for scope in [0, 1] {
+        s.options.panel.scope = scope;
+        for ac in [Some(false), Some(true), None] {
+            let p = h.diagnostics.page_on_power(&s, 0, None, ac).unwrap();
+            let bytes = SupportReport::jsonl(p, scope == 1).unwrap();
+            let first = bytes.split(|v| *v == b'\n').next().unwrap();
+            let row: serde_json::Value = serde_json::from_slice(first).unwrap();
+            let summary = &row["summary"];
+            assert_eq!(summary.get("ac_online"), Some(&json!(ac)));
+            assert_eq!(summary["last_mode_request"]["target"], 2);
+            assert_eq!(summary["last_mode_request"]["ac_online"], true);
+            assert_eq!(summary["last_mode_key"]["dispatch"], "resident");
+            assert_eq!(summary["last_mode_key"]["ac_online"], true);
+        }
+    }
+    let page = h.diagnostics.page(&s, 0, None).unwrap();
+    let PagePayload::Diagnostics { text, .. } = page else {
+        panic!()
+    };
+    let mut report: SupportReport = serde_json::from_str(&text).unwrap();
+    let request = report.summary.last_mode_request.unwrap();
+    assert!(matches!(
+        request.outcome,
+        ResultCode::Applied | ResultCode::Confirmed
+    ));
+    report.summary.last_mode_request.as_mut().unwrap().target = 4;
+    assert!(report.page().is_err());
+    report.summary.last_mode_request = Some(request);
+    report.summary.last_mode_key.as_mut().unwrap().dispatch = KeyDispatch::Busy;
+    assert!(report.page().is_err());
+    h.sleeping = true;
+    assert_eq!(h.press(0, 1200), Press::Queued);
+    assert!(h.key(0, 1201, [true; 3], || panic!()).unwrap().is_none());
+    assert_eq!(
+        h.diagnostics.probes.last_mode_key.unwrap().dispatch,
+        KeyDispatch::Busy
+    );
+    s.hardware = HardwareControl::Released;
+    let mut summary = diagnostics::Summary::capture(&"b".repeat(32), &s);
+    h.diagnostics.probes.apply(&mut summary);
+    assert!(summary.last_mode_key.is_none() && summary.last_mode_request.is_none());
+}
+
+#[test]
 fn q65_live_report_uses_authenticated_single_page() {
     let mut host = boot();
+    host.sys.0.borrow_mut().ac_online = Some(false);
     connect(&mut host, 1);
     let request = PageRequest {
         lease: host.lease,
@@ -2471,6 +2814,7 @@ fn q65_live_report_uses_authenticated_single_page() {
         .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["summary"]["isolated"], false);
+    assert_eq!(rows[0]["summary"]["ac_online"], false);
     assert_eq!(rows[0]["summary"]["build"], "b".repeat(32));
     assert!(host.dispatch(Wire::PageRequest(request)).is_err());
     let next = PageRequest {
@@ -2514,6 +2858,9 @@ fn q65_basic_panel_and_malformed_reports() {
     use openme_protocol::diagnostics::{descriptor, SupportReport};
     let mut s = initial();
     s.declarative = true;
+    // Native-only fields left in the source must not leak into a panel report.
+    s.native_modes = true;
+    assert_ne!(s.switching.writable, 0);
     s.hardware = openme_protocol::HardwareControl::Unavailable;
     s.charge = openme_protocol::ChargeState::for_route(openme_protocol::ChargeRoute::Unsupported);
     s.percent = None;
@@ -2523,7 +2870,10 @@ fn q65_basic_panel_and_malformed_reports() {
         panic!()
     };
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["summary"]["version"], json!([0, 7, 7]));
     assert_eq!(value["summary"]["plans"], 0);
+    assert_eq!(value["summary"]["native_modes"], false);
+    assert_eq!(value["summary"]["gpu_switch_mask"], 0);
     assert!(value["summary"]["gpu_running"].is_null());
     assert!(value["summary"]["mode"].is_null());
     let submit = |v: &serde_json::Value| {
@@ -2536,6 +2886,15 @@ fn q65_basic_panel_and_malformed_reports() {
         )
     };
     assert!(submit(&value).is_ok());
+    for (key, forged) in [
+        ("version", json!([0, 7, 6])),
+        ("native_modes", json!(true)),
+        ("gpu_switch_mask", json!(1)),
+    ] {
+        let mut bad = value.clone();
+        bad["summary"][key] = forged;
+        assert!(submit(&bad).is_err());
+    }
     for key in ["serial", "device_key", "raw", "path", "gate_active"] {
         let mut bad = value.clone();
         bad["summary"]["charge"][key] = serde_json::json!("On");
@@ -2662,9 +3021,14 @@ fn peer_command_errors_only_end_the_current_lease() {
         (initial(), Command::Battery(77), "invalid payload"),
         (initial(), Command::Mode(3), "custom selection unavailable"),
         (
-            initial().gpu_observation(None).unwrap(),
+            {
+                let mut s = initial().gpu_observation(None).unwrap();
+                s.native_modes = false;
+                s.custom_slot = false;
+                s
+            },
             Command::Mode(2),
-            "GPU readback required",
+            "performance mode unknown",
         ),
     ] {
         let r = command_request(command, s.revision);
@@ -2898,8 +3262,13 @@ fn command_preflight_keeps_non_allowlisted_faults_closed() {
         assert_eq!(cmd.apply(&s).err(), Some(reason));
     }
     s.fans = FanTopology::Single;
+    let switched = s.select_gpu(2).apply_request(&s).unwrap();
+    assert_eq!((switched.gpu, switched.fans), (2, FanTopology::Single));
+    // The target bit alone is not a valid candidate capability grant.
+    let mut partial = s.clone();
+    partial.switching.writable = 1 << 2;
     assert_eq!(
-        s.select_gpu(2).apply_request(&s).err(),
+        partial.select_gpu(2).apply_request(&partial).err(),
         Some(DomainError::Fatal("candidate GPU transition denied"))
     );
     s.book.turbo = None;
@@ -3533,6 +3902,9 @@ mod shutdown_faults {
     }
 
     impl Backend for Probe {
+        fn return_mode_key(&mut self) {
+            self.trace.0.borrow_mut().push("return key");
+        }
         fn authorize_gpu_read(&mut self) -> Checked<()> {
             Ok(())
         }
@@ -3722,7 +4094,11 @@ mod shutdown_faults {
                 if !normal {
                     expected.push("restore");
                 }
-                expected.extend(["revoke", "trial restore", "drop after join"]);
+                expected.extend(["revoke", "trial restore"]);
+                if normal {
+                    expected.push("return key");
+                }
+                expected.push("drop after join");
                 assert_eq!(*trace.0.borrow(), expected);
                 check_shutdown(path, &bus, "fatal");
             });
@@ -3744,7 +4120,10 @@ mod shutdown_faults {
                 }
                 drop(h);
                 if normal {
-                    assert_eq!(*trace.0.borrow(), ["revoke", "drop after join"]);
+                    assert_eq!(
+                        *trace.0.borrow(),
+                        ["revoke", "return key", "drop after join"]
+                    );
                     check_shutdown(path, &bus, "ok");
                 } else {
                     assert_eq!(*trace.0.borrow(), ["restore", "revoke", "drop after join"]);
@@ -3791,7 +4170,10 @@ fn q72_busy_precedes_handoff_and_released_power_never_replays() {
         );
         assert!(!released.can_refresh());
         assert_eq!(released.press(0, 123), Press::Obsolete);
-        assert!(released.key(0, 124, [true; 3]).unwrap().is_none());
+        assert!(released
+            .key(0, 124, [true; 3], || Some(true))
+            .unwrap()
+            .is_none());
     }
     connect(&mut released, 1);
     assert!(released.current().unwrap().released());
@@ -3819,4 +4201,925 @@ fn q72_real_pending_slots_and_uncertain_tuning_block_control() {
     assert!(!h.control_blocked());
     h.core().unwrap().mark_tuning_uncertain();
     assert!(h.control_blocked());
+}
+
+#[test]
+fn r27_default_report_has_exact_observations_and_rejects_forgery() {
+    use openme_protocol::diagnostics::{CurveSource::*, FactoryReport, SupportReport};
+    let host = boot();
+    let mut s = initial();
+    s.hardware = HardwareControl::Active;
+    let PagePayload::Diagnostics { text, .. } = host.diagnostics.page(&s, 0, None).unwrap() else {
+        panic!()
+    };
+    let mut report: SupportReport = serde_json::from_str(&text).unwrap();
+    report.machine.ec_features = Some([26, 7, 161, 151]);
+    report.summary.mode = Some(2);
+    report.summary.mode_pending = false;
+    report.machine.factory = Some(FactoryReport {
+        limits: Some([35; 9]),
+        limits_source: Live,
+        limits_valid_mask: 7,
+        limits_ordered_mask: 7,
+        curves: [Some("af".repeat(96)), None, Some("01".repeat(96))],
+        sources: [ObservedCache, Missing, Live],
+        observed_mask: 5,
+        complete: false,
+    });
+    let text =
+        String::from_utf8(SupportReport::jsonl(report.page().unwrap(), false).unwrap()).unwrap();
+    assert!(
+        text.contains(&"af".repeat(96))
+            && text.contains("observed_cache")
+            && !text.contains("device_key")
+    );
+    let original = report.machine.factory.clone();
+    let f = report.machine.factory.as_mut().unwrap();
+    f.limits = Some([0, 0, 0, 30, 40, 50, 60, 70, 80]);
+    assert!(report.page().is_err());
+    report.machine.factory.as_mut().unwrap().limits_valid_mask = 6;
+    assert!(report.page().is_err());
+    report.machine.factory.as_mut().unwrap().limits_ordered_mask = 6;
+    let text =
+        String::from_utf8(SupportReport::jsonl(report.page().unwrap(), false).unwrap()).unwrap();
+    assert!(text.contains("[0,0,0,30,40,50,60,70,80]"));
+    report.machine.factory.as_mut().unwrap().mark_cached();
+    assert!(report.page().is_ok());
+    report.machine.factory = original.clone();
+    for bad in [
+        "1".repeat(191),
+        "A".repeat(192),
+        "z".repeat(192),
+        "0".repeat(192),
+    ] {
+        report.machine.factory.as_mut().unwrap().curves[0] = Some(bad);
+        assert!(report.page().is_err());
+    }
+    report.machine.factory = original.clone();
+    report.machine.factory.as_mut().unwrap().sources[1] = Live;
+    assert!(report.page().is_err());
+    report.machine.factory = original;
+    report.summary.control = HardwareControl::Released;
+    assert!(report.page().is_err());
+    report.summary.control = HardwareControl::Active;
+    report.summary.basic_panel = true;
+    assert!(report.page().is_err());
+}
+
+#[test]
+fn r28_jiguang_export_retains_channel_evidence_in_both_scopes() {
+    use openme_protocol::diagnostics::*;
+    crate::audit::tests::fixture(|root, _| {
+        let mut audit = Audit::new(root);
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        s.native_modes = true;
+        s.fans = openme_protocol::FanTopology::Dual;
+        s.toggle_caps[6] = false;
+        s.book.project_turbo(None, None);
+        let raw = [0, 16, 16, 0, 0, 0, 64, 0, 0, 8, 128];
+        audit.machine.ec_features = Some([26, 7, 161, 180]);
+        audit.machine.startup_mode_gap = Some(ModeGap::ConflictingFlags);
+        audit.machine.startup_flags = Some(ModeFlags::from(raw));
+        audit.machine.startup_charge = Some(ChargeCheck::ManualOnly);
+        audit.unrecognized.replace(Some(UnrecognizedMode::capture(
+            ModeOrigin::Startup,
+            raw,
+            Some(raw),
+            Some(&[9; 96]),
+        )));
+        // Synthetic unknown lower/selector: never substitute these for the missing report bytes.
+        let mut trace = NativeReport {
+            ec_cpu_043e: Some(EcCpuTrace {
+                first: EcCpuSample::Invalid(255),
+                second: Some(EcCpuSample::ReadFailed),
+            }),
+            last_mode_check: Some(ModeCheck {
+                target: 2,
+                before: Some(raw),
+                ec_power: Some(0),
+                gate: ModeGateReason::Entered,
+            }),
+            startup_charge: ChargeBytes::from_read(Some([0, 8]), Some(55)),
+            startup_admission: Some(ChargeAdmission::ManualUnrecognized),
+            startup_mode: Some(raw),
+            support6: Some(8),
+            nvram_bytes: Some(180),
+            ..Default::default()
+        };
+        assert!(s.valid());
+        trace.startup_gate = Some(GateBytes {
+            slot: Some(255),
+            gate: Some(0),
+            storage: None,
+            power: Some(1),
+        });
+        audit.turbo.replace(Some(TurboReport {
+            probe_status: TurboProbe::Invalid,
+            probe_detail: Some(ProbeDetail::Signature),
+            probe_low_byte: None,
+            ec_1832: None,
+            active: None,
+            variant_changed: false,
+        }));
+        trace.battery.after_7s = Some(BatteryEffect {
+            elapsed_ms: 7025,
+            before_release: None,
+            reason: EffectReason::NoSignal,
+            target: 80,
+            holds_slot: false,
+            storage_verified: true,
+            raw: ChargeBytes::from_read(Some([80, 17]), Some(75)),
+            gate: Some(0),
+            slot: Some(255),
+            storage: Some(80),
+            power: Some(1),
+            phase: openme_protocol::ChargePhase::Failed,
+            ownership_saved: None,
+        });
+        let effect = trace.battery.after_7s.unwrap();
+        let sample = BatterySample {
+            explicit: true,
+            before: trace.startup_charge,
+            recheck: Some(trace.startup_charge),
+            recheck_support6: Some(8),
+            after: effect.raw,
+            target: Some(80),
+            threshold_readback: Some(80),
+            admission: ChargeAdmission::ManualUnrecognized,
+            result: ChargeOutcome::Verified,
+            issue: None,
+            preference_saved: Some(true),
+            support6: Some(8),
+            gate: Some(0),
+            slot: Some(255),
+            storage: Some(80),
+            power: Some(1),
+            lower_sent: Some(true),
+            restored: false,
+            owned: false,
+            mailbox: Some(MailboxOutcome::Verified),
+            mailbox_step: Some(MailboxStep::ReadLimit),
+            mailbox_detail: Some(ProbeDetail::ReturnValue),
+            gate_result: Some(GateOutcome::Unowned),
+        };
+        trace.battery.read = Some(BatterySample {
+            explicit: false,
+            result: ChargeOutcome::ReadOnly,
+            target: None,
+            recheck: None,
+            recheck_support6: None,
+            preference_saved: None,
+            threshold_readback: None,
+            after: trace.startup_charge,
+            lower_sent: None,
+            mailbox: None,
+            mailbox_step: None,
+            mailbox_detail: None,
+            gate_result: None,
+            ..sample
+        });
+        for attempt in 0..5 {
+            trace.battery.begin(BatterySample {
+                power: Some(attempt),
+                ..sample
+            });
+            assert!(trace.battery.after_7s.is_none() && trace.battery.after_2s.is_none());
+            trace.battery.after_2s = Some(BatteryEffect {
+                elapsed_ms: 2010,
+                reason: EffectReason::Waiting,
+                phase: openme_protocol::ChargePhase::Observing,
+                ..effect
+            });
+            if attempt == 3 {
+                trace.battery.write.as_mut().unwrap().mailbox = None;
+                trace.battery.write.as_mut().unwrap().mailbox_step = None;
+                trace.battery.write.as_mut().unwrap().mailbox_detail = None;
+                trace.battery.write.as_mut().unwrap().gate_result = Some(GateOutcome::Owned);
+                trace.battery.after_2s = None;
+                trace.battery.closing = Some(BatteryEffect {
+                    elapsed_ms: 625,
+                    holds_slot: true,
+                    storage_verified: false,
+                    before_release: Some(BeforeRelease {
+                        raw: effect.raw,
+                        gate: 2,
+                        slot: 4,
+                    }),
+                    reason: EffectReason::InactiveReleased,
+                    phase: openme_protocol::ChargePhase::RolledBack,
+                    ..effect
+                });
+            } else {
+                trace.battery.after_7s = Some(effect);
+            }
+        }
+        // Synthetic history captured before a reset. It must survive a full
+        // event buffer without granting write access or filling factory slots.
+        for (n, mode) in [
+            [1, 160, 0, 131, 0, 0, 64, 0, 0, 8, 128],
+            [1, 0, 0, 131, 0, 0, 64, 0, 0, 8, 128],
+            [1, 16, 16, 129, 0, 0, 64, 0, 0, 8, 128],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            hardware_adapter::board::FactoryImage {
+                mode: hardware_adapter::board::ModeEvidence(mode),
+                limits: [45, 45, 145, 75, 85, 145, 145, 155, 145],
+                table: [n as u8 + 1; 96],
+            }
+            .report_sample(&mut trace, n == 2, false);
+        }
+        trace.tuning = TuningTrace {
+            passes: [Some(TuningPass {
+                custom: Some([120, 145, 175, 137]),
+                factory: Some([45, 45, 145, 75, 85, 145, 145, 155, 145]),
+                turbo_tcc: Some(10),
+                gpu_ec: Some([7, 40, 255, 15]),
+                fan_shape: Some(true),
+            }); 2],
+            range_source: Some(RangeSource::NvmlDerived),
+            custom_pl: Some([120, 145, 175]),
+            custom_tcc: Some(137),
+            turbo_tcc: Some(10),
+            gpu_ec: Some([7, 40, 255, 15]),
+            generation: Some(50),
+            fresh: true,
+            nvml_range: Some(openme_model::baseline::GpuRange {
+                floor: 55,
+                base_max: 115,
+                boost_max: 25,
+                configurable_base: true,
+                base: Some(95),
+                boost: Some(15),
+            }),
+            mode: Some(raw),
+            power: Some(1),
+            latch: Some(4),
+            isolated: Some(8),
+            shape_valid: Some(true),
+            recovery_source: RecoverySource::PersistedFactory,
+            recovery_pinned: true,
+            last_apply: ApplyResult::CoolingConfirmed,
+            last_rejection: None,
+            refusal_cooling: None,
+            prior_clocks_restored: None,
+            clock_failure: None,
+            failed_stage: Some(openme_protocol::TuningStage::Gpu),
+        };
+        let observation = GpuObservation {
+            support_high: true,
+            state_high: true,
+            acpi_valid: true,
+            unexpected_display_count: 2,
+            route_evidence: RouteEvidence::AcpiAndTopology,
+            cold: Eligibility::Eligible,
+            hot: Eligibility::Eligible,
+            reason: GpuProbeReason::Confirmed,
+            firmware_error: None,
+            variable: FirmwareVariable::UniWill,
+            topology_reason: TopologyReason::Ok,
+            cpu_class: Some(CpuClass::Intel),
+            bytes: Some(180),
+            ap67: Some(1),
+            mode98: Some(2),
+            support: Some(85),
+            state: Some(170),
+            stable: true,
+            native_dual: true,
+            source: PanelSource::Nvidia,
+            nvidia: Some(true),
+            other: Some(false),
+            d_before: Some(3),
+            d_after: Some(0),
+            selected: Some(2),
+            running: Some(2),
+            writable: 6,
+        };
+        trace.startup_gpu = Some(observation);
+        trace.last_gpu = Some(GpuObservation {
+            unexpected_display_count: 3,
+            ..observation
+        });
+        trace.capabilities.gpu_power = Eligibility::EcImage;
+        assert!(audit.factory.borrow().is_none());
+        audit.factory.replace(Some(FactoryReport {
+            limits: Some([45, 45, 145, 75, 85, 145, 145, 155, 145]),
+            limits_valid_mask: 7,
+            limits_ordered_mask: 3,
+            limits_source: CurveSource::ObservedCache,
+            observed_mask: 7,
+            complete: true,
+            curves: std::array::from_fn(|i| FactoryReport::encode_curve(&[i as u8 + 4; 96])),
+            sources: [CurveSource::ObservedCache; 3],
+        }));
+        audit.native.replace(trace);
+        audit.previous_exit = Some(ExitTrace {
+            kind: ExitKind::EndSession,
+            sleep_office_enabled: Some(true),
+            last_sleep_office_attempted: Some(true),
+            last_sleep_office_confirmed: Some(false),
+            ap_owned_before: Some(true),
+            return_key_called: true,
+            shutdown_recorded: true,
+        });
+        for _ in 0..HISTORY {
+            audit.record(Op::Mode, Status::Confirmed);
+        }
+        for scope in [0, 1] {
+            s.options.panel.scope = scope;
+            s.options.panel.log_level = 3;
+            s.options.panel.module = 0;
+            let mut diag = crate::diagnostics::Diagnostics::new(&"a".repeat(32), s.options.panel);
+            diag.mode_key_worker = Some(true);
+            diag.mode_key_events = 3;
+            for _ in 0..HISTORY {
+                diag.trace(Activity::Present, ResultCode::Confirmed);
+            }
+            let page = diag.page(&s, 0, Some(&audit)).unwrap();
+            let bytes = SupportReport::jsonl(page, scope == 1).unwrap();
+            let output = String::from_utf8(bytes).unwrap();
+            assert!(output.contains("\"mode_key_worker\":true"));
+            assert!(output.contains("\"mode_key_events\":3"));
+            assert_eq!(output.contains("\"previous_exit\""), scope == 1);
+            assert!(output.len() < 48 * 1024 && !output.contains("PNP0C14"));
+            let row: serde_json::Value =
+                serde_json::from_str(output.lines().nth(1).unwrap()).unwrap();
+            let m = &row["machine"];
+            assert_eq!(m["native"]["last_mode_check"]["ec_power"], 0);
+            assert_eq!(m["native"]["last_mode_check"]["before"], json!(raw));
+            assert_eq!(m["native"]["ap_exist_owned"], false);
+            assert_eq!(
+                m["native"]["startup_charge"],
+                json!({"upper_raw":0,"lower":55,"mode":8})
+            );
+            assert_eq!(m["native"]["tuning"]["gpu_ec"], json!([7, 40, 255, 15]));
+            assert_eq!(
+                m["native"]["tuning"]["passes"][1]["gpu_ec"],
+                json!([7, 40, 255, 15])
+            );
+            assert_eq!(m["native"]["tuning"]["range_source"], json!("nvml_derived"));
+            assert_eq!(m["native"]["tuning"]["nvml_range"]["floor"], json!(55));
+            assert!(m["native"]["tuning"].get("last_rejection").is_none());
+            let original = audit.native.borrow().tuning;
+            audit.native.borrow_mut().tuning.last_rejection = Some(TuningRejection::GpuRoute);
+            assert!(diag.page(&s, 0, Some(&audit)).is_err());
+            {
+                let mut native = audit.native.borrow_mut();
+                native.tuning.last_apply = ApplyResult::Rejected;
+                native.tuning.failed_stage = None;
+            }
+            let rejected = diag.page(&s, 0, Some(&audit)).unwrap();
+            let bytes = SupportReport::jsonl(rejected, scope == 1).unwrap();
+            assert!(bytes.len() < 48 * 1024);
+            let row: serde_json::Value =
+                serde_json::from_slice(bytes.split(|b| *b == b'\n').nth(1).unwrap()).unwrap();
+            assert_eq!(
+                row["machine"]["native"]["tuning"]["last_rejection"],
+                "gpu_route"
+            );
+            audit.native.borrow_mut().tuning = original;
+            assert_eq!(m["native"]["capabilities"]["gpu_power"], json!("ec_image"));
+            let _: Machine = serde_json::from_value(m.clone()).unwrap();
+            let battery = &m["native"]["battery"];
+            assert_eq!(
+                m["native"]["startup_admission"],
+                json!("manual_unrecognized")
+            );
+            assert_eq!(battery["write"]["recheck"]["lower"], json!(55));
+            assert_eq!(battery["write"]["preference_saved"], json!(true));
+            assert_eq!(battery["write"]["power"], json!(4));
+            assert_eq!(battery["write"]["mailbox_step"], "read_limit");
+            assert_eq!(battery["write"]["mailbox_detail"], "return_value");
+            assert_eq!(m["startup_charge"], json!("manual_only"));
+            assert_eq!(battery["previous"][0]["write"]["power"], json!(3));
+            let closing = &battery["previous"][0]["closing"];
+            assert_eq!(closing["elapsed_ms"], json!(625));
+            assert_eq!(closing["before_release"]["slot"], json!(4));
+            assert_eq!(closing["slot"], json!(255));
+            assert!(battery["previous"][0]["after_7s"].is_null());
+            assert_eq!(battery["after_7s"]["elapsed_ms"], json!(7025));
+            assert_eq!(battery["previous"][2]["write"]["power"], json!(1));
+            assert_eq!(
+                battery["previous"][2]["after_2s"]["reason"],
+                json!("waiting")
+            );
+            assert_eq!(
+                battery["previous"][2]["after_7s"]["reason"],
+                json!("no_signal")
+            );
+            assert_eq!(m["native"]["battery"]["after_7s"]["storage"], json!(80));
+            assert_eq!(m["native"]["startup_gate"]["slot"], json!(255));
+            assert!(m["native"]["startup_gate"]["storage"].is_null());
+            assert_eq!(
+                m["native"]["battery"]["after_7s"]["reason"],
+                json!("no_signal")
+            );
+            assert_eq!(m["turbo_submode"]["probe_detail"], json!("signature"));
+            assert_eq!(m["native"]["sampling"]["native_cpu"], json!("not_sampled"));
+            assert_eq!(
+                m["native"]["ec_cpu_043e"],
+                json!({"first":{"invalid":255},"second":"read_failed"})
+            );
+            assert_eq!(m["unrecognized_mode"]["table_status"], json!("captured"));
+            assert_eq!(m["native"]["presets"][2]["variant_isolated"], json!(true));
+            for n in 0..3 {
+                assert_eq!(
+                    m["native"]["presets"][n]["table_hex"]
+                        .as_str()
+                        .unwrap()
+                        .len(),
+                    192
+                );
+            }
+            assert_eq!(m["factory"]["limits_valid_mask"], json!(7));
+            assert_eq!(m["factory"]["limits_ordered_mask"], json!(3));
+            assert_eq!(
+                m["native"]["startup_gpu"]["unexpected_display_count"],
+                json!(2)
+            );
+            assert_eq!(
+                m["native"]["last_gpu"]["unexpected_display_count"],
+                json!(3)
+            );
+            assert!(
+                output.len() < 48 * 1024,
+                "scope={scope} bytes={}",
+                output.len()
+            );
+            assert_eq!(output.matches("\"debug\":").count(), scope * HISTORY);
+            assert!(!output.contains("device_key"));
+            let mut invalid = audit.native.borrow().clone();
+            invalid.battery.previous[1]
+                .as_mut()
+                .unwrap()
+                .after_7s
+                .as_mut()
+                .unwrap()
+                .target = 60;
+            let good = audit.native.replace(invalid);
+            assert!(diag.page(&s, 0, Some(&audit)).is_err());
+            audit.native.replace(good);
+            let original = audit.native.borrow().last_mode_check.unwrap();
+            let set_check = |check| audit.native.borrow_mut().last_mode_check = Some(check);
+            set_check(ModeCheck {
+                target: 3,
+                ..original
+            });
+            assert!(diag.page(&s, 0, Some(&audit)).is_err());
+            set_check(ModeCheck {
+                gate: ModeGateReason::Supply,
+                before: None,
+                ..original
+            });
+            assert!(diag.page(&s, 0, Some(&audit)).is_err());
+            set_check(original);
+            let mut malformed = m.clone();
+            malformed["native"]["serial"] = json!("private");
+            assert!(serde_json::from_value::<Machine>(malformed).is_err());
+        }
+    });
+}
+
+#[test]
+fn r27_conflict_snapshot_is_read_only_bounded_and_separate() {
+    use openme_protocol::diagnostics::{
+        ModeFlags, ModeGap, ModeOrigin::*, ModeStability::*, SupportReport, UnrecognizedMode,
+    };
+    crate::audit::tests::fixture(|root, _| {
+        let mut audit = Audit::new(root);
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        let raw = [129, 16, 16, 131, 0, 1, 64, 0, 4, 0, 0];
+        audit.machine.ec_features = Some([26, 7, 161, 151]);
+        let table = std::array::from_fn(|i| i as u8);
+        use openme_protocol::diagnostics::{CurveSource, FactoryReport};
+        audit.factory.replace(Some(FactoryReport {
+            limits: Some([0, 0, 0, 0, 0, 0, 60, 70, 90]),
+            limits_valid_mask: 4,
+            limits_ordered_mask: 4,
+            limits_source: CurveSource::Live,
+            curves: Default::default(),
+            sources: [CurveSource::Missing; 3],
+            observed_mask: 0,
+            complete: false,
+        }));
+        for origin in [Startup, Reacquire] {
+            audit.machine.startup_mode_gap =
+                (origin == Startup).then_some(ModeGap::ConflictingFlags);
+            audit.machine.startup_flags = (origin == Startup).then_some(ModeFlags::from(raw));
+            let good = UnrecognizedMode::capture(origin, raw, Some(raw), Some(&table));
+            audit.unrecognized.replace(Some(good.clone()));
+            for scope in [0, 1] {
+                s.options.panel.scope = scope;
+                let diag = crate::diagnostics::Diagnostics::new(&"a".repeat(32), s.options.panel);
+                let page = diag.page(&s, 0, Some(&audit)).unwrap();
+                let PagePayload::Diagnostics { text, .. } = &page else {
+                    panic!()
+                };
+                assert!(text.len() <= 48 * 1024);
+                let mut r: SupportReport = serde_json::from_str(text).unwrap();
+                assert_eq!(r.machine.unrecognized_mode.as_ref(), Some(&good));
+                let factory = r.machine.factory.as_ref().unwrap();
+                assert_eq!(factory.limits, Some([0, 0, 0, 0, 0, 0, 60, 70, 90]));
+                assert_eq!(factory.limits_valid_mask, 4);
+                assert_eq!(factory.observed_mask, 0);
+                assert_eq!(factory.curves, [None, None, None]);
+                r.machine.factory = None;
+                let bytes = SupportReport::jsonl(page, scope == 1).unwrap();
+                assert!(bytes.len() <= 48 * 1024);
+                let output = String::from_utf8(bytes).unwrap();
+                assert!(!output.contains("device_key"));
+                let machine: serde_json::Value =
+                    serde_json::from_str(output.lines().nth(1).unwrap()).unwrap();
+                let evidence = &machine["machine"]["unrecognized_mode"];
+                assert_eq!(
+                    evidence["addresses"],
+                    json!([1857, 1873, 1963, 1927, 1895, 1115, 1798, 1989, 1990, 1830, 1831])
+                );
+                assert_eq!(evidence["registers"], json!(raw));
+                assert_eq!(
+                    evidence["table_hex"],
+                    json!(table.iter().map(|x| format!("{x:02x}")).collect::<String>())
+                );
+                for bad in [
+                    "0".repeat(192),
+                    "f".repeat(192),
+                    "1".repeat(191),
+                    "aa".repeat(97),
+                    "A".repeat(192),
+                    "g".repeat(192),
+                ] {
+                    r.machine.unrecognized_mode.as_mut().unwrap().table_hex = Some(bad);
+                    assert!(r.page().is_err());
+                    let forged = PagePayload::Diagnostics {
+                        text: serde_json::to_string(&r).unwrap(),
+                        more: false,
+                    };
+                    assert!(SupportReport::jsonl(forged, scope == 1).is_err());
+                }
+                for (repeat, label) in [(None, Single), (Some([1; 11]), Unstable)] {
+                    let weak = UnrecognizedMode::capture(origin, raw, repeat, Some(&table));
+                    assert_eq!(weak.stability, label);
+                    assert_eq!(weak.table_hex, None);
+                    r.machine.unrecognized_mode = Some(weak);
+                    assert_eq!(r.page().is_ok(), origin == Startup);
+                    r.machine.unrecognized_mode.as_mut().unwrap().table_hex =
+                        good.table_hex.clone();
+                    assert!(r.page().is_err());
+                }
+                r.machine.unrecognized_mode = Some(good.clone());
+                r.machine
+                    .unrecognized_mode
+                    .as_mut()
+                    .unwrap()
+                    .addresses
+                    .swap(0, 1);
+                assert!(r.page().is_err());
+                r.machine.unrecognized_mode = Some(good.clone());
+                if origin == Startup {
+                    r.machine.unrecognized_mode.as_mut().unwrap().registers[5] = 0;
+                } else {
+                    r.machine.unrecognized_mode.as_mut().unwrap().origin = Startup;
+                }
+                assert!(r.page().is_err());
+                r.machine.unrecognized_mode = Some(good.clone());
+                r.summary.control = HardwareControl::Released;
+                assert!(r.page().is_err());
+                r.summary.control = HardwareControl::Active;
+                r.summary.basic_panel = true;
+                assert!(r.page().is_err());
+                let mut released = s.clone();
+                released.hardware = HardwareControl::Released;
+                let PagePayload::Diagnostics { text, .. } =
+                    diag.page(&released, 0, Some(&audit)).unwrap()
+                else {
+                    panic!()
+                };
+                assert!(!text.contains("unrecognized_mode"));
+            }
+        }
+    });
+}
+
+#[test]
+fn r31_shared_discrete_route_retains_live_sensors_with_unknown_mode() {
+    use openme_protocol::{Demand, FanTopology, GpuStatus, GpuSwitch};
+    let mut s = initial();
+    s.hardware = HardwareControl::Active;
+    s.fans = FanTopology::Dual;
+    s.mode = openme_model::MODE_UNKNOWN;
+    s.mode_pending = true;
+    s.toggle_caps[6] = false;
+    s.prefs.running_gpu = 2;
+    s.switching = GpuSwitch {
+        epoch: 1,
+        status: GpuStatus::Ready,
+        writable: 7,
+        paths: GpuSwitch::HYBRID,
+        ..Default::default()
+    };
+    for selected in [1, 2] {
+        s.gpu = selected;
+        assert!(s.valid());
+        for target in [Target::Mini, Target::Full] {
+            let plan = s.permission(target, Demand(Demand::ALL), 1);
+            assert!(plan.sample_gpu && plan.fields.has(Demand::GPU_FIELDS));
+            assert!(plan.fields.has(Demand::CPU_FAN) && plan.fields.has(Demand::SECOND_FAN));
+            assert!(!plan.fields.has(Demand::FACTORY));
+        }
+    }
+}
+
+#[test]
+fn r29_running_only_report_never_invents_a_boot_selector() {
+    use openme_protocol::{diagnostics::SupportReport, GpuStatus, GpuSwitch};
+    crate::audit::tests::fixture(|root, _| {
+        let audit = Audit::new(root);
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.gpu = 1;
+        s.prefs.running_gpu = 1;
+        s.switching = GpuSwitch {
+            epoch: 1,
+            status: GpuStatus::RunningOnly,
+            ..Default::default()
+        };
+        assert!(s.valid());
+        for scope in [0, 1] {
+            s.options.panel.scope = scope;
+            let diag = crate::diagnostics::Diagnostics::new(&"a".repeat(32), s.options.panel);
+            let page = diag.page(&s, 0, Some(&audit)).unwrap();
+            let PagePayload::Diagnostics { text, .. } = &page else {
+                panic!()
+            };
+            let mut report: SupportReport = serde_json::from_str(text).unwrap();
+            assert_eq!(report.summary.gpu_selected, None);
+            assert_eq!(report.summary.gpu_running, Some(1));
+            SupportReport::jsonl(page, scope == 1).unwrap();
+            report.summary.gpu_selected = Some(1);
+            assert!(report.page().is_err());
+            report.summary.gpu_selected = None;
+            report.summary.gpu_running = None;
+            assert!(report.page().is_err());
+            report.summary.gpu_status = Some(GpuStatus::Ready);
+            report.summary.gpu_running = Some(1);
+            assert!(report.page().is_err());
+            report.summary.gpu_selected = Some(2);
+            assert!(report.page().is_ok());
+        }
+    })
+}
+
+#[test]
+fn r33_ec_cpu_evidence_survives_both_exports_without_becoming_package_temperature() {
+    use openme_protocol::{
+        diagnostics::{NativeCpu, SupportReport},
+        BoardFrame, BoardValues, Demand,
+    };
+    crate::audit::tests::fixture(|root, _| {
+        let mut audit = Audit::new(root);
+        audit.machine.ec_features = Some([26, 7, 161, 151]);
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        for scope in [0, 1] {
+            s.options.panel.scope = scope;
+            let mut diag = crate::diagnostics::Diagnostics::new(&"a".repeat(32), s.options.panel);
+            let ack = s.permission(Target::Full, Demand(Demand::ALL), 1);
+            diag.probes
+                .remember(&BoardFrame::project(&s, ack, BoardValues::default()));
+            let mut native = serde_json::to_value(&*audit.native.borrow()).unwrap();
+            native.as_object_mut().unwrap().remove("ec_cpu_043e");
+            audit
+                .native
+                .replace(serde_json::from_value(native.clone()).unwrap());
+            let old = diag.page(&s, 0, Some(&audit)).unwrap();
+            assert!(
+                !String::from_utf8(SupportReport::jsonl(old, scope == 1).unwrap())
+                    .unwrap()
+                    .contains("ec_cpu_043e")
+            );
+            native["ec_cpu_043e"] = json!({"first":{"celsius":52},"second":{"celsius":76}});
+            audit
+                .native
+                .replace(serde_json::from_value(native).unwrap());
+            let page = diag.page(&s, 0, Some(&audit)).unwrap();
+            let PagePayload::Diagnostics { text, .. } = &page else {
+                panic!()
+            };
+            let report: SupportReport = serde_json::from_str(text).unwrap();
+            let samples = report.machine.native.as_ref().unwrap().sampling;
+            assert_eq!(samples.native_cpu, NativeCpu::NativeReaderUnavailable);
+            assert_eq!((samples.cpu_missing, samples.last_cpu_c), (1, None));
+            let original: serde_json::Value = serde_json::from_str(text).unwrap();
+            let bytes = SupportReport::jsonl(page, scope == 1).unwrap();
+            let line = std::str::from_utf8(&bytes).unwrap().lines().nth(1).unwrap();
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                row["machine"]["native"]["ec_cpu_043e"],
+                json!({"first":{"celsius":52},"second":{"celsius":76}})
+            );
+            for bad in [
+                json!({"celsius":0}),
+                json!({"celsius":125}),
+                json!({"invalid":42}),
+            ] {
+                let mut forged = original.clone();
+                forged["machine"]["native"]["ec_cpu_043e"]["second"] = bad;
+                assert!(serde_json::from_value::<SupportReport>(forged)
+                    .unwrap()
+                    .page()
+                    .is_err());
+            }
+        }
+    })
+}
+
+#[test]
+fn r30_panel_report_never_invents_a_route_or_cpu_temperature() {
+    use openme_protocol::{
+        diagnostics::{NativeCpu, SupportReport},
+        BoardFrame, BoardValues, Demand, GpuStatus, GpuSwitch,
+    };
+    crate::audit::tests::fixture(|root, _| {
+        let mut audit = Audit::new(root);
+        audit.machine.ec_features = Some([26, 7, 161, 148]);
+        let mut s = initial();
+        s.hardware = HardwareControl::Active;
+        s.gpu = 0;
+        s.prefs.running_gpu = 0;
+        s.switching = GpuSwitch {
+            epoch: 1,
+            status: GpuStatus::PanelOnly,
+            ..Default::default()
+        };
+        assert!(s.valid());
+        for scope in [0, 1] {
+            s.options.panel.scope = scope;
+            let mut diag = crate::diagnostics::Diagnostics::new(&"a".repeat(32), s.options.panel);
+            let ack = s.permission(Target::Full, Demand(Demand::ALL), 1);
+            diag.probes
+                .remember(&BoardFrame::project(&s, ack, BoardValues::default()));
+            let page = diag.page(&s, 0, Some(&audit)).unwrap();
+            let PagePayload::Diagnostics { text, .. } = &page else {
+                panic!()
+            };
+            let mut report: SupportReport = serde_json::from_str(text).unwrap();
+            assert_eq!(report.summary.gpu_status, Some(GpuStatus::PanelOnly));
+            assert_eq!(
+                (report.summary.gpu_running, report.summary.gpu_selected),
+                (None, None)
+            );
+            assert_eq!(
+                report.machine.native.as_ref().unwrap().sampling.native_cpu,
+                NativeCpu::NativeReaderUnavailable
+            );
+            SupportReport::jsonl(page, scope == 1).unwrap();
+            report.summary.gpu_switch_mask = 6;
+            assert!(report.page().is_err());
+            report.summary.gpu_switch_mask = 0;
+            report.summary.gpu_running = Some(2);
+            assert!(report.page().is_err());
+        }
+    })
+}
+
+#[test]
+fn r30_panel_telemetry_withdrawn_on_topology_and_power_edges() {
+    struct Passive;
+    impl Backend for Passive {
+        fn execute(&mut self, _: Request, _: &mut Snapshot) -> Checked<Receipt> {
+            panic!("unexpected command")
+        }
+        fn sync_charge(&mut self) -> Checked<Option<u8>> {
+            Ok(None)
+        }
+    }
+    for event in [None, Some(PowerEvent::Sleep), Some(PowerEvent::Resume)] {
+        let mut s = SimHost::isolated(0, ROOT).unwrap().current().clone();
+        s.hardware = HardwareControl::Active;
+        s.gpu = 0;
+        s.prefs.running_gpu = 0;
+        s.switching = openme_protocol::GpuSwitch {
+            epoch: 4,
+            status: GpuStatus::PanelOnly,
+            ..Default::default()
+        };
+        let mut h = boot_core(Core::new(ROOT, s, Passive).unwrap());
+        let lease = h.next_lease().unwrap();
+        h.attach(lease, WakeSequence(1), Target::Mini).unwrap();
+        h.receive(&Wire::Hello.bytes(lease).unwrap()).unwrap();
+        h.display = Some(Default::default());
+        h.gpu = Some(Default::default());
+        h.power_stable_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        h.display_power(event).unwrap();
+        assert_eq!(
+            h.current().unwrap().switching.status,
+            GpuStatus::Unconfirmed
+        );
+        assert_eq!(h.current().unwrap().switching.epoch, 5);
+        assert!(!h.current().unwrap().discrete_telemetry());
+    }
+}
+
+#[test]
+fn r34_query_freezes_office_sync_keys_and_cancel_discards_queued_work() {
+    let (mut h, calls, _io) = configured_power_host(1, true);
+    h.schedule_charge_sync();
+    assert!(h.charge_pending);
+    h.fence.query();
+    assert!(!h.rates_ready() && h.quick(Quick::Mode(0)).is_err());
+    h.display_power(Some(PowerEvent::Sleep)).unwrap();
+    h.schedule_charge_sync();
+    h.poll_display().unwrap();
+    assert!(!h.sleeping && !h.charge_pending && !calls.borrow().contains(&"office"));
+    h.fence.cancel();
+    h.poll_display().unwrap();
+    assert!(!h.charge_pending && !calls.borrow().contains(&"office"));
+    h.display_power(Some(PowerEvent::Sleep)).unwrap();
+    assert_eq!(calls.borrow().iter().filter(|&&x| x == "office").count(), 1);
+    assert_eq!(h.last_office, Some((true, true)));
+}
+#[test]
+fn r34_unobserved_query_cancel_and_terminal_stop_never_replay() {
+    for system in [true, false] {
+        let (mut h, calls, _io) = configured_power_host(1, true);
+        h.schedule_charge_sync();
+        h.fence.query();
+        h.fence.cancel();
+        assert!(!h.rates_ready());
+        h.sync_session();
+        assert!(!h.charge_pending);
+        h.fence.stop(system);
+        h.fence.cancel();
+        h.display_power(Some(PowerEvent::Sleep)).unwrap();
+        assert!(!h.sleeping && !calls.borrow().contains(&"office"));
+        h.shutdown().unwrap();
+        assert!(h.stopping() && h.fence.ended() == system);
+    }
+}
+
+#[test]
+fn r34_query_rejects_panel_commands_and_settles_inflight_once() {
+    let (mut h, calls, io) = configured_power_host(1, true);
+    let send = |h: &mut Runtime<PowerProbe, Mock>, n, command| {
+        let req = Request {
+            request_id: RequestId(n),
+            revision: h.current().unwrap().revision,
+            command,
+        };
+        h.receive(&Wire::Request(req).bytes(h.lease).unwrap())
+            .unwrap();
+    };
+    send(&mut h, 1, Command::Brightness(45));
+    let late = io.try_recv().unwrap();
+    h.fence.query();
+    h.poll_display().unwrap();
+    assert!(h.pending_write.is_none() && h.drain.panel_settled());
+    for (n, cmd) in [
+        (2, Command::Mode(0)),
+        (3, Command::Brightness(30)),
+        (4, Command::Battery(80)),
+    ] {
+        send(&mut h, n, cmd);
+        assert!(
+            matches!(Wire::parse(&h.sys.0.borrow().packet,h.lease,REPLY_LIMIT),Ok(Wire::Receipt(r)) if r.outcome==Outcome::Busy)
+        );
+    }
+    late();
+    h.fence.cancel();
+    h.poll_display().unwrap();
+    assert_eq!(h.current().unwrap().mode, 1);
+    assert_eq!(&*calls.borrow(), &["interrupted"]);
+}
+#[test]
+fn r34_exit_checkpoint_survives_a_resident_restart() {
+    crate::audit::tests::fixture(|root, _| {
+        for system in [false, true] {
+            let mut h = boot();
+            h.enable_audit(Audit::new(root));
+            if system {
+                h.fence.query();
+                h.sync_session();
+                h.fence.stop(true);
+            }
+            h.shutdown().unwrap();
+            h.finish().unwrap();
+            let trace = Audit::new(root).previous_exit.unwrap();
+            assert_eq!(
+                trace.kind,
+                if system {
+                    diagnostics::ExitKind::EndSession
+                } else {
+                    diagnostics::ExitKind::Stop
+                }
+            );
+            assert!(trace.return_key_called && trace.shutdown_recorded);
+        }
+    });
 }

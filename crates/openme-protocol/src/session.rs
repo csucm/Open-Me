@@ -110,9 +110,6 @@ impl Session {
                     .snapshot
                     .switching
                     .candidate_valid(a.snapshot.gpu, a.snapshot.prefs.running_gpu))
-            || (cfg!(feature = "candidate")
-                && a.snapshot.switching.writable != 0
-                && a.snapshot.fans != FanTopology::Dual)
             || a.snapshot.trial.is_some()
             || a.plugin.is_some_and(|p| p != 1)
         {
@@ -325,6 +322,7 @@ impl Session {
             || self.page.is_some()
             || self.pending.is_some()
             || self.returning.is_some()
+            || cmd.stale_power_edit(self.last)
             || !cmd.matches_trial(self.trial())
         {
             return Err("busy or inactive");
@@ -372,7 +370,9 @@ impl Session {
         // Validate the preparatory transition with all normal mode receipt checks.
         #[cfg(feature = "candidate")]
         let cmd = match cmd {
-            Command::PrepareCustomTurbo => Command::Mode(2),
+            Command::PrepareCustomTurbo if !self.snapshot.turbo_submode.supported => {
+                Command::Mode(2)
+            }
             other => other,
         };
         self.pending = Some((cmd, self.snapshot.clone()));
@@ -381,7 +381,8 @@ impl Session {
     }
     fn gpu_withdrawal(&self, s: &Snapshot) -> bool {
         let mut expected = self.snapshot.clone();
-        if expected.switching.writable == 0
+        if (!expected.withdraw_panel_telemetry().unwrap_or(false)
+            && expected.switching.writable == 0)
             || expected.revision.0.checked_add(1) != Some(s.revision.0)
         {
             return false;
@@ -394,9 +395,31 @@ impl Session {
         expected == *s
     }
     pub fn display_update(&self, s: &Snapshot) -> bool {
-        if self.snapshot.declarative != s.declarative || self.snapshot.panel_route != s.panel_route
+        if self.snapshot.windows_camera != s.windows_camera
+            || self.snapshot.panel_read != s.panel_read
+            || self.snapshot.declarative != s.declarative
+            || self.snapshot.panel_route != s.panel_route
         {
             return false;
+        }
+        if cfg!(feature = "candidate")
+            && self.snapshot.turbo_submode != s.turbo_submode
+            && self.snapshot.mode == s.mode
+            && self.snapshot.revision.0.checked_add(1) == Some(s.revision.0)
+            && !s.mode_pending
+            && !self.snapshot.released()
+            && !self.snapshot.declarative
+            && (!s.turbo_submode.supported
+                || (self.snapshot.turbo_submode.supported
+                    && s.turbo_submode.saved == self.snapshot.turbo_submode.saved))
+        {
+            let mut expected = self.snapshot.clone();
+            expected.turbo_submode = s.turbo_submode;
+            expected.revision = s.revision;
+            if expected.book.valid() && expected.book.selection() == s.book {
+                expected.book = s.book.clone();
+            }
+            return expected == *s && s.valid();
         }
         if self.snapshot.active_theme != s.active_theme {
             let mut expected = self.snapshot.clone();
@@ -428,6 +451,7 @@ impl Session {
                 expected.custom.applied = None;
                 expected.custom_targets = Default::default();
                 expected.mode_pending = true;
+                expected.turbo_submode.active = None;
             } else {
                 expected.custom.applied = Some(expected.book.current().clone());
             }
@@ -460,6 +484,7 @@ impl Session {
         {
             let mut expected = self.snapshot.clone();
             expected.mode = 1;
+            expected.turbo_submode.active = None;
             expected.mode_pending = false;
             expected.custom_targets = Default::default();
             if expected.switching.status == GpuStatus::BalanceFailed {
@@ -487,6 +512,14 @@ impl Session {
         }
         if cfg!(feature = "candidate") && self.gpu_withdrawal(s) {
             return true;
+        }
+        if s.switching.status == GpuStatus::PanelOnly && self.snapshot.switching != s.switching {
+            return self.snapshot.renewed_panel().is_some_and(|mut expected| {
+                if expected.book.valid() && expected.book.selection() == s.book {
+                    expected.book = s.book.clone();
+                }
+                expected == *s
+            });
         }
         if !cfg!(feature = "candidate")
             || self.trial().is_some()
@@ -529,8 +562,12 @@ impl Session {
         let s = Frame::<Snapshot>::decode(bytes, self.lease, 8 << 20)?.payload;
         if !matches!(self.phase, Phase::Active | Phase::Draining)
             || !s.valid()
+            || s.windows_camera != self.snapshot.windows_camera
+            || s.panel_read != self.snapshot.panel_read
             || s.panel_route != self.snapshot.panel_route
-            || s.family_presets != self.snapshot.family_presets
+            || s.native_modes != self.snapshot.native_modes
+            || s.linked_fans_only != self.snapshot.linked_fans_only
+            || s.custom_slot != self.snapshot.custom_slot
             || s.panel_mux != self.snapshot.panel_mux
             || s.hardware != self.snapshot.hardware
             || (cfg!(feature = "candidate")
@@ -611,13 +648,27 @@ impl Session {
         let (cmd, base) = self.pending.as_ref().ok_or("unsolicited receipt")?;
         let mut reply = Frame::<Receipt>::decode(bytes, self.lease, 8 << 20)?.payload;
         let accepted = reply.outcome.accepted();
+        #[cfg(feature = "candidate")]
+        let turbo = base.turbo_submode.supported
+            && matches!(
+                cmd,
+                Command::Mode(2) | Command::TurboSubmode { .. } | Command::PrepareCustomTurbo
+            );
+        #[cfg(not(feature = "candidate"))]
+        let turbo = false;
         check_tuning_payload(cmd, &reply)?;
         #[cfg(feature = "candidate")]
         let hardware = matches!(cmd, Command::Hardware { .. });
         #[cfg(not(feature = "candidate"))]
         let hardware = false;
         if reply.snapshot.as_ref().is_some_and(|s| {
-            s.panel_route != base.panel_route || s.family_presets != base.family_presets
+            s.panel_route != base.panel_route
+                || s.linked_fans_only != base.linked_fans_only
+                || (!hardware
+                    && (s.panel_read != base.panel_read
+                        || s.windows_camera != base.windows_camera
+                        || s.native_modes != base.native_modes
+                        || s.custom_slot != base.custom_slot))
         }) {
             return Err("unexpected panel transport change");
         }
@@ -733,8 +784,15 @@ impl Session {
                     book.saved = s.book.saved;
                 }
                 #[cfg(feature = "candidate")]
+                if matches!(cmd, Command::Hardware { active: true, .. })
+                    && reply.outcome == Outcome::ReadbackConfirmed
+                    && !base.declarative
+                {
+                    book.project_turbo(s.book.turbo, Some(&base.book));
+                }
+                #[cfg(feature = "candidate")]
                 if let Some(read) = reply.tuning {
-                    validate_projection(&mut book, read, &s.book)?;
+                    validate_projection(&mut book, read, &s.book, base.tuning_read_only())?;
                 }
                 if !book.valid() || book.selection() != s.book.selection() {
                     return Err("catalogue mismatch");
@@ -855,7 +913,28 @@ impl Session {
                 _ => return Err("invalid GPU preference receipt"),
             }
         }
+        #[cfg(feature = "candidate")]
+        if turbo && (accepted || reply.snapshot.is_some()) {
+            base.verify_turbo(
+                cmd,
+                reply.snapshot.as_ref().ok_or("missing turbo readback")?,
+                reply.outcome,
+            )?;
+        }
         if let Some(s) = reply.snapshot.as_ref() {
+            if !hardware
+                && !turbo
+                && s.turbo_submode != base.turbo_submode
+                && !(accepted
+                    && s.mode != 2
+                    && s.turbo_submode
+                        == openme_model::TurboSubmodeState {
+                            active: None,
+                            ..base.turbo_submode
+                        })
+            {
+                return Err("unsolicited turbo change");
+            }
             if s.mode_pending != base.mode_pending
                 && !(accepted
                     && !s.mode_pending
@@ -869,6 +948,7 @@ impl Session {
                 && base.select_gpu(0).apply(base).as_ref() == Ok(s);
             #[cfg(feature = "candidate")]
             if (s.toggle_caps != base.toggle_caps || s.toggles != base.toggles)
+                && !turbo
                 && !(accepted && matches!(cmd, Command::Mode(0..=2) | Command::Toggle(_)))
             {
                 return Err("unsolicited switch change");
@@ -901,7 +981,7 @@ impl Session {
             {
                 return Err("unsolicited choice");
             }
-            if matches!(cmd, Command::Mode(_)) && !accepted && !race && s != base {
+            if !turbo && matches!(cmd, Command::Mode(_)) && !accepted && !race && s != base {
                 return Err("rejected mode changed state");
             }
         }
@@ -920,6 +1000,7 @@ impl Session {
         }
         if accepted
             && !skipped
+            && !turbo
             && !(cfg!(feature = "candidate") && matches!(cmd, Command::ReadGpu))
             && matches!(
                 cmd,
@@ -944,7 +1025,8 @@ impl Session {
             }
             #[cfg(feature = "candidate")]
             if matches!(cmd, Command::Mode(0..=2))
-                && base.toggle_caps[6]
+                && (base.toggle_caps[6]
+                    || (base.native_modes && reply.outcome == Outcome::ReadbackConfirmed))
                 && (actual.toggle_caps[6] || !actual.toggles[6])
             {
                 expected.toggles[6] = actual.toggles[6];
@@ -992,7 +1074,12 @@ impl Session {
             }
             #[cfg(feature = "candidate")]
             if let Some(read) = reply.tuning {
-                validate_projection(&mut expected.book, read, &actual.book)?;
+                validate_projection(
+                    &mut expected.book,
+                    read,
+                    &actual.book,
+                    base.tuning_read_only(),
+                )?;
             }
             if *actual != expected {
                 return Err("mismatched tuning readback");
@@ -1171,7 +1258,24 @@ impl<T: Transport> Client<T> {
 }
 
 #[cfg(feature = "candidate")]
-fn validate_projection(book: &mut TuneBook, read: TuningBaseline, wire: &TuneBook) -> Checked<()> {
+fn validate_projection(
+    book: &mut TuneBook,
+    read: TuningBaseline,
+    wire: &TuneBook,
+    read_only: bool,
+) -> Checked<()> {
+    if read_only {
+        if read.clock_managed
+            || read.clock_khz.is_some()
+            || read
+                .sample
+                .is_ok_and(|s| s.standard || s.gpu_power_ready || s.table_ready)
+            || wire.selection() != book.selection()
+        {
+            return Err("read-only tuning changed authority");
+        }
+        return Ok(());
+    }
     let turbo = read.sample.ok().and_then(|s| s.reference());
     if wire.turbo != turbo || !wire.valid_projection() {
         return Err("invalid device tuning limits");

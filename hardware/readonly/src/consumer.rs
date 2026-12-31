@@ -33,6 +33,7 @@ pub struct Readings {
 /// alone never authorizes probing either one from this crate.
 #[derive(Clone)]
 pub struct Supplement {
+    pub integrated_ready: bool,
     pub grant: Grant,
     pub at: Duration,
     pub epoch: u64,
@@ -86,13 +87,13 @@ pub(super) fn gpu(mut g: GpuSample) -> GpuSample {
 // The DXGI factory and performance counters belong to the existing sampling
 // thread, never to the movable IPC adapter. Only an integrated-only contract
 // and a unique physical integrated adapter can satisfy this request.
-fn shared_gpu(f: Demand) -> Option<(GpuSample, Option<u64>)> {
+fn shared_gpu(f: Demand, generic: bool) -> Option<(GpuSample, Option<u64>)> {
     thread_local! {
         static READER: std::cell::RefCell<openrevo_readonly::windows_gpu::Gpu> = Default::default();
     }
     READER.with(|reader| {
         let v = reader.borrow_mut().read(
-            Some(false),
+            if generic { None } else { Some(false) },
             f.has(Demand::GPU_METRICS | Demand::GPU_TEMP),
             f.has(Demand::VRAM),
         )?;
@@ -143,14 +144,14 @@ impl LiveSource {
             .filter(|e| {
                 e.current(s, g, now)
                     && e.integrated.is_none()
-                    && s.panel_route.is_some_and(|r| r.integrated())
-                    && s.profile == 2
+                    && ((s.panel_route.is_some_and(|r| r.integrated()) && s.profile == 2)
+                        || (s.panel_read.integrated() && e.integrated_ready))
                     && g.ack.allow_gpu
                     && !g.ack.sample_gpu
                     && g.ack.fields.has(Demand::GPU_FIELDS)
             })
             .and_then(|e| {
-                let (metrics, reserved) = shared_gpu(g.ack.fields)?;
+                let (metrics, reserved) = shared_gpu(g.ack.fields, s.panel_read.integrated())?;
                 Some(Supplement {
                     integrated: Some(metrics),
                     reserved,
@@ -195,7 +196,9 @@ fn project_ui(
             r.rpm[0] = e.rpm[0].filter(|n| *n < u16::MAX);
         }
         if f.has(Demand::SECOND_FAN)
-            && (s.fans.count() == 2 || s.panel_route.is_some_and(|r| r.rpm()))
+            && (s.fans.count() == 2
+                || s.panel_read.sensors()
+                || s.panel_route.is_some_and(|r| r.rpm()))
         {
             r.rpm[1] = e.rpm[1].filter(|n| *n < u16::MAX);
         }
@@ -212,8 +215,11 @@ fn project_ui(
             r.cpu_estimated = c.power_estimated;
         }
     }
-    let discrete = s.tuning_access().discrete && g.ack.allow_gpu && g.ack.sample_gpu;
-    let integrated = s.profile == 2 && g.ack.allow_gpu && !g.ack.sample_gpu;
+    let discrete = s.discrete_telemetry() && g.ack.allow_gpu && g.ack.sample_gpu;
+    let integrated = (s.profile == 2
+        || s.panel_read.integrated() && extra.is_some_and(|e| e.integrated_ready))
+        && g.ack.allow_gpu
+        && !g.ack.sample_gpu;
     let metrics = if discrete {
         v.gpu.as_ref()
     } else if integrated {
@@ -245,9 +251,9 @@ fn project_ui(
             };
         }
     }
-    if f.has(Demand::FACTORY) && s.mode < 3 {
+    if f.has(Demand::FACTORY | Demand::CPU_PL1) && s.mode < 3 {
         r.pl1 = extra.and_then(|e| e.pl1).filter(|n| (1..=254).contains(n));
-        if discrete {
+        if discrete && f.has(Demand::FACTORY) {
             let limits = v
                 .factory
                 .and_then(|(a, b)| Some((u16::try_from(a).ok()?, u16::try_from(b).ok()?)))

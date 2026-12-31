@@ -53,11 +53,24 @@ fn boundary<T>(f: impl FnOnce() -> Checked<T> + UnwindSafe) -> Checked<T> {
 }
 
 impl Backend for HardwareAdapter {
+    fn refresh_turbo(&mut self, s: &mut Snapshot) -> Checked<()> {
+        self.refresh_native_turbo(s)
+    }
     fn sleep_office(&mut self, s: &Snapshot) -> Checked<()> {
         self.enter_sleep_office(s)
     }
     fn wake_mode(&mut self, s: &Snapshot) -> Checked<usize> {
         self.restore_wake(s)
+    }
+    fn return_mode_key(&mut self) {
+        if let Some(engine) = self.session.as_mut() {
+            let _ = self.owner.with_lease(|_| {
+                boundary(std::panic::AssertUnwindSafe(|| {
+                    engine.return_key();
+                    Ok(())
+                }))
+            });
+        }
     }
     fn owns_clocks(&self) -> bool {
         HardwareAdapter::owns_clocks(self)

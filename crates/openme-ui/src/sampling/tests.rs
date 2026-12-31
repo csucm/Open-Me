@@ -11,11 +11,55 @@ fn ec_fields_drive_renewals_and_modal_ticks_never_repeat_a_frame() {
 #[cfg(feature = "candidate")]
 #[test]
 fn consumed_board_grant_is_only_fresh_for_the_first_read() {
-    let fields = Demand(Demand::CPU_TEMP | Demand::CPU_FAN);
-    assert!(board_is_fresh(fields, None, 7));
-    assert!(!board_is_fresh(fields, Some(7), 7));
-    assert!(board_is_fresh(fields, Some(7), 8));
-    assert!(board_is_fresh(Demand(Demand::BATTERY), Some(7), 7));
+    let mut c = Clock {
+        lease: OperationLease {
+            generation: openme_protocol::SessionGeneration(1),
+            serial: 2,
+        },
+        target: Target::Full,
+        profile: 0,
+        running_gpu: 0,
+        gpu_epoch: 1,
+        fans: openme_protocol::FanTopology::Unknown,
+        factory_mode: None,
+        grant: PlanAck {
+            id: 7,
+            fields: Demand(Demand::CPU_TEMP | Demand::CPU_FAN),
+            allow_gpu: false,
+            sample_gpu: false,
+        },
+    };
+    assert!(board_is_fresh(c, None));
+    assert!(!board_is_fresh(c, Some(7)));
+    assert!(board_is_fresh(c, Some(6)));
+    c.grant.fields = Demand(Demand::BATTERY);
+    assert!(board_is_fresh(c, Some(7)));
+    c.grant.allow_gpu = true;
+    c.grant.fields = Demand(Demand::VRAM);
+    assert!(!board_is_fresh(c, Some(7)));
+    c.grant.sample_gpu = true;
+    assert!(board_is_fresh(c, Some(7)));
+}
+#[test]
+fn r26_hold_shared_data_only_until_the_next_board_reply() {
+    let mut state = State::default();
+    state.shared_gpu = true;
+    let mut first = Readings::default();
+    first.temp[1] = Some(44);
+    first.usage[1] = Some(19);
+    first.mhz[1] = Some(1000);
+    first.models[1] = Some("Integrated".into());
+    first.memory = view::GpuMemory::Shared {
+        used: Some(250),
+        limit: Some(500),
+        reserved: None,
+    };
+    let fields = Demand(Demand::GPU_FIELDS);
+    publish_reading(&mut state, fields, 1, first.clone(), true);
+    publish_reading(&mut state, fields, 2, Readings::default(), false);
+    assert!(first == state.readings);
+    publish_reading(&mut state, fields, 3, Readings::default(), true);
+    assert!(state.readings == Readings::default());
 }
 
 #[test]

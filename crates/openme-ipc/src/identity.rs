@@ -206,34 +206,53 @@ impl Image {
         Ok(())
     }
     pub fn authenticate(&self, pid: u32, expected: Option<(u32, u64)>) -> Result<u64> {
-        unsafe {
-            let proc = Handle(OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                false,
-                pid,
-            )?);
-            let birth = created(proc.0)?;
-            if expected.is_some_and(|id| id != (pid, birth)) {
-                return Err("PID or creation time mismatch".into());
-            }
-            if identity(GetCurrentProcess())? != identity(proc.0)? {
-                return Err("SID/logon/session mismatch".into());
-            }
-            let mut path = [0u16; 32768];
-            let mut count = path.len() as u32;
-            QueryFullProcessImageNameW(
-                proc.0,
-                PROCESS_NAME_WIN32,
-                PWSTR(path.as_mut_ptr()),
-                &mut count,
-            )?;
-            let actual = PathBuf::from(String::from_utf16(&path[..count as usize])?);
-            if checked_file(&actual)? != self.path || WaitForSingleObject(proc.0, 0) != WAIT_TIMEOUT
-            {
-                return Err("image path or process lifetime mismatch".into());
-            }
-            Ok(birth)
+        authenticate_process(pid, expected, |actual| {
+            Ok(checked_file(actual)? == self.path)
+        })
+    }
+}
+
+/// Only the protected, installed task entry can vouch for a logon. Its
+/// location is not a valid Runtime image and must stay out of checked_file.
+#[cfg(feature = "candidate")]
+pub fn authenticate_launcher(pid: u32) -> Result<()> {
+    let launcher = super::installation()?.join("OpenMe.exe");
+    let _pin = super::local::pin_read(&launcher)?;
+    authenticate_process(pid, None, |actual| Ok(actual == launcher))?;
+    Ok(())
+}
+
+fn authenticate_process(
+    pid: u32,
+    expected: Option<(u32, u64)>,
+    matches: impl FnOnce(&Path) -> Result<bool>,
+) -> Result<u64> {
+    unsafe {
+        let proc = Handle(OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )?);
+        let birth = created(proc.0)?;
+        if expected.is_some_and(|id| id != (pid, birth)) {
+            return Err("PID or creation time mismatch".into());
         }
+        if identity(GetCurrentProcess())? != identity(proc.0)? {
+            return Err("SID/logon/session mismatch".into());
+        }
+        let mut path = [0u16; 32768];
+        let mut count = path.len() as u32;
+        QueryFullProcessImageNameW(
+            proc.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut count,
+        )?;
+        let actual = PathBuf::from(String::from_utf16(&path[..count as usize])?);
+        if !matches(&actual)? || WaitForSingleObject(proc.0, 0) != WAIT_TIMEOUT {
+            return Err("image path or process lifetime mismatch".into());
+        }
+        Ok(birth)
     }
 }
 

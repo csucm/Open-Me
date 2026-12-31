@@ -510,6 +510,20 @@ fn custom_tgp_tracks_only_confirmed_gpu_targets() {
             ramp_ms: 300,
         };
         let mut facts = CpuFansFacts::requested(&cmd).unwrap();
+        for (recovery, restored, words) in [
+            (0, Some(false), "频偏恢复未确认"),
+            (0, Some(true), "频偏已恢复"),
+            (1, None, "强冷保护已确认"),
+            (2, None, "强冷未确认"),
+            (1, Some(true), "频偏已恢复"),
+            (2, Some(true), "强冷未确认"),
+        ] {
+            let mut refused = facts.clone();
+            refused.recovery = recovery;
+            refused.prior_clocks_restored = restored;
+            let notice = protection_notice(&refused).unwrap();
+            assert!(notice.contains(words) && notice.contains("本方案未应用"));
+        }
         facts.attempted = true;
         let mut custom = cmd.apply(&turbo).unwrap();
         project(&mut s, &custom);
@@ -593,9 +607,25 @@ fn plan_choices_keep_ids_and_switches_require_caps() {
     p.plans[1].name = p.plans[0].name.clone();
     s.details.power = p.clone();
     assert_eq!(menu(Action::PowerPlans, &s).unwrap().selected, Some(0));
+    assert!(choice(Action::PowerPlans, 0, &s).is_none());
     assert!(
         matches!(choice(Action::PowerPlans,1,&s),Some(Command::Power(PowerCommand::SelectPowerPlan{scheme,expected}))if scheme=="performance"&&expected=="balanced")
     );
+    for (busy, stale) in [(true, false), (false, true)] {
+        s.repairing_plans = busy;
+        s.details.power_unconfirmed = stale;
+        assert!(menu(Action::PowerPlans, &s).is_none());
+        assert!(choice(Action::PowerPlans, 1, &s).is_none());
+    }
+    s.repairing_plans = false;
+    s.details.power_unconfirmed = false;
+    s.details.power.plans.truncate(1);
+    let only = menu(Action::PowerPlans, &s).unwrap();
+    assert_eq!((only.rows.len(), only.selected), (1, Some(0)));
+    assert!(choice(Action::PowerPlans, 0, &s).is_none());
+    assert!(choice(Action::PowerPlans, 1, &s).is_none());
+    s.details.power.plans.clear();
+    assert!(menu(Action::PowerPlans, &s).is_none());
     p.plans[1].id = p.plans[0].id.clone();
     assert!(!p.valid(0));
     p.plans[1].id = "BAD/ID".into();
@@ -612,6 +642,8 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
     use openme_protocol::{CpuFans, TuningBaseline};
     let mut s = State::default();
     s.candidate = true;
+    s.native_modes = true;
+    s.custom_slot = true;
     s.details.prefs.running_gpu = 1;
     s.details.tune_unknown = false;
     let mut baseline = TuningBaseline::simulated(12, Some([130, 130, 200]));
@@ -619,7 +651,7 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
     o.standard = true;
     o.custom_active = Some(false);
     o.isolated = Some(false);
-    o.intel_offset = true;
+    o.thermal_verified = true;
     o.keep_safe = true;
     o.supply = serde_json::from_str(r#""AcWithAdapterBit""#).unwrap();
     o.custom = serde_json::from_str(r#""Uninitialized""#).unwrap();
@@ -654,6 +686,31 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
                 ..
             })
         ));
+        let saved_baseline = s.details.baseline;
+        s.mode = 3;
+        let obs = s
+            .details
+            .baseline
+            .as_mut()
+            .unwrap()
+            .sample
+            .as_mut()
+            .unwrap();
+        obs.observed_mode = Some(3);
+        obs.classic_turbo = false;
+        obs.custom_active = Some(true);
+        obs.custom = serde_json::from_str(r#"{"Observed":[45,75,100]}"#).unwrap();
+        assert!(matches!(
+            command(&s, Action::Apply),
+            Some(Command::ApplyCpuFans {
+                baseline_id: 14,
+                ..
+            })
+        ));
+        s.mode = 1;
+        assert!(command(&s, Action::Apply).is_none());
+        s.details.baseline = saved_baseline;
+        s.mode = 2;
         assert_eq!(
             s.details.book.saved.custom_fans,
             item.id != "preset_balance"
@@ -671,6 +728,21 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
         s.details.book.saved = s.details.book.default_for(&item).unwrap();
         s.details.reload();
         s.details.baseline.as_mut().unwrap().sample = Ok(sample);
+        s.details.baseline.as_mut().unwrap().clock_khz = None;
+        assert!(matches!(
+            command(&s, Action::Apply),
+            Some(Command::ApplyCpuFans {
+                gpu_power: openme_protocol::GpuPower::Ranged {
+                    floor: 115,
+                    maximum: 115,
+                    allowance: 25,
+                    ..
+                },
+                offsets: None,
+                ..
+            })
+        ));
+        s.details.baseline.as_mut().unwrap().clock_khz = Some([0, 0]);
         let Some(Command::ApplyCpuFans {
             fans,
             gpu_power,
@@ -680,13 +752,16 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
         else {
             panic!("blocked {}", item.id);
         };
-        assert_eq!(offsets, Some([0, 0]));
+        assert_eq!(offsets, None);
         assert_eq!(
             gpu_power,
-            if item.id == "preset_quiet" {
-                openme_protocol::GpuPower::Dynamic(10)
-            } else {
-                openme_protocol::GpuPower::Super
+            openme_protocol::GpuPower::Ranged {
+                floor: 115,
+                maximum: 115,
+                allowance: 25,
+                base: 115,
+                boost: if item.id == "preset_quiet" { 10 } else { 25 },
+                super_perf: item.id != "preset_quiet",
             }
         );
         assert_eq!(
@@ -720,6 +795,31 @@ fn q40_custom_prepares_turbo_and_keeps_unverified_curves_local() {
     assert!(s.saved_tuning_is_applied());
     s.details.book.saved.smooth ^= true;
     assert!(!s.saved_tuning_is_applied());
+}
+
+#[test]
+fn r33_tuning_refusal_names_the_failed_check_without_echoing_arbitrary_text() {
+    for (reason, expected) in [
+        ("显卡运行模式未确认", "显卡运行模式"),
+        ("GPU 功耗能力或设备状态已变化", "显卡功耗"),
+        ("未确认本机风扇恢复依据", "风扇恢复"),
+        ("设备或供电已变化，请重新读取", "供电"),
+        ("调校基线已失效，请重新读取", "调校基线"),
+    ] {
+        let notice = tuning_refusal(Some(reason));
+        assert!(
+            notice.contains(expected) && notice.contains("本方案未应用"),
+            "{notice}"
+        );
+    }
+    assert_eq!(
+        tuning_refusal(Some("unexpected payload")),
+        tuning_refusal(None)
+    );
+    assert_eq!(
+        tuning_refusal(None),
+        "调校条件已变化，本方案未应用，请重新读取"
+    );
 }
 
 #[test]

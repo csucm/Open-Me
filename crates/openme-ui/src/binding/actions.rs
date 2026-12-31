@@ -8,7 +8,20 @@ const SAMPLES: [openme_protocol::LightingSample; 6] = openme_protocol::LightingS
 
 pub fn menu(action: Action, s: &State) -> Option<Flyout> {
     Some(match action {
-        Action::PowerPlans if s.details.power.plans.len() > 1 => {
+        #[cfg(feature = "candidate")]
+        Action::TurboMenu if s.can_select_turbo() => {
+            use openme_protocol::TurboSubmode::*;
+            let selected = s.confirmed_turbo().map(|v| usize::from(v == Silent));
+            let mut flyout = Flyout::new(
+                action,
+                &[High.label(), Silent.label()],
+                selected.unwrap_or(0),
+            );
+            flyout.selected = selected;
+            flyout.cursor = selected;
+            flyout
+        }
+        Action::PowerPlans if !s.repairing_plans && !s.details.power_unconfirmed => {
             let p = &s.details.power;
             Flyout::new(
                 action,
@@ -157,10 +170,25 @@ fn rate(s: &State, target_hz: u16) -> Option<Command> {
 
 pub fn choice(owner: Action, index: usize, s: &State) -> Option<Command> {
     Some(match owner {
-        Action::PowerPlans => Command::Power(PowerCommand::SelectPowerPlan {
-            scheme: s.details.power.plans.get(index)?.id.clone(),
-            expected: s.details.power.active_plan.clone(),
-        }),
+        #[cfg(feature = "candidate")]
+        Action::TurboMenu if s.can_select_turbo() => {
+            use openme_protocol::TurboSubmode::*;
+            Command::TurboSubmode {
+                target: *[High, Silent].get(index)?,
+                expected: openme_protocol::Revision(s.mode_revision),
+            }
+        }
+        Action::PowerPlans => {
+            let p = &s.details.power;
+            let plan = p.plans.get(index)?;
+            if s.repairing_plans || s.details.power_unconfirmed || plan.id == p.active_plan {
+                return None;
+            }
+            Command::Power(PowerCommand::SelectPowerPlan {
+                scheme: plan.id.clone(),
+                expected: p.active_plan.clone(),
+            })
+        }
         Action::ColorPreset => Command::SelectColor(s.details.prefs.color.ids().nth(index)?),
         Action::LightingExample => Command::MockLighting(*SAMPLES.get(index)?),
         Action::Rgb(0) if !s.lighting.rainbow() => {
@@ -212,6 +240,7 @@ pub fn command(s: &State, a: Action) -> Option<Command> {
         })),
         Action::Limit(n) if s.can_charge() => Command::Battery(*[60, 80, 100].get(n)?),
         Action::Mode(3..) if s.candidate => return None,
+        Action::Mode(2) if s.mode == 2 && s.turbo_submode.supported => return None,
         Action::Mode(n) => Command::Mode(n),
         Action::Gpu(i) if s.integrated || (s.candidate && !s.switching.candidate_target(i)) => {
             return None
@@ -278,7 +307,13 @@ pub fn command(s: &State, a: Action) -> Option<Command> {
         Action::Swatch(i) => Command::Swatch(i),
         Action::Apply if s.candidate => {
             let sample = s.details.baseline?.sample.ok()?;
-            if !s.can_apply_tuning() || s.mode_pending || s.mode != 2 || !sample.classic_turbo {
+            if !s.can_apply_tuning()
+                || s.mode_pending
+                || !sample.direct_custom(
+                    s.mode,
+                    s.details.tuning_draft.custom_fans && !sample.missing_factory_tables(),
+                )
+            {
                 return None;
             }
             let t = s

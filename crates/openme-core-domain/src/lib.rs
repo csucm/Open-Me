@@ -47,6 +47,9 @@ pub trait Backend {
     fn sleep_office(&mut self, _s: &Snapshot) -> Checked<()> {
         Err("temporary office unavailable")
     }
+    fn refresh_turbo(&mut self, _s: &mut Snapshot) -> Checked<()> {
+        Ok(())
+    }
     fn wake_mode(&mut self, _s: &Snapshot) -> Checked<usize> {
         Err("no physical wake controller")
     }
@@ -85,6 +88,7 @@ pub trait Backend {
     fn revoke_panel(&mut self, _state: &mut Snapshot) {}
     /// Invalidate one-shot tuning evidence without revoking the active panel.
     fn invalidate_tuning(&mut self, _state: &mut Snapshot) {}
+    fn return_mode_key(&mut self) {}
     fn owns_clocks(&self) -> bool {
         false
     }
@@ -294,16 +298,45 @@ impl<B: Backend> Core<B> {
     }
     /// Withdraw only. Re-grant requires an authenticated GPU read receipt.
     pub fn revoke_gpu_grant(&mut self) -> Checked<bool> {
-        if self.snapshot.switching.writable == 0 {
+        let mut next = self.snapshot.clone();
+        if !next.withdraw_panel_telemetry()? && next.switching.writable == 0 {
             return Ok(false);
         }
-        let mut next = self.snapshot.clone();
+        let withdrawn = (self.snapshot.switching.status == openme_protocol::GpuStatus::PanelOnly)
+            .then(|| {
+                (
+                    self.snapshot.revision,
+                    [Target::Mini, Target::Full].map(|target| {
+                        self.snapshot
+                            .permission(target, Demand(Demand::ALL), 1)
+                            .fields
+                    }),
+                )
+            });
         next.switching.revoke();
+        self.publish_display(next)?;
+        self.plans.withdrawn = withdrawn;
+        Ok(true)
+    }
+    pub fn renew_panel(&mut self, epoch: u64) -> Checked<bool> {
+        if self.snapshot.switching.epoch != epoch || self.display_reserved() {
+            return Ok(false);
+        }
+        let Some(mut next) = self.snapshot.renewed_panel() else {
+            return Ok(false);
+        };
+        next.revision = self.snapshot.revision;
         self.publish_display(next)?;
         Ok(true)
     }
     pub fn invalidate_tuning(&mut self) {
         self.backend.invalidate_tuning(&mut self.snapshot);
+    }
+    /// Only the final resident drain returns the mode key. Closing a panel does not.
+    pub fn return_mode_key(&mut self) {
+        if self.snapshot.hardware == openme_protocol::HardwareControl::Active {
+            self.backend.return_mode_key();
+        }
     }
     pub fn owns_clocks(&self) -> bool {
         self.backend.owns_clocks()
@@ -368,6 +401,29 @@ impl<B: Backend> Core<B> {
     }
     /// One resident operation. The backend uses private intermediate snapshots
     /// so neither Turbo preparation nor its internal request ids reach the UI.
+    pub fn refresh_turbo(&mut self, resume: bool) -> Checked<bool> {
+        if self.snapshot.released() || self.snapshot.declarative || self.snapshot.trial.is_some() {
+            return Ok(false);
+        }
+        let _accepted = self.admission.enter(self.admission.reserve()?)?;
+        let mut next = self.snapshot.clone();
+        next.turbo_submode.active = None;
+        if resume {
+            self.backend.refresh_turbo(&mut next)?;
+            // Resume may revoke a grant, but only a fresh takeover can add one
+            // or import a preference from another device generation.
+            if !self.snapshot.turbo_submode.supported {
+                next.turbo_submode = Default::default();
+            } else if next.turbo_submode.supported {
+                next.turbo_submode.saved = self.snapshot.turbo_submode.saved;
+            }
+        }
+        if next == self.snapshot {
+            return Ok(false);
+        }
+        self.publish_display(next)?;
+        Ok(true)
+    }
     pub fn wake_mode(&mut self, was_applied: bool) -> Checked<bool> {
         if self.snapshot.released() {
             return Err("hardware released");
@@ -387,6 +443,7 @@ impl<B: Backend> Core<B> {
         let confirmed = match result {
             Ok(1) if next.mode >= 2 => {
                 next.mode = 1;
+                next.turbo_submode.active = None;
                 next.mode_pending = false;
                 next.custom_targets = Default::default();
                 if next.switching.status == GpuStatus::BalanceFailed {
@@ -408,6 +465,7 @@ impl<B: Backend> Core<B> {
             _ => {
                 next.custom_targets = Default::default();
                 next.mode_pending = true;
+                next.turbo_submode.active = None;
                 next.custom.applied = None;
                 if next.mode == 3 {
                     self.tuning_uncertain = true;
@@ -448,6 +506,7 @@ impl<B: Backend> Core<B> {
         }
         let mut next = self.snapshot.clone();
         next.mode = 1;
+        next.turbo_submode.active = None;
         next.mode_pending = false;
         next.custom_targets = Default::default();
         if next.switching.status == openme_protocol::GpuStatus::BalanceFailed {
@@ -565,6 +624,7 @@ impl<B: Backend> Core<B> {
             || self.barrier.closed
             || self.barrier.draining.is_some()
             || request.request_id <= self.last
+            || request.command.stale_power_edit(self.last)
             || request.revision != self.client_revision()
             || !request.command.matches_trial(self.ticket())
         {
@@ -707,7 +767,7 @@ impl<B: Backend> Core<B> {
         self.last = id;
         self.deadlines.display_floor = None;
         let applying = matches!(request.command, Command::ApplyCpuFans { .. });
-        let standard = matches!(request.command, Command::Mode(0..=2));
+        let standard = request.command.is_factory_transition();
         let receipt = if trial {
             self.exchange_trial(request)?
         } else {

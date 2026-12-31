@@ -3,17 +3,17 @@
 #endif
 #define Payload "..\build-out\" + BuildId
 #define AppFiles "{app}\Runtime"
-#define SetupName "Open-Me-0.7.5-Setup-x64"
+#define SetupName "Open-Me-0.7.7-Setup-x64"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{8626505B-AD8A-45AA-B1EB-8AB75B60524A}_is1"
 [Setup]
 SetupArchitecture=x86
 AppId={{8626505B-AD8A-45AA-B1EB-8AB75B60524A}
 AppName=Open-Me
-AppVerName=Open-Me 0.7.5
-AppVersion=0.7.5
-VersionInfoVersion=0.7.5.0
-VersionInfoProductVersion=0.7.5.0
-VersionInfoDescription=Open-Me 0.7.5 安装程序
+AppVerName=Open-Me 0.7.7
+AppVersion=0.7.7
+VersionInfoVersion=0.7.7.0
+VersionInfoProductVersion=0.7.7.0
+VersionInfoDescription=Open-Me 0.7.7 安装程序
 DefaultDirName={code:DefaultInstallDirectory}
 UsePreviousAppDir=no
 DisableDirPage=no
@@ -29,10 +29,10 @@ OutputDir={#Payload}\setup
 OutputBaseFilename={#SetupName}
 SetupIconFile=..\crates\openme-ui-core\assets\Branding\App.ico
 UninstallDisplayIcon={app}\OpenMe.exe
-UninstallDisplayName=Open-Me 0.7.5
+UninstallDisplayName=Open-Me 0.7.7
 AppMutex=Local\OpenRevo.Native.InstalledPreview,Global\OpenRevo.RevoCore.HardwareOwner
 LicenseFile=..\LICENSE
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no

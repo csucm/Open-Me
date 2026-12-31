@@ -15,6 +15,11 @@ pub trait KeyboardChannel {
 
 use openme_protocol::{BoardValues, Demand, HardwareControl, PanelAction, PanelMux, PanelRoute};
 pub trait PanelChannel {
+    fn inspect_camera(&mut self) -> Result<bool, openme_protocol::CameraProbe>;
+    fn set_camera(&self, old: bool) -> Checked<()>;
+    fn prepare(&mut self) -> openme_protocol::PanelRead {
+        Default::default()
+    }
     fn mux(&self) -> PanelMux {
         PanelMux::default()
     }
@@ -23,6 +28,9 @@ pub trait PanelChannel {
     }
     fn family(&self) -> PanelRoute;
     fn valid(&self) -> bool;
+    fn t140_restore_key(&self) -> Option<String> {
+        None
+    }
     fn live_mode(&self) -> Option<usize>;
     fn select_mode(&self, mode: usize) -> bool;
     fn online(&self) -> Option<bool>;
@@ -83,6 +91,13 @@ fn discover(
         ..Default::default()
     })
 }
+#[derive(Clone, Copy)]
+enum ModeRequest {
+    Manual,
+    Unplug,
+    Startup { ac: bool },
+}
+
 impl Declared {
     fn inspect(&mut self, base: &mut Snapshot) -> Checked<()> {
         let ch = self.channel.as_mut().ok_or(UNAVAILABLE)?;
@@ -91,6 +106,9 @@ impl Declared {
             return Err("设备身份已变化，未接管");
         }
         let family = ch.family();
+        if !family.wmi() && base.charge.route != Battery::LegacyBlocked {
+            base.panel_read = ch.prepare();
+        }
         if family == PanelRoute::Mrid6 {
             base.panel_mux = ch.mux();
         }
@@ -110,6 +128,12 @@ impl Declared {
             base.toggle_caps[i] = value.is_some();
             base.toggles[i] = value.unwrap_or(false);
         }
+        let camera = ch.inspect_camera();
+        base.windows_camera = camera
+            .err()
+            .unwrap_or(openme_protocol::CameraProbe::Available);
+        base.toggle_caps[3] = camera.is_ok();
+        base.toggles[3] = camera.unwrap_or(false);
         base.toggle_caps[8] = true;
         base.light = 0;
         base.lighting = self
@@ -134,7 +158,58 @@ impl Declared {
         }
         Ok(())
     }
-    fn switch_mode(&mut self, target: usize, unplug: bool) -> Checked<()> {
+    fn restore_t140(&mut self, s: &mut Snapshot) {
+        if s.panel_route != Some(PanelRoute::T140) || !s.options.restore_mode {
+            return;
+        }
+        s.options.restore_mode = false;
+        let Some(io) = self.channel.as_ref() else {
+            return;
+        };
+        let Some(key) = io.t140_restore_key() else {
+            return;
+        };
+        let Some((_config, _pin, saved)) = self.store.t140_target(&key) else {
+            return;
+        };
+        s.options.restore_mode = true;
+        if self.observed.is_none() || self.mode_blocked || s.hardware != HardwareControl::Active {
+            return;
+        }
+        let Some(ac) = io.online() else { return };
+        let target = quick::startup_target(saved, Some(ac), self.allow_dc);
+        if self
+            .switch_mode(target, ModeRequest::Startup { ac })
+            .is_err()
+        {
+            // Never infer the hardware state from a saved target after a failed transition.
+            self.observed = None;
+        }
+        s.mode = self.observed.unwrap_or(openme_model::MODE_UNKNOWN);
+        s.mode_pending = self.observed.is_none();
+    }
+    fn save_t140(&mut self, s: &Snapshot) -> Save {
+        if s.hardware != HardwareControl::Active
+            || self.mode_blocked
+            || s.mode_pending
+            || self.observed != Some(s.mode)
+            || s.mode > 2
+        {
+            return Save::Blocked;
+        }
+        let Some(io) = self.channel.as_mut() else {
+            return Save::Blocked;
+        };
+        io.drain();
+        let Some(key) = io.t140_restore_key() else {
+            return Save::Blocked;
+        };
+        if io.family() != PanelRoute::T140 || io.live_mode() != Some(s.mode) || !io.valid() {
+            return Save::Blocked;
+        }
+        self.store.save_t140(&key, s.mode)
+    }
+    fn switch_mode(&mut self, target: usize, request: ModeRequest) -> Checked<()> {
         let io = self.channel.as_mut().ok_or(UNAVAILABLE)?;
         io.drain();
         let expected = self.observed.ok_or("请先重新读取并接管")?;
@@ -146,10 +221,14 @@ impl Declared {
             self.observed = None;
             return Err("性能档位已变化或未读到，请重新读取并接管");
         }
-        let supply = || {
-            if unplug {
-                io.online() == Some(false)
-            } else {
+        let supply = || match request {
+            ModeRequest::Unplug => io.online() == Some(false),
+            ModeRequest::Startup { ac } => {
+                io.family() == PanelRoute::T140
+                    && io.online() == Some(ac)
+                    && (target != 2 || ac || self.allow_dc)
+            }
+            ModeRequest::Manual => {
                 target != 2 || matches!(io.online(),Some(ac) if ac || self.allow_dc)
             }
         };
@@ -169,7 +248,7 @@ impl Declared {
         self.observed = Some(target);
         if target == 2 && !supply() {
             if io.online() == Some(false) {
-                self.switch_mode(1, true)?;
+                self.switch_mode(1, ModeRequest::Unplug)?;
             }
             return Err(crate::control::MANUAL);
         }
@@ -178,6 +257,9 @@ impl Declared {
     fn change(&mut self, field: KeyboardField, expected: u8, target: u8) -> Checked<()> {
         if let Some(c) = self.channel.as_mut() {
             c.drain();
+            if !c.family().wmi() {
+                return Err(UNAVAILABLE);
+            }
         }
         let block = usize::from(field == KeyboardField::FnLock);
         if self.keyboard_blocked[block] {
@@ -235,6 +317,10 @@ impl HardwareCore {
         base.hardware = openme_protocol::HardwareControl::Unavailable;
         base.toggle_caps[5] = true;
         load_settings(&mut base, &mut store, &startup)?;
+        if channel.as_ref().is_some_and(|ch| !ch.family().wmi()) {
+            base.options.restore_mode = false;
+            base.options.battery_performance = false;
+        }
         let restore = windows.is_some()
             && store
                 .committed()
@@ -284,6 +370,16 @@ impl HardwareCore {
                 }
             };
         }
+        if s.panel_route == Some(PanelRoute::T140) && s.options.restore_mode {
+            owner.while_owned(|| {
+                driver.restore_t140(&mut s);
+                Ok(())
+            })?;
+        }
+        owner.while_owned(|| {
+            driver.store.start_dc_policy(&s);
+            Ok(())
+        })?;
         owner.bind_driver(Box::new(driver), facts.battery, facts.limits)?;
         Ok(Self::new(lease, s, owner)?)
     }
@@ -403,6 +499,7 @@ impl Driver for Declared {
         sleep::apply(os, op, base)
     }
     fn relinquish(&mut self) {
+        self.store.dc_released = true;
         if let Some(w) = &mut self.windows {
             w.rates.clear_policy();
             w.icc.invalidate();
@@ -412,29 +509,25 @@ impl Driver for Declared {
             c.drain();
         }
     }
+    fn commit_control(&mut self, _: &Snapshot) -> Option<crate::projection::Limits> {
+        self.store.dc_released = false;
+        None
+    }
     fn observe_control(&mut self, s: &mut Snapshot) -> Checked<()> {
         self.inspect(s)
     }
-    fn control(
-        &mut self,
-        index: usize,
-        tune: Option<crate::control::Tune<'_>>,
-        _: bool,
-    ) -> Checked<Option<&'static str>> {
-        if tune.is_some() {
-            return Err(UNAVAILABLE);
-        }
-        self.switch_mode(index, false)?;
+    fn control(&mut self, index: usize, _: bool) -> Checked<Option<&'static str>> {
+        self.switch_mode(index, ModeRequest::Manual)?;
         Ok(None)
     }
     fn unplug_protect(&mut self) -> Checked<bool> {
         if self.observed != Some(2) || self.allow_dc {
             return Ok(false);
         }
-        self.switch_mode(1, true)?;
+        self.switch_mode(1, ModeRequest::Unplug)?;
         Ok(true)
     }
-    fn observe(&mut self, _: usize, f: Demand) -> BoardValues {
+    fn observe(&mut self, _: &Snapshot, f: Demand) -> BoardValues {
         self.channel
             .as_mut()
             .map(|c| c.observe(f))
@@ -460,6 +553,12 @@ impl Driver for Declared {
             return self.change(KeyboardField::FnLock, old as u8, (!old) as u8);
         }
         let c = self.channel.as_mut().ok_or(UNAVAILABLE)?;
+        if i == 3 {
+            return c.set_camera(old);
+        }
+        if i == 0 && !c.family().bld() {
+            return Err(UNAVAILABLE);
+        }
         if i == 8 {
             return (!old && c.set(8, true))
                 .then_some(())
@@ -485,7 +584,26 @@ impl Driver for Declared {
         }
         Err("开关状态变化或回读未确认")
     }
+    fn dc_notice(&self) -> Option<&'static str> {
+        self.store.dc_notice
+    }
     fn save(&mut self, cmd: &Command, s: &Snapshot) -> Save {
+        if s.panel_route == Some(PanelRoute::T140) {
+            match cmd {
+                Command::Preference(openme_protocol::Preference::RestoreMode)
+                    if !s.options.restore_mode =>
+                {
+                    return self.store.persist(cmd, s)
+                }
+                Command::Preference(openme_protocol::Preference::RestoreMode)
+                | Command::Mode(0..=2)
+                    if s.options.restore_mode =>
+                {
+                    return self.save_t140(s)
+                }
+                _ => {}
+            }
+        }
         if s.panel_route.is_some_and(PanelRoute::wmi)
             && matches!(
                 cmd,
@@ -547,9 +665,6 @@ impl Driver for Declared {
         false
     }
     fn read_light(&mut self, _: Light) -> Option<Light> {
-        None
-    }
-    fn factory_table(&mut self) -> Option<[u8; 96]> {
         None
     }
     fn cpu(&mut self, _: Cpu) -> Checked<Cpu> {

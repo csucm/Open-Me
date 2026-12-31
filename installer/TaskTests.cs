@@ -2,6 +2,7 @@ using System;
 using System.Xml.Linq;
 using System.Threading;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 internal static class TaskTests {
     static void Check(bool value) { if(!value) throw new Exception("Unexpected task acceptance"); }
@@ -17,10 +18,11 @@ internal static class TaskTests {
         Check(Launcher.StartupMessage(42).Contains("配置"));
         Check(Launcher.StartupMessage(1).Contains("代码 1") && !Launcher.StartupMessage(1).Contains("占用"));
         var messages=new System.Collections.Generic.HashSet<string>();
-        for(int code=40;code<=62;code++) {
+        for(int code=40;code<=67;code++) {
             string msg=Launcher.StartupMessage(code);
             Check(messages.Add(msg) && !msg.Contains("错误代码"));
         }
+        LoginTests();
         using(var exited=new ManualResetEvent(false))
         using(var ready=new ManualResetEvent(false))
         using(var missing=new ManualResetEvent(false)) {
@@ -35,7 +37,7 @@ internal static class TaskTests {
             Check(result(0)==0);
             for(int code=40;code<=60;code++) Check(result(code)==code);
         }
-        Console.WriteLine("S40-S62 mapping, exit precedence, wake, resident, panel and timeout checks passed");
+        Console.WriteLine("S40-S67 mapping, login check, child binding, exit precedence, wake, resident, panel and timeout checks passed");
         Console.WriteLine("Install location, account and startup error mapping checks passed");
         foreach(bool login in new[]{true,false}) {
             string xml=Launcher.Definition(login);
@@ -47,6 +49,46 @@ internal static class TaskTests {
             Check(!Launcher.Matches(xml.Replace("InteractiveToken","Password"),login));
             if(login)Check(!Launcher.Matches(xml.Replace("PT3S","PT0S"),true));
             Console.WriteLine((login?"logon":"open")+" task XML checks passed");
+        }
+    }
+    static void LoginTests() {
+        int reads=0;
+        Check(Launcher.CheckLogin(()=>{ reads++; return true; },5000)==0 && reads==1);
+        Check(Launcher.CheckLogin(()=>false,5000)==63);
+        Check(Launcher.CheckLogin(()=>{ throw new InvalidOperationException(); },5000)==45);
+        Check(Launcher.CheckLogin(()=>{ throw new IOException(); },5000)==66);
+        using(var release=new ManualResetEvent(false))
+        using(var done=new ManualResetEvent(false)) {
+            Check(Launcher.CheckLogin(()=>{release.WaitOne();done.Set();return true;},10)==64);
+            release.Set();
+            Check(done.WaitOne(5000));
+        }
+        // Test-only names. No task registration, installed images or Core.
+        int pid=System.Diagnostics.Process.GetCurrentProcess().Id;
+        foreach(bool exact in new[]{true,false}) {
+            string name="TaskTests-"+Guid.NewGuid().ToString("N");
+            using(var pipe=Launcher.LoginPipe(name))
+            using(var exited=new ManualResetEvent(false))
+            using(var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,
+                     PipeOptions.Asynchronous,System.Security.Principal.TokenImpersonationLevel.Identification)) {
+                client.Connect(3000);
+                int status=Launcher.ConfirmChild(pipe,exited,()=>40,exact?pid:pid+1,3000);
+                Check(status==(exact?0:67));
+                if(!exact) continue;
+                using(var reader=new BinaryReader(client)) {
+                    var expected="logon-v1/"+Package.Build+"/"+pid;
+                    Check(reader.ReadInt32()==expected.Length);
+                    Check(System.Text.Encoding.ASCII.GetString(reader.ReadBytes(expected.Length))==expected);
+                }
+            }
+        }
+        using(var pipe=Launcher.LoginPipe("TaskTests-"+Guid.NewGuid().ToString("N")))
+        using(var exited=new ManualResetEvent(true)) {
+            Check(Launcher.ConfirmChild(pipe,exited,()=>44,pid,3000)==44);
+        }
+        using(var pipe=Launcher.LoginPipe("TaskTests-"+Guid.NewGuid().ToString("N")))
+        using(var exited=new ManualResetEvent(false)) {
+            Check(Launcher.ConfirmChild(pipe,exited,()=>0,pid,10)==67);
         }
     }
     static void UpgradeTests() {

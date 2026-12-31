@@ -22,7 +22,7 @@ use windows::{
 };
 
 const LIMIT: Duration = Duration::from_secs(5);
-const TEMPLATE: &str = "### 问题描述\n请描述发生的问题，并填写机型。\n\n### 复现步骤\n1. \n2. \n\n### 预期结果与实际结果\n\n### 环境\n- Open-Me 版本：v0.7.5\n- 机型：\n- 是否连接电源 / 原装适配器：\n\n### 日志与截图\n可在设置 → 诊断与日志中导出诊断报告。请先移除个人信息，再自行拖入文件或截图。提交的内容将公开。";
+const TEMPLATE: &str = "### 问题描述\n请描述发生的问题，并填写机型。\n\n### 复现步骤\n1. \n2. \n\n### 预期结果与实际结果\n\n### 环境\n- Open-Me 版本：v0.7.7\n- 机型：\n- 是否连接电源 / 原装适配器：\n\n### 日志与截图\n在设置 → 诊断与日志中导出 .json、.txt 或 .md 报告。旧版 .jsonl 可改名为 .txt。请先移除个人信息，再拖入报告或截图。提交的内容将公开。";
 
 fn issue_url() -> String {
     use std::fmt::Write;
@@ -262,7 +262,8 @@ mod tests {
         let body = url
             .strip_prefix("https://github.com/csucm/Open-Me/issues/new?title=%5BBug%5D%20&body=")
             .unwrap();
-        assert!(body.is_ascii() && body.contains("v0.7.5"));
+        assert!(body.is_ascii() && body.contains("v0.7.7"));
+        assert!(TEMPLATE.contains(".json、.txt 或 .md") && TEMPLATE.contains(".jsonl 可改名为 .txt"));
         assert!(body
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b)));

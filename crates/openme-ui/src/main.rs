@@ -115,6 +115,109 @@ unsafe fn sync_draw(hwnd: HWND, resize: bool) -> bool {
 }
 const COLOR_TIMER: usize = 5;
 const COLOR_DELAY_MS: u32 = 100;
+// WM_MOUSELEAVE is queued by shell.rs as a synthetic offscreen move.
+fn update_thumb_event(
+    dialog: &mut view::UpdateDialog,
+    geometry: view::UpdateScroll,
+    msg: u32,
+    x: f32,
+    y: f32,
+    captured: bool,
+) -> bool {
+    if msg == WM_LBUTTONDOWN {
+        dialog.drag = captured.then(|| {
+            if geometry.thumb.contains(x, y) {
+                y - geometry.thumb.y
+            } else {
+                geometry.thumb.h / 2.
+            }
+        });
+    }
+    let Some(grab) = dialog.drag else {
+        return false;
+    };
+    if msg != WM_LBUTTONUP && !captured {
+        dialog.drag = None;
+        return true;
+    }
+    if msg == WM_MOUSEMOVE && x == -100. && y == -100. {
+        return false;
+    }
+    dialog.scroll = geometry.position(y, grab);
+    if msg == WM_LBUTTONUP {
+        dialog.drag = None;
+    }
+    true
+}
+#[test]
+fn update_thumb_ignores_mouse_leave_and_releases_lost_capture() {
+    let mut d = view::UpdateDialog::new(Action::Service(view::ServiceAction::Notes));
+    let g = view::UpdateScroll {
+        track: view::Box2 {
+            x: 10.,
+            y: 20.,
+            w: 14.,
+            h: 200.,
+        },
+        thumb: view::Box2 {
+            x: 10.,
+            y: 100.,
+            w: 14.,
+            h: 40.,
+        },
+        max: 1000.,
+        page: 178.,
+    };
+    d.scroll = 500.;
+    assert!(!update_thumb_event(
+        &mut d,
+        g,
+        WM_LBUTTONDOWN,
+        15.,
+        105.,
+        false
+    ));
+    assert_eq!(d.drag, None);
+    assert!(update_thumb_event(
+        &mut d,
+        g,
+        WM_LBUTTONDOWN,
+        15.,
+        105.,
+        true
+    ));
+    assert_eq!(d.drag, Some(5.));
+    assert!(!update_thumb_event(
+        &mut d,
+        g,
+        WM_MOUSEMOVE,
+        -100.,
+        -100.,
+        true
+    ));
+    assert_eq!((d.drag, d.scroll), (Some(5.), 500.));
+    assert!(update_thumb_event(&mut d, g, WM_MOUSEMOVE, 15., 145., true));
+    assert_eq!(d.scroll, 750.);
+    assert!(update_thumb_event(&mut d, g, WM_MOUSEMOVE, 15., 22., false));
+    assert_eq!((d.drag, d.scroll), (None, 750.));
+    assert!(update_thumb_event(
+        &mut d,
+        g,
+        WM_LBUTTONDOWN,
+        15.,
+        105.,
+        true
+    ));
+    assert!(update_thumb_event(
+        &mut d,
+        g,
+        WM_LBUTTONUP,
+        15.,
+        200.,
+        false
+    ));
+    assert_eq!((d.drag, d.scroll), (None, 1000.));
+}
 fn color_barrier(drag_active: bool, unconfirmed: bool) -> bool {
     drag_active && !unconfirmed
 }
@@ -237,6 +340,8 @@ struct App {
     generation: u64,
     motion: Option<Motion>,
     update_armed: bool,
+    update_pending: bool,
+    update_seen: Option<(u64, String)>,
     presented: Option<bool>,
     #[cfg(feature = "candidate")]
     confirmed_frame: Option<openme_protocol::WakeSequence>,
@@ -258,6 +363,92 @@ struct App {
     exit: Option<&'static str>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CustomStep {
+    Prepare,
+    Apply,
+}
+
+// A cached editing range may become writable only at the foreground read.
+// Never retry a failed transition or replace an existing owner's evidence.
+fn custom_rebind(
+    prior: openme_protocol::TuningBaseline,
+    fresh: openme_protocol::TuningBaseline,
+    mode: usize,
+    curve: bool,
+    prepared: bool,
+) -> Option<CustomStep> {
+    let a = prior.sample.ok()?;
+    let b = fresh.sample.ok()?;
+    if a.temperature_writable() != b.temperature_writable()
+        || a.missing_factory_tables() != b.missing_factory_tables()
+        || !a.gpu_rebind_ok(b)
+        || (prepared && mode != 2)
+    {
+        return None;
+    }
+    if b.direct_custom(mode, curve) {
+        return Some(CustomStep::Apply);
+    }
+    (!prepared
+        && mode == 3
+        && a.cached_gpu()
+        && a.observed_mode == Some(3)
+        && b.gpu_needs_turbo
+        && b.observed_mode == Some(3))
+    .then_some(CustomStep::Prepare)
+}
+
+#[test]
+fn r33_cached_gpu_promotion_rebinds_once_and_rejects_drift() {
+    use openme_protocol::TuningBaseline;
+    let mut cached = TuningBaseline::simulated(1, Some([130, 130, 200]));
+    let o = cached.sample.as_mut().unwrap();
+    o.standard = true;
+    o.observed_mode = Some(3);
+    o.custom_active = Some(true);
+    o.isolated = Some(false);
+    o.custom = serde_json::from_str(r#"{"Observed":[75,75,125]}"#).unwrap();
+    o.gpu = serde_json::from_str(r#"{"Cached":{"floor":50,"base_max":100,"boost_max":15,"configurable_base":true,"base":null,"boost":null}}"#).unwrap();
+    assert!(cached.valid());
+    let mut awake = cached;
+    awake.id = 2;
+    let o = awake.sample.as_mut().unwrap();
+    o.gpu = serde_json::from_str(r#"{"Awake":{"floor":50,"base_max":100,"boost_max":15,"configurable_base":true,"base":null,"boost":null}}"#).unwrap();
+    o.gpu_power_ready = true;
+    o.bind_gpu_owner(false);
+    assert!(awake.valid());
+    assert_eq!(
+        custom_rebind(cached, awake, 3, false, false),
+        Some(CustomStep::Prepare)
+    );
+    assert_eq!(custom_rebind(cached, awake, 3, false, true), None);
+    assert_eq!(custom_rebind(cached, awake, 2, false, true), None);
+    let mut owned = awake;
+    owned.sample.as_mut().unwrap().bind_gpu_owner(true);
+    assert_eq!(
+        custom_rebind(cached, owned, 3, false, false),
+        Some(CustomStep::Apply)
+    );
+    assert_eq!(custom_rebind(owned, awake, 3, false, false), None);
+    let mut turbo = awake;
+    turbo.id = 3;
+    let o = turbo.sample.as_mut().unwrap();
+    o.observed_mode = Some(2);
+    o.custom_active = Some(false);
+    o.classic_turbo = true;
+    o.bind_gpu_owner(false);
+    assert!(turbo.valid());
+    assert_eq!(
+        custom_rebind(awake, turbo, 2, false, true),
+        Some(CustomStep::Apply)
+    );
+    turbo.sample.as_mut().unwrap().gpu_power_ready = false;
+    assert_eq!(custom_rebind(awake, turbo, 2, false, true), None);
+    awake.sample.as_mut().unwrap().gpu = serde_json::from_str(r#"{"Awake":{"floor":50,"base_max":105,"boost_max":15,"configurable_base":true,"base":null,"boost":null}}"#).unwrap();
+    assert_eq!(custom_rebind(cached, awake, 3, false, false), None);
+}
+
 fn clock_rebind_ok(
     previous: Option<openme_protocol::TuningBaseline>,
     fresh: openme_protocol::TuningBaseline,
@@ -266,7 +457,7 @@ fn clock_rebind_ok(
     // Any other change to an observed pair requires renewed consent.
     let was_managed = previous.is_some_and(|v| v.clock_managed);
     match fresh.clock_khz {
-        None => !fresh.sample.is_ok_and(|o| o.gpu_power_ready),
+        None => previous.is_none_or(|v| v.clock_khz.is_none()),
         Some([0, 0]) => {
             was_managed
                 || previous
@@ -331,7 +522,7 @@ fn first_custom_prompt_then_apply_uses_the_observed_preset_without_a_save() {
     let mut read = TuningBaseline::simulated(1, Some([140, 165, 250]));
     let o = read.sample.as_mut().unwrap();
     o.standard = true;
-    o.intel_offset = true;
+    o.thermal_verified = true;
     o.keep_safe = true;
     o.custom_active = Some(false);
     o.isolated = Some(false);
@@ -393,7 +584,7 @@ fn q47_saved_shortcut_after_panel_close_or_cold_start_uses_fresh_grant() {
     let mut read = TuningBaseline::simulated(7, Some([130, 130, 200]));
     let o = read.sample.as_mut().unwrap();
     o.standard = true;
-    o.intel_offset = true;
+    o.thermal_verified = true;
     o.keep_safe = true;
     o.custom_active = Some(false);
     o.isolated = Some(false);
@@ -506,6 +697,8 @@ impl App {
             generation: 0,
             motion: None,
             update_armed: false,
+            update_pending: false,
+            update_seen: None,
             icc_refresh: IccRefresh::default(),
             presented: None,
             #[cfg(feature = "candidate")]
@@ -608,7 +801,9 @@ impl App {
             || self.state.trial.is_some()
             || self.state.prompt.is_some()
             || self.state.details.tray_draft.is_some()
-            || (self.state.details.data_dialog.is_some() || self.state.plugin_modal())
+            || (self.state.update_dialog.is_some()
+                || self.state.details.data_dialog.is_some()
+                || self.state.plugin_modal())
             || !self.layouts[i].patch_hover(self.state.hover)
         {
             return self.render_frame(i, true);
@@ -678,6 +873,13 @@ impl App {
                 .gfx
                 .shared_width(sampling::capacity(self.probe.tag.as_deref()), dpi);
         }
+        if i == 1 {
+            self.present_update();
+            if self.state.update_dialog.is_some() {
+                self.gfx
+                    .measure_update(&mut self.state, w as f32 * scale, dpi)?;
+            }
+        }
         let mut layout =
             Layout::at_dpi(i == 1, w as f32 * scale, h as f32 * scale, &self.state, dpi);
         if i == 1 && self.state.details.ceiling_edit.is_some() && layout.ceiling_box.is_none() {
@@ -692,6 +894,14 @@ impl App {
                     .find(|(a, _)| !a.caption())
                     .map_or(Action::Nav(5), |v| v.0);
             }
+            if let Some(dialog) = &mut self.state.update_dialog {
+                dialog.scroll = dialog.scroll.min(layout.update_scroll.max);
+                if layout.area(self.state.focus).w <= 0. {
+                    self.state.focus = Action::Service(view::ServiceAction::UpdateClose);
+                    layout =
+                        Layout::at_dpi(true, w as f32 * scale, h as f32 * scale, &self.state, dpi);
+                }
+            }
             let rect = match self.state.focus {
                 Action::Move(id) if i == 1 && self.state.draft.is_some() => {
                     layout.slots.get(&id).copied().unwrap_or_default()
@@ -699,6 +909,7 @@ impl App {
                 focus => layout.area(focus),
             };
             if self.state.details.ceiling_edit.is_none()
+                && self.state.update_dialog.is_none()
                 && self.state.board.drag.is_none()
                 && (self.state.editing
                     || (self.state.keyboard
@@ -855,7 +1066,10 @@ impl App {
         Ok(())
     }
     async unsafe fn switch(&mut self) -> Result<()> {
-        if self.state.details.data_dialog.is_some() || self.state.plugin_modal() {
+        if self.state.update_dialog.is_some()
+            || self.state.details.data_dialog.is_some()
+            || self.state.plugin_modal()
+        {
             return Ok(());
         }
         self.state.igpu_confirm = None;
@@ -1179,7 +1393,10 @@ impl App {
         self.set_value(value).await
     }
     async unsafe fn navigate(&mut self, page: Page) -> Result<()> {
-        if self.state.details.data_dialog.is_some() || self.state.plugin_modal() {
+        if self.state.update_dialog.is_some()
+            || self.state.details.data_dialog.is_some()
+            || self.state.plugin_modal()
+        {
             return Ok(());
         }
         if repeat_overview(self.active, self.state.page, page) {
@@ -1402,46 +1619,67 @@ impl App {
             return;
         }
         let switching = self.state.switching;
-        let transition = self.state.mode_pending || self.state.mode != 2 || !sample.classic_turbo;
-        #[cfg(feature = "candidate")]
-        let prepare = Command::PrepareCustomTurbo;
-        #[cfg(not(feature = "candidate"))]
-        let prepare = Command::Mode(2);
-        if transition && !submit(&mut self.host, &mut self.state, prepare).await {
-            self.state.notice.get_or_insert("狂暴档未确认，已停止应用");
+        let curve = draft.custom_fans && !sample.missing_factory_tables();
+        if self.state.mode_pending || sample.observed_mode.is_some_and(|m| m != self.state.mode) {
+            self.state.notice = Some("当前档位已变化，本方案未应用，请重新读取");
             return;
         }
-        // A shortcut already took a fresh sample if no transition was needed.
-        if (!shortcut || transition)
-            && !submit(&mut self.host, &mut self.state, Command::ReadTuning).await
-        {
-            self.state.notice = Some("重新读取失败，未应用自定义参数");
+        let mut transition = !sample.direct_custom(self.state.mode, curve);
+        if transition && !sample.needs_turbo(curve) {
+            self.state.notice = Some("当前档位或风扇恢复依据未确认，本方案未应用");
             return;
         }
-        let d = &self.state.details;
-        if d.book != saved
-            || d.tuning_draft != draft
-            || self.state.switching != switching
-            || d.baseline.is_none_or(|b| {
-                ((!shortcut || transition) && b.id == before.id)
-                    || b.sample.ok().is_none_or(|o| {
-                        o.temperature_writable() != sample.temperature_writable()
-                            || o.missing_factory_tables() != sample.missing_factory_tables()
-                            || !sample.gpu_rebind_ok(o)
-                    })
-            })
-        {
-            self.state.notice = Some("方案或设备能力已变化，未应用自定义参数");
-            return;
-        }
-        if let Some(b) = d.baseline {
-            if b.sample.is_ok_and(|o| o.gpu_power_ready) && b.clock_khz.is_none() {
-                self.state.notice = Some("无法核对核心和显存偏移，请重新读取");
+        let mut prior = before;
+        loop {
+            if transition {
+                #[cfg(feature = "candidate")]
+                let prepare = Command::PrepareCustomTurbo;
+                #[cfg(not(feature = "candidate"))]
+                let prepare = Command::Mode(2);
+                if !submit(&mut self.host, &mut self.state, prepare).await {
+                    self.state.notice.get_or_insert("狂暴档未确认，已停止应用");
+                    return;
+                }
+            }
+            // A shortcut already took a fresh sample unless we switched modes.
+            let read = !shortcut || transition;
+            if read && !submit(&mut self.host, &mut self.state, Command::ReadTuning).await {
+                self.state.notice = Some("重新读取失败，未应用自定义参数");
                 return;
             }
-            if !clock_rebind_ok(previous, b) {
+            let d = &self.state.details;
+            let Some(fresh) = d.baseline.filter(|b| {
+                d.book == saved
+                    && d.tuning_draft == draft
+                    && self.state.switching == switching
+                    && !self.state.mode_pending
+                    && (!read || (b.id != before.id && b.id != prior.id))
+            }) else {
+                self.state.notice = Some("方案或设备能力已变化，未应用自定义参数");
+                return;
+            };
+            if fresh
+                .sample
+                .is_ok_and(|o| o.gpu_power_ready && draft.offsets().is_some())
+                && fresh.clock_khz.is_none()
+            {
+                self.state.notice = Some("无法核实频偏，未应用。可将两项偏移设为 0 后重试");
+                return;
+            }
+            if !clock_rebind_ok(previous, fresh) || !clock_rebind_ok(Some(prior), fresh) {
                 self.state.notice = Some("显卡偏移已变化，请在调校页核对后再应用");
                 return;
+            }
+            match custom_rebind(prior, fresh, self.state.mode, curve, transition) {
+                Some(CustomStep::Apply) => break,
+                Some(CustomStep::Prepare) if self.state.can_apply_tuning() => {
+                    prior = fresh;
+                    transition = true;
+                }
+                _ => {
+                    self.state.notice = Some("方案或设备能力已变化，未应用自定义参数");
+                    return;
+                }
             }
         }
         let Some(cmd) = binding::command(&self.state, Action::Apply) else {
@@ -1477,6 +1715,14 @@ impl App {
             {
                 if self.layouts[self.active].area(action).w > 0. {
                     return self.plugin_action(op).await;
+                }
+            }
+            return Ok(());
+        }
+        if self.state.update_dialog.is_some() && self.state.trial.is_none() {
+            if let Action::Service(op) = action {
+                if self.layouts[self.active].area(action).w > 0. {
+                    return self.update_action(op).await;
                 }
             }
             return Ok(());
@@ -1622,7 +1868,10 @@ impl App {
         }
         let s = &mut self.state;
         if let Some(mut menu) = binding::menu(action, s) {
-            menu.fit_rates(self.layouts[i].height);
+            self.gfx.fit_menu(&mut menu, self.layouts[i].height);
+            if action == Action::TurboMenu && s.mode != 2 {
+                s.notice = Some("选择后将切入狂暴");
+            }
             s.menu = Some(menu);
             s.hover = None;
             return self.render(i);
@@ -1870,7 +2119,25 @@ impl App {
             self.release_capture();
             return self.render(self.active);
         }
-        let dialog = self.state.details.data_dialog.is_some() || self.state.plugin_modal();
+        if self.state.update_dialog.is_some() && self.state.trial.is_none() {
+            let range = self.layouts[1].update_scroll;
+            let delta = match vk {
+                VK_ESCAPE => return self.update_action(view::ServiceAction::UpdateClose).await,
+                VK_HOME => -f32::MAX,
+                VK_END => f32::MAX,
+                VK_PRIOR => -range.page,
+                VK_NEXT => range.page,
+                VK_UP => -32.,
+                VK_DOWN => 32.,
+                _ => 0.,
+            };
+            if delta != 0. {
+                return self.scroll_update(delta);
+            }
+        }
+        let dialog = self.state.update_dialog.is_some()
+            || self.state.details.data_dialog.is_some()
+            || self.state.plugin_modal();
         if dialog || self.state.details.tray_draft.is_some() {
             return match vk {
                 VK_ESCAPE if self.state.plugin_modal() => {
@@ -1972,7 +2239,7 @@ impl App {
         if let Some(menu) = &mut self.state.menu {
             match vk {
                 VK_UP | VK_DOWN
-                    if menu.owner == Action::ChangeLimit
+                    if matches!(menu.owner, Action::ChangeLimit | Action::TurboMenu)
                         && menu.cursor.is_none()
                         && menu.selected.is_none() =>
                 {
@@ -2195,6 +2462,12 @@ impl App {
             }
         }
         if let Some(menu) = self.state.menu.take() {
+            if menu.owner == Action::TurboMenu {
+                self.state.focus = Action::TurboMenu;
+                if self.state.notice == Some("选择后将切入狂暴") {
+                    self.state.notice = None;
+                }
+            }
             if menu.owner == Action::IccPreset && self.icc_refresh.dirty.is_some() {
                 self.state.hover = None;
                 return self.render(self.active);
@@ -2373,7 +2646,15 @@ impl App {
             return self.sample_timer(hwnd, id).await;
         }
         if matches!(event, Event::Timer(service::UPDATE_TIMER)) {
-            if self.update_armed && self.update_visible() && self.load_update().await {
+            if self.update_armed && self.update_visible() {
+                if self.update_pending && !self.state.repairing_plans {
+                    self.present_update();
+                    if self.update_pending {
+                        return Ok(());
+                    }
+                } else if !self.load_update().await {
+                    return Ok(());
+                }
                 self.render(1)?;
             }
             return Ok(());
@@ -2486,11 +2767,45 @@ impl App {
             }
             _ => (),
         }
+        if self.state.update_dialog.is_some() && self.state.trial.is_none() {
+            match event {
+                Event::Wheel(d) => return self.scroll_update(d),
+                Event::CaptureLost | Event::LostFocus => {
+                    if let Some(dialog) = &mut self.state.update_dialog {
+                        if dialog.drag.take().is_some() && GetCapture() == hwnd {
+                            let _ = ReleaseCapture();
+                        }
+                    }
+                }
+                Event::Mouse(msg, x, y) => {
+                    let geometry = self.layouts[1].update_scroll;
+                    if let Some(dialog) = &mut self.state.update_dialog {
+                        let start = msg == WM_LBUTTONDOWN
+                            && geometry.max > 0.
+                            && geometry.track.contains(x, y);
+                        if start {
+                            SetCapture(hwnd);
+                        }
+                        if start || dialog.drag.is_some() {
+                            let captured = GetCapture() == hwnd;
+                            let changed = update_thumb_event(dialog, geometry, msg, x, y, captured);
+                            if msg == WM_LBUTTONUP && captured {
+                                let _ = ReleaseCapture();
+                            }
+                            return if changed { self.render(1) } else { Ok(()) };
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
         if self.state.details.ceiling_edit.is_some() && self.route_ceiling(&event).await? {
             return Ok(());
         }
         if (self.state.prompt.is_some()
-            || (self.state.details.data_dialog.is_some() || self.state.plugin_modal()))
+            || (self.state.update_dialog.is_some()
+                || self.state.details.data_dialog.is_some()
+                || self.state.plugin_modal()))
             && matches!(event, Event::Switch | Event::Wheel(_) | Event::Maximize)
         {
             return Ok(());
@@ -2513,7 +2828,10 @@ impl App {
                 }
             }
             Event::Visibility(true) => (),
-            Event::Dismiss => self.choose(None).await?,
+            Event::Dismiss => {
+                self.state.turbo_pressed = None;
+                self.choose(None).await?;
+            }
             Event::Close => {
                 self.end_drag().await;
                 self.cancel_drag();
@@ -2611,6 +2929,14 @@ impl App {
                 self.refresh(matches!(event, Event::Resize))?;
             }
             Event::AltArrow(k)
+                if k == VK_DOWN.0
+                    && self.state.focus == Action::TurboMenu
+                    && self.state.menu.is_none()
+                    && self.state.can_select_turbo() =>
+            {
+                self.invoke(Action::TurboMenu).await?;
+            }
+            Event::AltArrow(k)
                 if i == 1 && self.state.page == Page::MiniLayout && self.state.menu.is_none() =>
             {
                 self.key(k, false).await?
@@ -2680,6 +3006,26 @@ impl App {
                 }
                 if let Some(menu) = &mut self.state.menu {
                     let row = menu.at(&self.layouts[i], x, y);
+                    if menu.owner == Action::TurboMenu {
+                        match msg {
+                            WM_LBUTTONDOWN => {
+                                menu.pressed_row = row;
+                                if row.is_none() {
+                                    self.choose(None).await?;
+                                }
+                            }
+                            WM_LBUTTONUP => {
+                                let pick = row.filter(|_| row == menu.pressed_row);
+                                self.choose(pick).await?;
+                            }
+                            WM_MOUSEMOVE if menu.cursor != row => {
+                                menu.cursor = row;
+                                self.render(i)?;
+                            }
+                            _ => (),
+                        }
+                        return Ok(());
+                    }
                     if msg == WM_MOUSEMOVE && menu.cursor != row {
                         menu.cursor = row;
                         self.render(i)?;
@@ -2693,9 +3039,27 @@ impl App {
                     }
                 }
                 let a = self.layouts[i].hit(x, y);
+                if msg == WM_LBUTTONDOWN && a == Some(Action::TurboMenu) {
+                    self.state.turbo_pressed = Some(self.state.mode_revision);
+                    self.state.focus = Action::TurboMenu;
+                    return self.render(i);
+                }
+                if msg == WM_LBUTTONUP {
+                    if let Some(revision) = self.state.turbo_pressed.take() {
+                        if revision == self.state.mode_revision
+                            && a == Some(Action::TurboMenu)
+                            && self.state.can_select_turbo()
+                        {
+                            self.invoke(Action::TurboMenu).await?;
+                        }
+                        return Ok(());
+                    }
+                }
                 if self.state.prompt.is_some()
                     || self.state.details.tray_draft.is_some()
-                    || (self.state.details.data_dialog.is_some() || self.state.plugin_modal())
+                    || (self.state.update_dialog.is_some()
+                        || self.state.details.data_dialog.is_some()
+                        || self.state.plugin_modal())
                 {
                     if msg == WM_LBUTTONDOWN {
                         if let Some(action) = a {
@@ -2992,7 +3356,9 @@ impl App {
     async unsafe fn wake(&mut self, target: Target) -> Result<()> {
         self.exit = None;
         let full = target == Target::Full
-            || (self.state.details.data_dialog.is_some() || self.state.plugin_modal());
+            || (self.state.update_dialog.is_some()
+                || self.state.details.data_dialog.is_some()
+                || self.state.plugin_modal());
         let hwnd = self.active_hwnd();
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);

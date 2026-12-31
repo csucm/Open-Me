@@ -21,6 +21,9 @@ impl From<bool> for Signal {
 pub enum ChargePhase {
     #[default]
     Unknown,
+    /// A readable, clean reset with no configured threshold. Missing or
+    /// unfamiliar bytes must never be projected as an unrestricted battery.
+    NoLimit,
     Observing,
     Observed,
     RolledBack,
@@ -64,6 +67,13 @@ impl crate::Snapshot {
     }
 }
 impl ChargeState {
+    pub fn initial_phase(admission: crate::diagnostics::ChargeAdmission) -> ChargePhase {
+        if admission == crate::diagnostics::ChargeAdmission::CleanReset {
+            ChargePhase::NoLimit
+        } else {
+            ChargePhase::Unknown
+        }
+    }
     pub fn for_route(route: ChargeRoute) -> Self {
         Self {
             route,
@@ -120,6 +130,7 @@ impl ChargeState {
             return false;
         }
         match self.phase {
+            NoLimit => self.writable() && percent.is_none() && self.gate_active != On,
             Observing => matches!(percent, Some(60 | 80)),
             Observed => {
                 matches!(percent, Some(60 | 80)) && (self.gate_active == On || self.reached == On)
@@ -132,6 +143,27 @@ impl ChargeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn charge_clear_requires_positive_evidence() {
+        use crate::diagnostics::ChargeAdmission::*;
+        for admission in [Missing, Sentinel, ManualUnrecognized, Ineligible, Preset] {
+            assert_eq!(ChargeState::initial_phase(admission), ChargePhase::Unknown);
+        }
+        let mut clear = ChargeState {
+            phase: ChargeState::initial_phase(CleanReset),
+            ..ChargeState::for_route(ChargeRoute::Confirmed)
+        };
+        assert_eq!(clear.phase, ChargePhase::NoLimit);
+        assert!(clear.valid(false, None));
+        for target in [60, 80, 100] {
+            assert!(!clear.valid(false, Some(target)));
+        }
+        clear.gate_active = Signal::On;
+        assert!(!clear.valid(false, None));
+        clear.gate_active = Signal::Unknown;
+        clear.route = ChargeRoute::Pending;
+        assert!(!clear.valid(false, None));
+    }
     #[test]
     fn q69_charge_closed_schema() {
         let s = ChargeState::for_route(ChargeRoute::Confirmed);

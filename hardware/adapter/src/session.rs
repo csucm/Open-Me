@@ -17,7 +17,7 @@ mod icc;
 mod power;
 mod startup;
 mod tuning;
-pub(crate) use tuning::curve;
+pub(crate) use tuning::{curve, dual_curve};
 
 /// The shared simulator handles display trials internally. Hardware trials must
 /// cross the driver boundary, so use the same FIFO Admission with a dedicated actor.
@@ -104,6 +104,7 @@ struct DragCheck {
     at: Instant,
 }
 struct WriteBaseline {
+    clock_observed: bool,
     id: u64,
     book: TuneBook,
     switching: GpuSwitch,
@@ -128,6 +129,9 @@ pub(super) struct Engine {
     clock: Option<Instant>,
 }
 impl Engine {
+    pub(super) fn return_key(&mut self) {
+        self.io.return_key();
+    }
     fn new(io: Box<dyn Driver>, battery: Battery, limits: Limits) -> Self {
         Self {
             candidate: true,
@@ -191,6 +195,16 @@ impl HardwareAdapter {
                     .restore_clocks(allow_wake)
             })
         }))
+    }
+    pub(crate) fn refresh_native_turbo(&mut self, s: &mut Snapshot) -> Checked<()> {
+        self.owner.with_lease(|_| {
+            let engine = self
+                .session
+                .as_mut()
+                .ok_or("device session not authorized")?;
+            engine.io.refresh_turbo(s);
+            Ok(())
+        })
     }
     pub(crate) fn unplug_protect(&mut self) -> Checked<bool> {
         boundary(AssertUnwindSafe(|| {
@@ -472,6 +486,9 @@ impl Engine {
         self.catalog = None;
         self.last_custom = None;
         self.filter_stopped = false;
+        if !active {
+            self.io.return_key();
+        }
         self.io.relinquish();
         let mut result = Settlement::new(ReadbackConfirmed);
         if active {
@@ -481,6 +498,7 @@ impl Engine {
                 self.io.observe_control(&mut next)?;
                 s.verify_control(true, ReadbackConfirmed, &next)
             })) {
+                self.io.return_key();
                 self.io.relinquish();
                 if reason == "hardware boundary panic" {
                     return Err(reason);
@@ -494,6 +512,9 @@ impl Engine {
                     reason
                 });
             } else {
+                if let Some(limits) = self.io.commit_control(&next) {
+                    self.limits = limits;
+                }
                 self.battery = next.charge.route;
             }
         }
@@ -502,6 +523,9 @@ impl Engine {
     }
     fn perform(&mut self, r: &Request, s: &Snapshot, now: Instant) -> Checked<Receipt> {
         use Outcome::*;
+        if self.io.turbo_busy() && !matches!(r.command, Command::Mode(0 | 1)) {
+            return reject(r, "上一次设备操作尚未结束");
+        }
         if let Command::Hardware { active, .. } = r.command {
             return self.takeover(r, s, active);
         }
@@ -590,7 +614,10 @@ impl Engine {
         if self.candidate && matches!(r.command, Command::ReadTuning | Command::ReadTuningAuto) {
             self.editor = None;
             self.write_baseline = None;
-            let discrete_allowed = s.tuning_access().discrete && s.switching.status.confirmed();
+            // An automatic, read-only recovery preview must never wake a dGPU.
+            let discrete_allowed = s.tuning_access().discrete
+                && s.switching.status.confirmed()
+                && (!s.tuning_read_only() || matches!(r.command, Command::ReadTuning));
             let Some(observation) = self.io.read_tuning(
                 r.request_id.0,
                 discrete_allowed,
@@ -603,6 +630,21 @@ impl Engine {
                 return reject(r, "调校读数无效");
             }
             let mut next = r.command.apply(s)?;
+            if s.tuning_read_only() {
+                self.io.discard_tuning();
+                let mut observation = observation;
+                observation.clock_managed = false;
+                observation.clock_khz = None;
+                if let Ok(ref mut sample) = observation.sample {
+                    sample.standard = false;
+                    sample.gpu_power_ready = false;
+                    sample.gpu_needs_turbo = false;
+                    sample.table_ready = false;
+                }
+                let mut receipt = Settlement::new(Applied).finish(r, Some(next))?;
+                receipt.tuning = Some(observation);
+                return Ok(receipt);
+            }
             let sample = observation.sample.ok();
             let turbo = sample.and_then(|b| b.reference());
             if next.book.turbo != turbo {
@@ -614,6 +656,7 @@ impl Engine {
             if turbo.is_some() && next.valid() {
                 self.editor = sample.map(|b| (next.revision, b));
                 self.write_baseline = self.editor.as_ref().map(|_| WriteBaseline {
+                    clock_observed: observation.clock_khz.is_some(),
                     id: r.request_id.0,
                     book: next.book.clone(),
                     switching: next.switching,
@@ -682,6 +725,23 @@ impl Engine {
             Command::Preference(_) | Command::Layout(_) | Command::SaveMini { .. }
         ) {
             let next = r.command.apply(s)?;
+            if matches!(
+                r.command,
+                Command::Preference(Preference::BatteryPerformance)
+            ) {
+                let saved = self.io.save(&r.command, &next) == Save::Saved;
+                let mut result = Settlement::new(if saved {
+                    ConfigurationSaved
+                } else {
+                    ConfigurationSaveFailed
+                });
+                result.message = if saved {
+                    self.io.dc_notice()
+                } else {
+                    Some("电池策略未确认，开关未保存，请检查系统电源设置")
+                };
+                return result.finish(r, saved.then_some(next));
+            }
             return if self.io.save(&r.command, &next) == Save::Saved {
                 Settlement::new(ConfigurationSaved).finish(r, Some(next))
             } else {
@@ -693,8 +753,21 @@ impl Engine {
             // Only consume the matching one-shot asynchronous observation.
             // This branch must never reach Driver::select or cached route().
             let reading = matches!(intent, Intent::ReadGpu);
-            if let Some((selected, running, caps)) = self.io.observation(&r.command) {
-                let observed = (selected as usize, running as usize);
+            if let Some(observation) = self.io.observation(&r.command) {
+                use crate::commands::GpuRead;
+                let (observed, caps) = match observation {
+                    GpuRead::Routes(selected, running, caps) => {
+                        ((selected as usize, running as usize), caps)
+                    }
+                    GpuRead::PanelOnly if reading => (
+                        (0, 0),
+                        GpuSwitch {
+                            status: GpuStatus::PanelOnly,
+                            ..Default::default()
+                        },
+                    ),
+                    GpuRead::PanelOnly => return Err("panel evidence cannot settle a switch"),
+                };
                 let next = if reading {
                     s.gpu_evidence(Some(observed), caps)
                 } else {
@@ -778,21 +851,57 @@ impl Engine {
                 }
                 return done.finish(r, Some(next));
             }
-            Intent::Mode(_) if self.candidate => match self.io.control(next.mode, None, link) {
-                Ok(note) => {
-                    if next.mode != 3 {
-                        self.editor = None;
-                        self.write_baseline = None;
+            Intent::Mode(_) if self.candidate => {
+                let manual = match r.command {
+                    Command::TurboSubmode { target, .. } => Some(target),
+                    _ => None,
+                };
+                // A selection in turbo must not replay the main-mode EC sequence.
+                let change = if next.mode == 2 && s.mode == 2 && s.turbo_submode.supported {
+                    Ok(None)
+                } else {
+                    self.io.control(next.mode, link)
+                };
+                match change {
+                    Ok(note) => {
+                        if next.mode != 3 {
+                            self.editor = None;
+                            self.write_baseline = None;
+                        }
+                        done.message = note;
+                        if next.mode == 2 && s.turbo_submode.supported {
+                            let target = manual.or_else(|| {
+                                (s.mode != 2 && matches!(r.command, Command::Mode(2)))
+                                    .then_some(s.turbo_submode.saved)
+                                    .flatten()
+                            });
+                            let note = self.io.turbo(&mut next, target, manual.is_some());
+                            done.message = note.or(done.message);
+                            if next.turbo_submode.pending
+                                || target.is_some() && next.turbo_submode.active != target
+                            {
+                                next.turbo_submode.pending = true;
+                                next.turbo_submode.active = None;
+                                done.outcome = Unknown;
+                                done.message = Some("狂暴子模式未确认，请重新读取并接管");
+                            }
+                        }
+                        if next.toggle_caps[6]
+                            || (s.native_modes
+                                && matches!(r.command, Command::Mode(0..=2))
+                                && done.outcome == ReadbackConfirmed)
+                        {
+                            let boost = self.io.boost();
+                            next.toggle_caps[6] = boost.is_some();
+                            next.toggles[6] = boost.unwrap_or(false);
+                        }
                     }
-                    done.message = note;
-                    if next.toggle_caps[6] {
-                        let boost = self.io.boost();
-                        next.toggle_caps[6] = boost.is_some();
-                        next.toggles[6] = boost.unwrap_or(false);
-                    }
+                    Err(e) => return control_failure(r, e),
                 }
-                Err(e) => return control_failure(r, e),
-            },
+                if done.outcome == Unknown {
+                    return done.finish(r, Some(next));
+                }
+            }
             Intent::Mode(mode) => {
                 if !self.io.mode(mode) {
                     return reject(r, "mode failed");
@@ -870,20 +979,16 @@ impl Engine {
                 }
             }
             Intent::Tuning { profile, access } => {
+                if self.candidate {
+                    return reject(r, "请通过调校事务应用自定义档");
+                }
                 if access.discrete
-                    && (if self.candidate {
-                        self.io.controlled_route()
-                    } else {
-                        self.io.route(true)
-                    })
-                    .map(|v| v as usize)
-                        != Some(s.prefs.running_gpu)
+                    && self.io.route(true).map(|v| v as usize) != Some(s.prefs.running_gpu)
                 {
                     return reject(r, "running GPU changed");
                 }
-                match self.tune(&profile, access, link) {
+                match self.tune(&profile, access) {
                     Ok(note) => done.message = note,
-                    Err(reason) if self.candidate => return control_failure(r, reason),
                     Err(reason) => {
                         done.outcome = Unknown;
                         done.message = Some(reason);
@@ -968,12 +1073,25 @@ impl Engine {
                 return Settlement::new(TrialStarted).finish(r, Some(next));
             }
         }
+        // A submode-only selection must not add factory observations or rewrite
+        // the main-mode preference. Remember a real transition separately.
+        if self.candidate
+            && s.mode != 2
+            && matches!(r.command, Command::TurboSubmode { .. })
+            && self.io.save(&r.command, &next) != Save::Saved
+        {
+            done.message = Some("已确认切档，但主档偏好保存失败");
+        }
+        let save_mode = s.panel_route == Some(PanelRoute::T140)
+            && s.options.restore_mode
+            && matches!(r.command, Command::Mode(0..=2));
         if !self.startup_restore
-            && !s.declarative
-            && matches!(
-                r.command,
-                Command::Mode(_) | Command::ApplyTuning(_) | Command::Lighting(_)
-            )
+            && (save_mode
+                || (!s.declarative
+                    && matches!(
+                        r.command,
+                        Command::Mode(_) | Command::ApplyTuning(_) | Command::Lighting(_)
+                    )))
             && self.io.save(&r.command, &next) != Save::Saved
         {
             if self.candidate && matches!(r.command, Command::Mode(0..=2)) {
@@ -1191,7 +1309,7 @@ impl HardwareAdapter {
         boundary(AssertUnwindSafe(|| {
             self.owner.with_lease(|_| {
                 let e = self.session.as_mut().ok_or("no live session")?;
-                Ok(e.io.observe(s.mode, f))
+                Ok(e.io.observe(s, f))
             })
         }))
     }

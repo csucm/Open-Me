@@ -184,8 +184,13 @@ impl LiveSource {
     ) -> native_metrics::GpuSample {
         poll.device = awake.and_then(|read| read());
         if poll.device.is_some_and(|(_, awake)| awake) {
+            let data = read(fields);
+            if awake.and_then(|read| read()) != poll.device {
+                poll.device = None;
+                return Default::default();
+            }
             poll.metrics = true;
-            read(fields)
+            data
         } else {
             Default::default()
         }
@@ -454,6 +459,29 @@ mod tests {
         }
         src.renew(true, true, false);
         assert!(src.sampler.probe_at.is_none());
+    }
+    #[test]
+    fn r30_discard_metrics_on_device_drift_or_sleep() {
+        thread_local! {static DEVICE: Cell<Option<(u64, bool)>> = const { Cell::new(None) };}
+        let h = SimHost::isolated(0, LEASE).unwrap();
+        let s = h.current();
+        let g = grant(s, Demand::GPU_METRICS);
+        let fields = project(s, LEASE, Some((LEASE, g.plan.id)), g.plan, g.ack)
+            .unwrap()
+            .gpu
+            .unwrap();
+        for next in [Some((1, false)), Some((2, true)), None] {
+            DEVICE.set(Some((1, true)));
+            let mut poll = GpuPoll::default();
+            let v = LiveSource::gpu_if_awake(Some(|| DEVICE.get()), &mut poll, fields, |_| {
+                DEVICE.set(next);
+                native_metrics::GpuSample {
+                    usage: Some(81),
+                    ..Default::default()
+                }
+            });
+            assert!(v.usage.is_none() && !poll.metrics && poll.device.is_none());
+        }
     }
     #[test]
     fn gpu_name_never_opens_a_sleeping_or_unknown_adapter() {

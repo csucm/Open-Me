@@ -1,4 +1,25 @@
 use super::*;
+const GPU_NAMES: [&str; 3] = ["核显", "混合", "独显直连"];
+fn gpu_items(caps: openme_protocol::GpuSwitch) -> impl Iterator<Item = (usize, &'static str)> {
+    caps.visible_targets().map(|i| (i, GPU_NAMES[i]))
+}
+#[test]
+fn r31_gpu_tray_preserves_target_indices() {
+    use openme_protocol::{GpuSwitch, IgpuLock};
+    let hard = GpuSwitch {
+        writable: 6,
+        igpu_lock: IgpuLock::Hard,
+        ..Default::default()
+    };
+    assert!(gpu_items(hard).eq([(1, "混合"), (2, "独显直连")]));
+    for caps in [
+        GpuSwitch::soft(false, true),
+        GpuSwitch::soft(true, true),
+        GpuSwitch::default(),
+    ] {
+        assert!(gpu_items(caps).eq(GPU_NAMES.into_iter().enumerate()));
+    }
+}
 struct Menu(HMENU);
 impl Drop for Menu {
     fn drop(&mut self) {
@@ -105,7 +126,7 @@ pub(super) unsafe fn show(
                         }
                     }
                     Group::Gpu => {
-                        let names = ["核显", "混合", "独显直连"];
+                        let names = GPU_NAMES;
                         let running = s.prefs.running_gpu;
                         let label = if !s.switching.status.confirmed() {
                             "状态待确认".to_string()
@@ -115,7 +136,7 @@ pub(super) unsafe fn show(
                             format!("当前{}", names[running])
                         };
                         sub.row(0, &label, false, false)?;
-                        for (target, name) in names.iter().enumerate() {
+                        for (target, name) in gpu_items(s.switching) {
                             item(
                                 &sub,
                                 name,

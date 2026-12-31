@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/openme-model", "crates/openme-protocol", "crates/openme-ui-core", "crates/openme-ui", "crates/openme-ipc", "crates/openme-core-domain", "crates/openme-core-isolated"]
+exclude = ["poc/openme-poc"]
 resolver = "2"
 
 [workspace.package]

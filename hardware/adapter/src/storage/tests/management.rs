@@ -24,6 +24,40 @@ fn loaded(root: &Path) -> Store {
     s
 }
 #[test]
+fn dc_power_reset_restore_and_released_maintenance() {
+    use std::cell::RefCell;
+    thread_local! { static EVENTS: RefCell<Vec<(bool,bool)>> = const { RefCell::new(Vec::new()) }; }
+    fn begin(_: &Path, enabled: bool) -> io::Result<DcChange> {
+        Ok(DcChange::new(None, move |committed| {
+            EVENTS.with(|v| v.borrow_mut().push((enabled, committed)));
+        }))
+    }
+    exercise(|root, data| {
+        fs::remove_dir(data.join("profiles")).unwrap();
+        let mut s = Store::open(root).unwrap();
+        assert!(s.initialize_clean().unwrap());
+        let op = confirm(&mut s, Backup);
+        assert_eq!(s.manage(op), Saved);
+        let mut settings = s.committed().unwrap();
+        settings.options.battery_performance = true;
+        s.save(&settings).unwrap();
+        s.bind_dc_policy(begin);
+        s.dc_released = true;
+        let op = confirm(&mut s, Reset);
+        assert_eq!(s.manage(op), Failed);
+        assert!(s.committed().unwrap().options.battery_performance);
+        s.dc_released = false;
+        for action in [Reset, RestoreBefore, RestoreManual] {
+            let op = confirm(&mut s, action);
+            assert!(matches!(s.manage(op), ExitRequired { verified: true, .. }));
+            drop(s);
+            s = loaded(root);
+            s.bind_dc_policy(begin);
+        }
+        EVENTS.with(|v| assert_eq!(*v.borrow(), [(false, true), (true, true), (false, true)]));
+    });
+}
+#[test]
 fn q66_two_slots_reset_restore_and_seal() {
     exercise(|root, data| {
         fs::write(
@@ -42,6 +76,7 @@ fn q66_two_slots_reset_restore_and_seal() {
             GPU_UNLOCK,
             FACTORY_MODE,
             CLOCK_RECEIPT,
+            OBSERVED_CURVES,
             BATTERY_LIMIT,
         ] {
             fs::write(data.join(name), b"keep").unwrap();
@@ -88,6 +123,7 @@ fn q66_two_slots_reset_restore_and_seal() {
             GPU_UNLOCK,
             FACTORY_MODE,
             CLOCK_RECEIPT,
+            OBSERVED_CURVES,
             BATTERY_LIMIT,
         ] {
             assert_eq!(fs::read(data.join(name)).unwrap(), b"keep");
@@ -241,5 +277,18 @@ fn q66_ntfs_slot_links() {
         }
         assert_eq!(fs::read(&target).unwrap(), raw);
         fs::remove_file(target).unwrap();
+    });
+}
+
+#[test]
+fn r27_factory_files_are_auxiliary_not_configuration() {
+    exercise(|root, data| {
+        for name in [factory::EXIT, factory::WRITTEN, factory::DIAG, T140_MODE] {
+            fs::write(data.join(name), b"{}").unwrap();
+        }
+        let mut store = Store::open(root).unwrap();
+        assert!(!store.initialize_clean().unwrap());
+        assert_eq!(store.load().unwrap().0, State::NoSource);
+        inspect(&mut store);
     });
 }

@@ -142,7 +142,17 @@ impl Store {
                 || (pristine
                     && !matches!(
                         name,
-                        CLOCK_RECEIPT | FACTORY_MODE | BATTERY_LIMIT | GPU_UNLOCK | GPU_BOOT
+                        CLOCK_RECEIPT
+                            | OBSERVED_CURVES
+                            | factory::LOCAL_TABLES
+                            | factory::EXIT
+                            | factory::DIAG
+                            | factory::WRITTEN
+                            | T140_MODE
+                            | FACTORY_MODE
+                            | BATTERY_LIMIT
+                            | GPU_UNLOCK
+                            | GPU_BOOT
                     )
                     && !(0..SLOTS).any(|i| bad(i) == name))
             {
@@ -254,6 +264,15 @@ impl Store {
         {
             return Ok(StorageState::Stale);
         }
+        let enabled = decode(&desired)?.options.battery_performance;
+        let dc = if self
+            .committed()
+            .is_some_and(|s| s.options.battery_performance != enabled)
+        {
+            self.dc_change(enabled)?
+        } else {
+            None
+        };
         next.publish(&dest, old.is_some())?;
         let mut verified = next.verify(&desired).is_ok();
         let mut backed_up = false;
@@ -275,6 +294,11 @@ impl Store {
             }
         } else if !verified && dispose(&next.file).is_ok() {
             return Err(invalid());
+        }
+        if verified {
+            if let Some(tx) = dc {
+                tx.commit();
+            }
         }
         self.sealed = true;
         self.previous = None;

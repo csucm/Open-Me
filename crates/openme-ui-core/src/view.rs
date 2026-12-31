@@ -1,9 +1,11 @@
+mod charge;
+pub use charge::{ChargeStatus, ChargeTrend};
 mod full;
 mod mini;
 mod mini_edit;
 mod mini_paint;
 pub use mini_edit::{MiniAction, MiniDraft, Slot};
-pub use pages::PluginControl;
+pub use pages::{PluginControl, UpdateDialog, UpdateScroll};
 mod custom;
 mod render;
 pub(crate) mod telemetry;
@@ -96,6 +98,7 @@ pub enum Action {
     Plan,
     ChangeRate,
     ChangeLimit,
+    TurboMenu,
     Go(Page),
     ReadGpu,
     IgpuOpen,
@@ -267,6 +270,7 @@ const SYMBOLS: [&str; 9] = [
 ];
 pub struct State {
     pub repairing_plans: bool,
+    pub update_dialog: Option<UpdateDialog>,
     pub community: openme_model::service::Community,
     pub startup_access: openme_model::service::StartupAccess,
     pub candidate: bool,
@@ -285,6 +289,7 @@ pub struct State {
     pub value: i32,
     pub light: i32,
     pub toggle_caps: [bool; 9],
+    pub camera_note: Option<&'static str>,
     pub toggles: [bool; 9],
     pub name: String,
     pub named_mode: usize,
@@ -300,17 +305,25 @@ pub struct State {
     pub low: bool,
     pub limit: Option<usize>,
     pub charge_reason: Option<&'static str>,
-    pub charge_status: &'static str,
+    pub charge_status: ChargeStatus,
     pub selection: openme_model::Custom,
     pub igpu_confirm: Option<u64>,
     pub switching: openme_model::GpuSwitch,
     pub declarative: bool,
+    pub shared_gpu: bool,
+    pub panel_note: String,
     pub panel_rpm: bool,
     pub panel_wmi: bool,
+    pub t140: bool,
     pub mrid: bool,
-    pub family_presets: bool,
+    pub native_modes: bool,
+    pub linked_fans_only: bool,
+    pub custom_slot: bool,
     pub panel_mux: openme_model::service::PanelMux,
     pub mode_pending: bool,
+    pub turbo_submode: openme_model::TurboSubmodeState,
+    pub mode_revision: u64,
+    pub turbo_pressed: Option<u64>,
     pub custom_targets: openme_model::CustomTargets,
     pub prompt: Option<openme_model::CustomPrompt>,
     pub trial: Option<(u16, u16, u64)>,
@@ -343,6 +356,7 @@ impl Default for State {
             core_connected: false,
             machine_model: String::new(),
             repairing_plans: false,
+            update_dialog: None,
             community: Default::default(),
             startup_access: Default::default(),
             tuning_confirmed: false,
@@ -356,6 +370,7 @@ impl Default for State {
             value: 60,
             light: 3,
             toggle_caps: [true; 9],
+            camera_note: None,
             toggles: [true, false, false, true, true, true, false, false, false],
             name: "日常办公".into(),
             named_mode: 3,
@@ -371,17 +386,25 @@ impl Default for State {
             low: false,
             limit: None,
             charge_reason: None,
-            charge_status: "",
+            charge_status: ChargeStatus::Unknown,
             selection: Default::default(),
             igpu_confirm: None,
             switching: Default::default(),
             declarative: false,
+            shared_gpu: false,
+            panel_note: String::new(),
             panel_rpm: false,
             panel_wmi: false,
+            t140: false,
             mrid: false,
-            family_presets: false,
+            native_modes: false,
+            linked_fans_only: false,
+            custom_slot: false,
             panel_mux: Default::default(),
             mode_pending: false,
+            turbo_submode: Default::default(),
+            mode_revision: 0,
+            turbo_pressed: None,
             custom_targets: Default::default(),
             prompt: None,
             trial: None,
@@ -423,9 +446,9 @@ impl State {
 
     pub fn soft_lock(&self) -> Option<bool> {
         if self.page != Page::Display
-            || self.mode == openme_model::MODE_UNKNOWN
+            || self.released()
+            || self.declarative
             || self.integrated
-            || self.details.fans != openme_model::FanTopology::Dual
             || !self.switching.status.confirmed()
             || !self
                 .switching
@@ -499,6 +522,23 @@ impl State {
         !self.released() && !self.declarative && self.charge_reason.is_none()
     }
     fn interactive(&self, a: Action) -> bool {
+        if (self.linked_fans_only && matches!(a, Action::Fan(..)))
+            || (self.turbo_submode.variant_changed || self.turbo_submode.pending)
+                && matches!(
+                    a,
+                    Action::Mode(3)
+                        | Action::Gear
+                        | Action::Apply
+                        | Action::Fan(..)
+                        | Action::TuneOption(_)
+                        | Action::Tuning(TuneAction::Read)
+                )
+        {
+            return false;
+        }
+        if a == Action::TurboMenu {
+            return self.can_select_turbo();
+        }
         if let Action::Panel(op) = a {
             return self.windows_panel()
                 && self.mrid
@@ -519,6 +559,9 @@ impl State {
             use Action::*;
             match a {
                 Power(PolicyKey::Link | PolicyKey::Office) => (),
+                Service(ServiceAction::Pref(
+                    openme_model::service::Preference::BatteryPerformance,
+                )) => return false,
                 Mode(_)
                 | Gpu(_)
                 | ReadGpu
@@ -578,35 +621,26 @@ impl State {
                     | Action::Plan
                     | Action::Apply
                     | Action::Rgb(_)
-                    | Action::Toggle(3 | 6)
+                    | Action::Toggle(6)
             )
         {
             return false;
         }
         match a {
+            Action::Mode(3) | Action::Apply if self.candidate && !self.custom_slot => false,
             Action::Lamp if self.declarative => self.lighting.white(),
-            Action::Mode(_) | Action::Gpu(_) | Action::Apply
-                if self.mode == openme_model::MODE_UNKNOWN =>
-            {
-                false
-            }
+            Action::Mode(_) | Action::Apply if self.mode == openme_model::MODE_UNKNOWN => false,
             Action::Gpu(i) if self.candidate => {
                 !self.integrated && self.switching.candidate_target(i)
             }
+            Action::Toggle(3) if self.declarative => self.windows_panel() && self.toggle_caps[3],
             Action::Toggle(i) => self.toggle_caps.get(i) == Some(&true),
-            Action::Mode(0..=2) if self.family_presets => !self.mode_pending,
-            Action::Mode(3) if self.family_presets => {
+            Action::Mode(0..=2) if self.native_modes => !self.mode_pending,
+            Action::Mode(3) if self.native_modes => {
                 self.custom && !self.integrated && !self.mode_pending
             }
             Action::Mode(0..=2) if self.declarative => self.panel_wmi && !self.mode_pending,
-            Action::Mode(_)
-                if self.candidate
-                    && (self.details.fans == openme_model::FanTopology::Unknown
-                        || self.switching.status == openme_model::GpuStatus::Unconfirmed) =>
-            {
-                false
-            }
-            Action::Mode(3) if self.candidate => self.custom && !self.integrated,
+            Action::Mode(_) if self.candidate => false,
             Action::Mode(4..) => !self.candidate,
             Action::Apply => {
                 !self.candidate || (self.details.baseline.is_some() && self.can_apply_tuning())
@@ -640,7 +674,11 @@ impl State {
         self.menu.is_some()
     }
     pub fn limit_label(&self) -> &'static str {
-        self.limit.map_or("—", |i| ["60%", "80%", "100%"][i])
+        if self.charge_status == ChargeStatus::NoLimit {
+            "不限充"
+        } else {
+            self.limit.map_or("—", |i| ["60%", "80%", "100%"][i])
+        }
     }
     pub fn static_rgb(&self) -> u32 {
         self.details
@@ -651,6 +689,35 @@ impl State {
     pub(crate) fn custom_selected(&self) -> bool {
         self.custom && self.mode == 3
     }
+    pub fn can_select_turbo(&self) -> bool {
+        self.candidate
+            && self.core_connected
+            && self.turbo_submode.supported
+            && self.details.hardware == openme_model::service::HardwareControl::Active
+            && !self.declarative
+            && !self.integrated
+            && !self.mode_pending
+            && !self.turbo_submode.pending
+            && self.mode <= 3
+            && self.trial.is_none()
+            && self.interactive(Action::Mode(2))
+    }
+    pub fn confirmed_turbo(&self) -> Option<openme_model::TurboSubmode> {
+        if self.candidate
+            && self.core_connected
+            && self.details.hardware == openme_model::service::HardwareControl::Active
+            && !self.declarative
+            && !self.integrated
+            && self.mode == 2
+            && !self.mode_pending
+            && self.turbo_submode.supported
+            && !self.turbo_submode.pending
+        {
+            self.turbo_submode.active
+        } else {
+            None
+        }
+    }
     pub(crate) fn performance_name(&self) -> &str {
         if self.declarative && !self.panel_wmi {
             return "基础面板";
@@ -660,6 +727,9 @@ impl State {
         }
         if self.mode_pending {
             return "档位待确认";
+        }
+        if let Some(variant) = self.confirmed_turbo() {
+            return variant.label();
         }
         if self.custom_selected() {
             if self.switching.status == openme_model::GpuStatus::BalanceFailed {
@@ -788,6 +858,7 @@ enum Cmd {
     Panel(Box2, f32, u32, Option<u32>),
     Text(Box2, String, usize, u32, i8),
     Icon(Box2, String),
+    UpdateBody(IDWriteTextLayout, f32, f32, u32),
     Clip(Box2),
     Pop,
 }
@@ -808,6 +879,7 @@ pub struct Layout {
     pub height: f32,
     pub actions: Vec<(Action, Box2)>,
     pub(crate) descriptions: Vec<(&'static str, Box2, String)>,
+    pub update_scroll: UpdateScroll,
     pub max_scroll: f32,
     pub scroll: f32,
     pub body_x: f32,
@@ -939,6 +1011,7 @@ impl Layout {
             height: h,
             actions: vec![],
             descriptions: vec![],
+            update_scroll: UpdateScroll::default(),
             max_scroll: 0.,
             scroll: 0.,
             body_x: 0.,
@@ -1031,6 +1104,11 @@ impl Layout {
             }
             return l;
         }
+        if full && s.update_dialog.is_some() {
+            ui.c = s.palette_for(3);
+            ui.update_modal(w, h);
+            return l;
+        }
         if full && s.details.data_dialog.is_some() {
             ui.c = s.palette_for(3);
             ui.data_modal(w, h);
@@ -1043,8 +1121,9 @@ impl Layout {
         }
         if let Some(msg) = s.notice {
             let y = h - 55. - ui.l.footer;
-            ui.panel(b(w / 2. - 116., y, 232., 36.), 9., ui.c.text, None);
-            ui.text(msg, b(w / 2. - 114., y, 228., 36.), 0, ui.c.bg, 1);
+            let center = (ui.l.body_x + w) / 2.;
+            ui.panel(b(center - 116., y, 232., 36.), 9., ui.c.text, None);
+            ui.text(msg, b(center - 114., y, 228., 36.), 0, ui.c.bg, 1);
         }
         if full && s.details.ceiling_edit.is_some() {
             ui.c = s.palette_for(3);
@@ -1325,7 +1404,36 @@ impl Ui<'_> {
                     Some(c.edge),
                 )
             }
-            let pad = if swatch.is_some() { 54. } else { 30. };
+            let pad = if swatch.is_some() {
+                54.
+            } else {
+                Flyout::LABEL_PAD
+            };
+            if menu.owner == Action::TurboMenu {
+                let saved = self
+                    .s
+                    .turbo_submode
+                    .saved
+                    .map(|v| usize::from(v == openme_model::TurboSubmode::Silent));
+                let hint = if self.s.mode != 2 {
+                    if saved == Some(i) {
+                        "上次"
+                    } else {
+                        "切入"
+                    }
+                } else if menu.selected.is_none() && saved == Some(i) {
+                    "上次"
+                } else {
+                    ""
+                };
+                self.text(
+                    hint,
+                    b(row.x + row.w - 40., row.y, 34., row.h),
+                    SMALL_TEXT,
+                    c.muted,
+                    2,
+                );
+            }
             self.text(
                 label,
                 b(row.x + pad, row.y, row.w - pad, row.h),
@@ -1417,38 +1525,55 @@ impl Ui<'_> {
             self.disabled_control(b(x, y, width, if full { 68. } else { 56. }), label);
             return;
         }
-        let n = if gpu || !self.s.custom { 3 } else { 4 };
+        let targets = if gpu && !self.s.integrated {
+            self.s.switching.visible_targets()
+        } else if gpu || !self.s.custom {
+            0..3
+        } else {
+            0..4
+        };
+        let n = targets.len();
         let gap = 6.;
         let w = ((width - (n - 1) as f32 * gap) / n as f32).floor();
-        for i in 0..n {
+        let left = if n == 2 {
+            (width - 2. * w - gap) / 2.
+        } else {
+            0.
+        };
+        for (column, i) in targets.enumerate() {
             let a = if gpu { Action::Gpu(i) } else { Action::Mode(i) };
             let on = if gpu {
-                self.s.switching.status.confirmed() && self.s.gpu == i
+                self.s.switching.status.confirmed()
+                    && self.s.switching.status != openme_model::GpuStatus::RunningOnly
+                    && self.s.gpu == i
             } else {
                 !self.s.mode_pending && self.s.mode == i
             };
-            let x = x + i as f32 * (w + gap);
+            let x = x + left + column as f32 * (w + gap);
             let r = b(x, y, w, if full { 68. } else { 56. });
             self.button(a, r, on);
             let id = if gpu {
                 ["gpu-integrated", "gpu-hybrid", "gpu-discrete"][i]
             } else {
-                [
-                    "mode-office",
-                    "mode-balanced",
-                    "mode-performance",
-                    "mode-custom",
-                ][i]
+                use openme_model::TurboSubmode::*;
+                let performance = match self.s.confirmed_turbo() {
+                    Some(High) => "mode-performance-high",
+                    Some(Silent) => "mode-performance-silent",
+                    None => "mode-performance",
+                };
+                ["mode-office", "mode-balanced", performance, "mode-custom"][i]
             };
             let size = if full { 24. } else { 28. };
-            self.icon(
-                id,
-                x + (w - size) / 2.,
-                y + if full { 12. } else { 4.5 },
-                size,
-                true,
-                on,
-            );
+            let left = x + (w - size) / 2.;
+            let top = y + if full { 12. } else { 4.5 };
+            if self.s.contrast && !gpu && i == 2 && self.s.confirmed_turbo().is_some() {
+                self.l.cmd.push(Cmd::Icon(
+                    b(left, top, size, size),
+                    format!("{id}-mask-compact"),
+                ));
+            } else {
+                self.icon(id, left, top, size, true, on);
+            }
             self.text(
                 if gpu { GPU[i] } else { MODES[i] },
                 b(x, y + if full { 39. } else { 35. }, w, 18.),
@@ -1456,7 +1581,15 @@ impl Ui<'_> {
                 if on && !full { c.accent } else { c.text },
                 1,
             );
-            if !gpu && i == 3 {
+            if !gpu && i == 2 && self.s.can_select_turbo() {
+                self.utility(
+                    Action::TurboMenu,
+                    "utility-chevron",
+                    b(x + w - 24., y + 1., 23., 23.),
+                    14.,
+                );
+            }
+            if !gpu && i == 3 && !self.s.linked_fans_only {
                 self.utility(
                     Action::Gear,
                     "utility-settings",
@@ -1663,6 +1796,24 @@ impl Fonts {
             unit_width("/ 88.0 GB"),
         ];
         Ok(Self(fonts, widest, write.clone(), metrics))
+    }
+    pub(crate) unsafe fn fit_plan_menu(&self, menu: &mut Flyout) {
+        if menu.owner != Action::PowerPlans {
+            return;
+        }
+        // Measure once on open, including other pages, so paging cannot move the menu.
+        for (label, _) in &menu.rows {
+            let text = label.encode_utf16().collect::<Vec<_>>();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if self
+                .2
+                .CreateTextLayout(&text, &self.0[1], 4096., 32.)
+                .and_then(|layout| layout.GetMetrics(&mut metrics))
+                .is_ok()
+            {
+                menu.plan_label_width = menu.plan_label_width.max(metrics.width.ceil());
+            }
+        }
     }
     pub(crate) fn shared_width(&self, limit: u64, dpi: u32) -> SharedWidths {
         let [digit, dot, dash, one, two] = self.3;

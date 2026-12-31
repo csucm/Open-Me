@@ -11,19 +11,20 @@ import sys
 # E61c-2 r1. SHA-256 of sorted DLL!symbol lines, including duplicates, joined by LF.
 BASELINE = 'bd7de7ed4f4640518239ed1b9499cf16'
 IMPORTS = [[281,"d93c1c65befcbb906d2759e4198a00473ea37e858c60bbf3d0bdd23a602be214"],[258,"95ed0012f97cb2b6e8f9be9ea17f3f749ff0663a8d9aa57531ed9b67f1feed42"]]
-st = {'all_direct_ec_sites': [['hardware/adapter/src/board.rs', 447, 'ec::wmi_modify_ec_checked(k, |v| {'],
- ['hardware/adapter/src/board.rs', 475, 'ec::wmi_modify_ec_checked(k, |v| {'],
- ['hardware/adapter/src/board/charge.rs', 93, 'self.charge_authorized() && ec::wmi_write_ec(UP, value)'],
- ['hardware/adapter/src/board/charge.rs', 96, 'self.charge_authorized() && ec::wmi_write_ec(DOWN, value)'],
+st = {'all_direct_ec_sites': [['hardware/adapter/src/board.rs', 499, 'ec::wmi_modify_ec_checked(k, |v| {'],
+ ['hardware/adapter/src/board.rs', 527, 'ec::wmi_modify_ec_checked(k, |v| {'],
+ ['hardware/adapter/src/board/charge.rs', 122, 'self.charge_authorized() && ec::wmi_write_ec(UP, value)'],
+ ['hardware/adapter/src/board/charge.rs', 125, 'self.charge_authorized() && ec::wmi_write_ec(DOWN, value)'],
  ['hardware/adapter/src/board/charge.rs',
-  99,
+  128,
   'self.charge_authorized() && ec::wmi_modify_ec_checked(MODE, edit).is_some()'],
- ['hardware/adapter/src/board/charge.rs', 257, 'let wrote = ec::wmi_modify_ec_checked(OVERRIDE, |cur| {'],
- ['hardware/adapter/src/board/quick.rs', 199, 'let applied = ec::wmi_modify_ec_checked(k, |cur| {'],
+ ['hardware/adapter/src/board/charge.rs', 310, 'let wrote = ec::wmi_modify_ec_checked(OVERRIDE, |cur| {'],
+ ['hardware/adapter/src/board/quick.rs', 182, 'let applied = ec::wmi_modify_ec_checked(k, |cur| {'],
  ['hardware/adapter/src/board/quick.rs',
-  219,
+  202,
   'ec::wmi_modify_ec_checked(k, |v| if v == new { expected } else { v });'],
- ['hardware/adapter/src/board/supply.rs', 43, 'ec::wmi_modify_ec_checked(field.address(), edit)']],
+ ['hardware/adapter/src/board/supply.rs', 82, 'ec::wmi_modify_ec_checked(field.address(), edit)'],
+ ['hardware/adapter/src/board/turbo.rs', 225, 'let result = ec::wmi_modify_ec_checked(OEM_B, |current| {']],
  'extra_banned': {'terms': ['start_touchpad_listener', 'ensure_touchpad_device_enabled', 'powercfg.exe',
                             '/enable-device /class', 'apply_all_sleep_guard', 'apply_sleep_guard_option',
                             'SetICMProfileW', 'color_calibration::', 'display_tuning::apply',
@@ -63,13 +64,19 @@ ds = {'gpu': {'roots': ['crates/openme-core-domain/src', 'crates/openme-core-iso
                             'IWbemServices', 'openrevo_core', 'hardware_adapter', 'root\\WMI',
                             'GetFirmwareEnvironmentVariable', 'SetFirmwareEnvironmentVariable',
                             'OemMagicDoor', 'OemMagicVariable', 'UniWillVariable', 'mulong_exec_raw',
-                            'gpu-unlock.json', 'battery-limit.json', 'battery-limit.pending', 'wmi_write_ec',
+                            'update-prefs.json', 'update-stage.json', 'factory-fan-tables.json', 'factory-fan-tables.pending', 'gpu-unlock.json', 'battery-limit.json', 'battery-limit.pending', 'wmi_write_ec',
                             'wmi_read_ec', 'wmi_modify_ec', 'wmi_batch_read_ec', 'ADDR_BATTERY_',
                             'set_battery_health', 'battery.read', 'battery.write', 'mulong_query_raw',
+                            'dc-power-backup.json', 'dc-power-backup.pending',
+                            'observed-curves.json', 'observed-curves.pending', 'fan-exit-receipt.json', 'fan-exit-receipt.pending',
+                            'fan-table-origin.json', 'fan-table-origin.pending',
+                            'PowerGetUserConfiguredDCPowerMode', 'PowerSetUserConfiguredDCPowerMode',
                             'battery.effect', 'powrprof', 'POWRPROF', 'PowerGetActiveScheme',
                             'PowerSetActiveScheme', 'PowerEnumerate', 'PowerReadFriendlyName',
                             'SetWindowsHookExW', 'RegisterRawInputDevices', 'SetupDiGetClassDevsW',
                             'CM_Get_DevNode_Status', 'factory-mode.json', 'factory-mode.pending',
+                            't140-mode.json', 't140-mode.pending',
+                            'turbo-submode.json', 'turbo-submode.pending',
                             'pnputil.exe', 'SystemSettingsAdminFlows', 'toggle_microphone', 'WH_KEYBOARD_LL',
                             'PowerReadACValueIndex', 'PowerReadDCValueIndex', 'PowerWriteACValueIndex',
                             'PowerWriteDCValueIndex', 'hardware-audit.jsonl', 'Magnification.dll',
@@ -171,33 +178,34 @@ exports = [
 ]
 dyn = exports + ['mscms.dll']
 
-EC_BODIES = [['hardware/adapter/src/board.rs', 447, '878283dbb8ece925425534f45f4d9c7fd4cacd792b37f4e3cdc509f6e0afc3d4'],
- ['hardware/adapter/src/board.rs', 475, '0e6e0f0eff9cbb1c6760a8a9da819ac1e8b16bf587bf72246dcadf132b9f4897'],
+EC_BODIES = [['hardware/adapter/src/board.rs', 499, '878283dbb8ece925425534f45f4d9c7fd4cacd792b37f4e3cdc509f6e0afc3d4'],
+ ['hardware/adapter/src/board.rs', 527, '0e6e0f0eff9cbb1c6760a8a9da819ac1e8b16bf587bf72246dcadf132b9f4897'],
  ['hardware/adapter/src/board/charge.rs',
-  93,
+  122,
   'f1843ddb6d1e264c3802cd85816dfb8c64ce81683dbf20d636c7a8ca3a021962'],
  ['hardware/adapter/src/board/charge.rs',
-  96,
+  125,
   'c607b5c096e3277c4a684262e63bf76e6ffeab832c7f6af596ce3d2fb571974f'],
  ['hardware/adapter/src/board/charge.rs',
-  99,
+  128,
   'd444ff3b659c57dbb7fa72733b094396816cf56a243199cf0393ed4bc661e224'],
  ['hardware/adapter/src/board/charge.rs',
-  257,
-  'e898e8d89863ec061a085bfc614436557fdb6b049f5c2cf26f0557f059a7b44c'],
+  310,
+  'abb421793b8413366ed83d311a2e9c3b5655f39c57231cb4e4726096fd0a9e57'],
  ['hardware/adapter/src/board/quick.rs',
-  199,
-  'ca406367e75b177510859b2ed193cf810ade035c8539ed3c519c33faf1caee5d'],
+  182,
+  'b826273136f7242eae1ce511b0312ade7a602c235f913547c7023193de58a4d5'],
  ['hardware/adapter/src/board/quick.rs',
-  219,
-  'ca406367e75b177510859b2ed193cf810ade035c8539ed3c519c33faf1caee5d'],
+  202,
+  'b826273136f7242eae1ce511b0312ade7a602c235f913547c7023193de58a4d5'],
  ['hardware/adapter/src/board/supply.rs',
-  43,
-  '0e87b9af2ea7a2128c345978505522d5b2298b7c624ed3cd82ea2c9d8999a1d8']]
+  82,
+  '0e87b9af2ea7a2128c345978505522d5b2298b7c624ed3cd82ea2c9d8999a1d8'],
+ ['hardware/adapter/src/board/turbo.rs', 225, 'e8d4eed11b732646bd019e6673a41c299ae105b13a09b0d30bd19cf819d17e62']]
 BANK_GUARD = 'd4209adaa7f6b3277fbf00d542f242496dbd7f6047c43ccbb4882a1223edaaf8'
 
 # Q69. Pin the actual write expressions, not just the number of call sites.
-DENIED = {0x07c3, 0x087f}
+DENIED = {0x07c3, 0x087f, 0x0735}
 ADDRESSES = DENIED | {0x0742, 0x0770, 0x0767, 0x0726}
 TOKEN = re.compile(r'\b(?:0x[\da-f_]+|[0-9][0-9_]*)(?:u16)?\b|\b[A-Z_]\w*\b', re.I)
 WRITER = re.compile(r'\b(?:wmi_write_ec|wmi_modify_ec_checked|exchange)\s*\(\s*([^,]+),')
@@ -228,6 +236,72 @@ def address_index(source):
     return [(i, line.strip()) for i,line in enumerate(source.splitlines(),1)
             if any(number(t,names) in ADDRESSES for t in TOKEN.findall(line))]
 
+# Only the resident's fixed MULong method can set the storage limit. These
+# pins cover the handshake, closed encoding, COM lifetime, actor and write fence.
+MULONG = 'hardware/host/src/platform/turbo_submode.rs'
+CHANNEL = 'hardware/adapter/src/board/turbo.rs'
+CHARGE = 'hardware/adapter/src/board/charge.rs'
+MAILBOX_PINS = [
+    (MULONG, 'fn word(', '#[test]', '4f07934cb490121fdda77f8df10c50913491f8cd3e1be9301a0509dde4f1045f'),
+    (CHANNEL, '    pub(super) fn storage_fault(', '    pub(super) fn resume(', 'bd6420822508cfe794caddf1de946af8306c46985f8782c95595ea6c65225973'),
+    (CHARGE, 'const MASK: u8', 'fn apply_gate(', '015e9de9e45faf7d61e5f408bfc468cbb2105d1f622b22c6104d95b9ec9f28ab'),
+    (CHARGE, 'fn apply_gate(', '// Keep successful diagnostic bytes', 'b5cc8172547c8813d1111571bf333fc9805cacde8fe1b27331532c783f369513'),
+    (CHARGE, '    pub(super) fn commit_charge(', '    fn report_charge(', '782acdfba247631392d4aace813916aa6e345611a7ef8bbc35b6d34d52d5e6cf'),
+]
+
+def verify_mailbox(sources):
+    for path, start, stop, expected in MAILBOX_PINS:
+        src = sources[path]
+        i = src.index(start)
+        body = src[i:src.index(stop,i)]
+        if sha(body.encode()) != expected:
+            raise ValueError('unreviewed battery mailbox change: '+path+' '+start)
+    charge = sources[CHARGE]
+    if ('exchange_slot' in charge or 'Path::Gate' in charge
+            or charge.count('wmi_modify_ec_checked(OVERRIDE,') != 1
+            or 'matched = cur == 4;' not in charge
+            or 'wrote == Some(0xff) && observed([OVERRIDE]) == Some([0xff])' not in charge):
+        raise ValueError('platform override must be release-only')
+    code = sources[MULONG]
+    if (code.count('.ExecMethod(') != 1 or code.count('send(Method::Store(limit))') != 1
+            or 'if id != project || matches!(project, 0 | 255)' not in code
+            or 'Method::Project => (1u64 << 40) | 0x0740' not in code
+            or 'Method::ReadLimit => (1u64 << 40) | 0x087f' not in code):
+        raise ValueError('invalid mailbox transport or identity check')
+    for path, src in sources.items():
+        # Count Rust symbol references, covering split calls, aliases and UFCS.
+        if len(re.findall(r'\bstore_limit\b', src)) != {CHANNEL: 6, CHARGE: 1, MULONG: 1}.get(path,0):
+            raise ValueError('unexpected storage entry: '+path)
+        if path != MULONG and re.search(r'GetSetULong|\bbattery_transaction\b', src, re.I):
+            raise ValueError('additional mailbox transport: '+path)
+        count = len(re.findall(r'\bExecMethod\s*\(', src))
+        if count != int(path in (MULONG, 'hardware/host/src/platform/declared/readonly.rs',
+                                 'hardware/host/src/platform/lcd.rs')):
+            raise ValueError('unexpected COM method entry: '+path)
+
+def check_mailbox(sources):
+    verify_mailbox(sources)
+    # Mutate real source in memory. No provider or hardware is invoked.
+    write = '(60u64 << 16) | 0x087f'
+    cases = [
+        (MULONG, write, '{ const ALIAS: u64 = 0x07c3; (60u64 << 16) | ALIAS }'),
+        (MULONG, write, '(60u64 << 16) | 1987'),
+        (MULONG, write, '(60u64 << 16) | 2175'),
+        (MULONG, write, '(target << 16) | 0x087f'),
+        (MULONG, 'svc.ExecMethod(', 'svc.ExecMethod(); svc.ExecMethod('),
+        (MULONG, 'id != project', 'false'),
+        (CHARGE, 'self.platform.turbo.store_limit(', 'other.store_limit('),
+        (CHANNEL, 'let result = self.bus.store_limit', 'self.bus.store_limit(); let result = self.bus.store_limit'),
+    ]
+    for path, before, after in cases:
+        assert before in sources[path], before
+        try:
+            verify_mailbox({**sources, path:sources[path].replace(before, after, 1)})
+        except ValueError:
+            continue
+        raise AssertionError('mailbox mutation accepted: '+after)
+    print('Battery mailbox negative tests',len(cases),'closed writes 60/80/clear')
+
 def check_addresses(roots):
     cases = ['0x07C3','0x087f','1987','2175u16','ec::ADDR_PLATFORM_REAL_ID','ALIAS']
     for expr in cases:
@@ -236,11 +310,19 @@ def check_addresses(roots):
         except ValueError:
             continue
         raise AssertionError(expr)
+    for literal in ('1845', '0x0735'):
+        try:
+            address_index('bank.exchange('+literal+', a, b);')
+        except ValueError:
+            continue
+        raise AssertionError(literal)
     assert address_index('observed([0x087f]);')
     refs = []
+    sources = {}
     calls = []
     for path in sorted({p for root in roots for p in Path(root).rglob('*.rs')}):
         src = path.read_text(encoding='utf8')
+        sources[path.as_posix()] = src
         refs.extend([path.as_posix(), i, line] for i,line in address_index(src))
         # This additionally catches split calls and new imports or aliases.
         for m in re.finditer(r'\bwmi_(?:write_ec|modify_ec_checked)\b', src):
@@ -249,6 +331,14 @@ def check_addresses(roots):
             calls.append([path.as_posix(),src.count('\n',0,m.start())+1,
                           sha(src[start:end+6].encode())])
     assert sorted(calls) == sorted(EC_BODIES), calls
+    check_mailbox(sources)
+    turbo = Path('hardware/adapter/src/board/turbo.rs').read_text(encoding='utf8')
+    assert 'const OEM_B: u16 = 0x0728;' in turbo
+    assert '(current & !1) | u8::from(target == Variant::Silent)' in turbo
+    assert not re.search(r'\b(?:1845|0x0*735|0x0*7c3|0x0*87f)\b', turbo, re.I)
+    mulong = Path('hardware/host/src/platform/turbo_submode.rs').read_text(encoding='utf8')
+    assert '(5u64 << 40)' in mulong and mulong.count('.ExecMethod(') == 1
+    assert not re.search(r'\b0x0*50000000[89a]\b', mulong.replace('_', ''), re.I)
     bank = Path('hardware/adapter/src/board.rs').read_text(encoding='utf8')
     guard = bank[bank.index('fn bank_writable('):bank.index('// Physical never escapes')]
     assert sha(guard.encode()) == BANK_GUARD
@@ -280,6 +370,21 @@ def audit(out):
         removed = []
         if k == 0:
             added.append('kernel32.dll!GetSystemTimes')
+            # R26 camera: read node/parent properties and registered video/sensor
+            # interfaces (including disabled devices). Core only.
+            added.extend([
+                'cfgmgr32.dll!CM_Get_DevNode_PropertyW',
+                'cfgmgr32.dll!CM_Get_Parent',
+                'cfgmgr32.dll!CM_Get_Device_Interface_ListW',
+            ])
+            # R26. After the display preflight, windows_gpu verifies the adapter
+            # by LUID. Read-only WDDM queries and numeric conversion only.
+            added.extend([
+                'api-ms-win-crt-math-l1-1-0.dll!trunc',
+                'gdi32.dll!D3DKMTCloseAdapter',
+                'gdi32.dll!D3DKMTOpenAdapterFromLuid',
+                'gdi32.dll!D3DKMTQueryAdapterInfo',
+            ])
             # Explicit STA lifetime and windows-core's WinRT factory cache.
             added.extend([
                 'api-ms-win-core-winrt-l1-1-0.dll!RoGetActivationFactory',
@@ -292,7 +397,8 @@ def audit(out):
             added.extend(f'oleaut32.dll!#{ordinal}' for ordinal in (16, 19, 20, 23, 24, 411))
         else:
             # H1a. Without Poll::Memory the candidate pump never blocks in GetMessageW.
-            removed = ['user32.dll!GetMessageW']
+            # R29. The aborting UI no longer imports the MSVC throw helper.
+            removed = ['user32.dll!GetMessageW', 'vcruntime140.dll!_CxxThrowException']
             added.append('user32.dll!MessageBoxW')  # User confirmation before downloading.
             assert not scan(ds['ui_forbidden']['roots'], ['LaunchUriAsync', 'LaunchFolderAsync'])['hits']
             # Folder activation is delegated only to the authenticated Core PID.
@@ -315,6 +421,10 @@ def audit(out):
             added.extend(['user32.dll!GetWindowPlacement', 'user32.dll!SetWindowPlacement'])
             # Mini restores the saved desktop display by its Win32 name.
             added.append('user32.dll!EnumDisplayMonitors')
+            # R28. Draw the turbo masks with the user's high contrast pair.
+            added.append('user32.dll!GetSysColor')
+            # R30. One cached, read-only processor topology query on CPU tile demand.
+            added.append('kernel32.dll!GetLogicalProcessorInformationEx')
         baseline = row['symbols'].copy()
         for symbol in added:
             assert baseline.count(symbol) == 1, (name, symbol)
@@ -375,7 +485,7 @@ def audit(out):
     restricted = check_addresses(st['roots'])
     supply_path = 'hardware/adapter/src/board/supply.rs'
     assert [r for r in restricted if '0x0767' in r[2] or '0x0726' in r[2]] == [
-        [supply_path, 28, 'const _: () = assert!(ec::ADDR_TRIGGER_BYTE == 0x0767 && ec::ADDR_AC_RECOVERY == 0x0726);']
+        [supply_path, 67, 'const _: () = assert!(ec::ADDR_TRIGGER_BYTE == 0x0767 && ec::ADDR_AC_RECOVERY == 0x0726);']
     ]
     fields = scan([supply_path.rsplit('/', 1)[0]], ['Self::Usb =>', 'Self::Recovery =>', 'Self::ModeWhite('])
     assert [line for path, _, line in fields['hits'] if path == supply_path] == [
@@ -405,6 +515,7 @@ def audit(out):
         plan_recovery=dict(constructor=tool, oem_sha256=sha(script)),
         all_direct_ec_sites=ec,
         restricted_address_references=restricted,
+        battery_mailbox=dict(negative_tests=8, pins=MAILBOX_PINS, values=[60,80,0]),
         restricted_write_tests=6, restricted_writes=0, direct_ec_bodies=EC_BODIES,
         method=st['method'],
         roles=roles,

@@ -4,7 +4,7 @@ $out=Join-Path (Split-Path -Parent $PSScriptRoot) "build-out/$BuildId"
 $src="$out/candidate"
 $dest="$out/Runtime"
 $manifest=Get-Content "$src/single-ui.json" -Raw | ConvertFrom-Json
-if($manifest.build -cne $BuildId -or ($manifest.files.path -join ',') -cne 'openme-ui.exe,RevoCore.exe,openme-pair.sha256'){throw 'Unknown candidate'}
+if($manifest.frontend -ne 72 -or $manifest.build -cne $BuildId -or ($manifest.files.path -join ',') -cne 'openme-ui.exe,RevoCore.exe,openme-pair.sha256'){throw 'Unknown candidate'}
 New-Item -ItemType Directory -Path $dest | Out-Null
 $names='OpenMe.UI.exe','OpenMe.Core.exe','pair.sha256'
 $lines=foreach($i in 0,1){

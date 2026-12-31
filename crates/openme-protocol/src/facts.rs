@@ -123,6 +123,8 @@ pub struct CpuFansFacts {
     pub thermal: u8,
     pub fans: u8,
     pub recovery: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_clocks_restored: Option<bool>,
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum TuningStage {
@@ -174,6 +176,7 @@ impl CpuFansFacts {
             failed_stage: None,
             attempted: false,
             recovery: 0,
+            prior_clocks_restored: None,
             thermal: match thermal {
                 crate::CpuThermal::Keep => 0,
                 crate::CpuThermal::Target(_) => 1,
@@ -287,6 +290,17 @@ impl ResultFacts {
                     expected.clocks = actual.clocks;
                 }
                 expected.attempted = matches!(d, 4 | 6);
+                if d == 5 {
+                    if actual.recovery > 2
+                        || (actual.prior_clocks_restored == Some(false)
+                            && (actual.recovery != 0
+                                || self.error.as_deref() != Some("频偏恢复未确认")))
+                    {
+                        return false;
+                    }
+                    expected.recovery = actual.recovery;
+                    expected.prior_clocks_restored = actual.prior_clocks_restored;
+                }
                 if d == 6 && matches!(actual.recovery, 1 | 2) {
                     if actual.failed_stage.is_none()
                         || (actual.failed_stage == Some(TuningStage::Gpu)

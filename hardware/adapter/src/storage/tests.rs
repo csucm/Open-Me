@@ -15,7 +15,19 @@ impl Drop for Fixture {
             GPU_UNLOCK,
             BATTERY_LIMIT,
             FACTORY_MODE,
+            T140_MODE,
+            TURBO_PREF,
+            "turbo-submode.pending",
+            "t140-mode.pending",
             CLOCK_RECEIPT,
+            OBSERVED_CURVES,
+            "observed-factory-diag.json",
+            "factory-fan-tables.json",
+            "factory-fan-tables.pending",
+            "fan-exit-receipt.json",
+            "fan-exit-receipt.pending",
+            "fan-table-origin.json",
+            "observed-curves.pending",
             "clock-session.pending",
             "factory-mode.pending",
             "battery-limit.pending",
@@ -64,6 +76,87 @@ pub(crate) fn exercise(run: impl FnOnce(&Path, &Path)) {
         io::ErrorKind::NotFound
     );
 }
+#[test]
+fn r28_turbo_record_is_closed_and_device_bound() {
+    use openme_model::TurboSubmode::*;
+    exercise(|root, data| {
+        fs::remove_dir(data.join("profiles")).unwrap();
+        let mut store = Store::open(root).unwrap();
+        let key = "a".repeat(64);
+        let control = [16, 0, 161, 148];
+        assert!(!store.save_turbo_preference(&key, control, Silent));
+        assert!(store.initialize_clean().unwrap());
+        let original = fs::read(data.join(CURRENT)).unwrap();
+        assert!(store.save_turbo_preference(&key, control, Silent));
+        assert_eq!(store.turbo_preference(&key, control), Some(Silent));
+        assert_eq!(store.turbo_preference(&"b".repeat(64), control), None);
+        assert_eq!(store.turbo_preference(&key, [16, 0, 161, 180]), None);
+        assert!(store.save_turbo_preference(&key, control, High));
+        assert_eq!(store.turbo_preference(&key, control), Some(High));
+        let file = data.join(TURBO_PREF);
+        let mut bad: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        bad["extra"] = true.into();
+        fs::write(&file, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_eq!(store.turbo_preference(&key, control), None);
+        let array = serde_json::json!([key, control, "silent"]);
+        fs::write(&file, serde_json::to_vec(&array).unwrap()).unwrap();
+        assert_eq!(store.turbo_preference(&key, control), None);
+        fs::write(&file, b"{").unwrap();
+        assert_eq!(store.turbo_preference(&key, control), None);
+        assert_eq!(fs::read(data.join(CURRENT)).unwrap(), original);
+    });
+}
+#[test]
+fn r27_t140_restore_needs_a_matching_opt_in_and_closed_receipt() {
+    use crate::driver::Save;
+    exercise(|root, data| {
+        fs::remove_dir(data.join("profiles")).unwrap();
+        let mut s = Store::open(root).unwrap();
+        let key = "c".repeat(64);
+        assert_eq!(s.save_t140(&key, 0), Save::Blocked);
+        assert!(s.initialize_clean().unwrap());
+        let mut legacy = s.committed().unwrap();
+        legacy.options.restore_mode = true;
+        legacy.mode = 2;
+        s.save(&legacy).unwrap();
+        assert!(s.t140_target(&key).is_none());
+        assert_eq!(s.save_t140("invalid", 1), Save::Blocked);
+        assert_eq!(s.save_t140(&key, 3), Save::Blocked);
+        let pending = data.join("openme-config.pending");
+        fs::write(&pending, b"busy").unwrap();
+        assert_eq!(s.save_t140(&key, 2), Save::Failed);
+        assert!(s.t140_target(&key).is_none());
+        fs::remove_file(&pending).unwrap();
+        assert_eq!(s.save_t140(&key, 2), Save::Saved);
+        assert_eq!(s.t140_target(&key).unwrap().2, 2);
+        assert!(s.t140_target(&"b".repeat(64)).is_none());
+        fs::write(&pending, b"busy").unwrap();
+        assert_eq!(s.save_t140(&key, 1), Save::Failed);
+        assert!(s.t140_target(&key).is_none());
+        fs::remove_file(&pending).unwrap();
+        assert_eq!(s.save_t140(&key, 1), Save::Saved);
+        assert_eq!(s.t140_target(&key).unwrap().2, 1);
+        for raw in [
+            format!(r#"["{key}",1]"#),
+            format!(r#"{{"key":"{key}","mode":1,"extra":1}}"#),
+            format!(r#"{{"key":"{key}","mode":3}}"#),
+            format!(r#"{{"key":"{key}","mode":1,"mode":1}}"#),
+            "x".repeat(1025),
+        ] {
+            fs::write(data.join(T140_MODE), raw).unwrap();
+            assert!(s.t140_target(&key).is_none());
+        }
+        fs::remove_file(data.join(T140_MODE)).unwrap();
+        assert_eq!(s.save_t140(&key, 0), Save::Saved);
+        legacy.options.restore_mode = false;
+        legacy.mode = 0;
+        s.save(&legacy).unwrap();
+        assert!(s.t140_target(&key).is_none());
+        s.sealed = true;
+        assert_eq!(s.save_t140(&key, 0), Save::Blocked);
+    });
+}
+
 #[test]
 fn candidate_only_initializes_pristine_data() {
     exercise(|root, data| {
@@ -322,6 +415,40 @@ fn q46_clock_receipt_requires_the_same_board_adapter_and_pair() {
     })
 }
 #[test]
+fn r31_fan_restore_requires_the_same_encoded_curve() {
+    use crate::driver::Save;
+    exercise(|root, data| {
+        let s = Store::open(root).unwrap();
+        let key = "b".repeat(64);
+        let ctrl = [16, 7, 161, 148];
+        let mut row = CustomRestore {
+            id: "curve".into(),
+            tuning: openme_protocol::Tuning::preset(2),
+            running: 1,
+            gpu: openme_protocol::GpuPower::Keep,
+            thermal: openme_protocol::CpuThermal::Keep,
+            curve: true,
+            owner: None,
+        };
+        row.tuning.fans = [[10, 20, 30, 40, 50, 60, 80, 100]; 2];
+        assert_ne!(mode_key(&key, Some(&row)), key);
+        assert_eq!(s.save_mode(&key, ctrl, 3, Some(row.clone())), Save::Saved);
+        assert!(s.mode_record(&key, ctrl).unwrap().3);
+        assert!(s.mode_record(&"c".repeat(64), ctrl).is_none());
+        let dest = data.join(FACTORY_MODE);
+        let mut old: FactoryMode = serde_json::from_slice(&fs::read(&dest).unwrap()).unwrap();
+        old.device_key = key.clone();
+        fs::write(&dest, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(!s.mode_record(&key, ctrl).unwrap().3);
+        row.tuning.fans[1][6] = 100;
+        assert_eq!(mode_key(&key, Some(&row)), key);
+        row.curve = false;
+        row.tuning.fans[1][6] = 80;
+        assert_eq!(mode_key(&key, Some(&row)), key);
+    });
+}
+
+#[test]
 fn factory_record_is_bound_and_bounded() {
     use crate::driver::Save;
     exercise(|root, data| {
@@ -419,6 +546,8 @@ fn ntfs_boundary() {
             } else if name == BATTERY_LIMIT {
                 serde_json::to_vec(&Limit {
                     override_owned: true,
+                    storage_owned: false,
+                    controller: None,
                     device_key: key.clone(),
                     support1: 161,
                     support2: 148,
@@ -562,30 +691,68 @@ fn legacy_limit_is_unowned_and_rollback_cannot_replace_a_new_target() {
         )
         .unwrap();
         assert_eq!(get(), Some((60, false)));
-        assert_eq!(store.update_ownership(&key, support, 60, true), Save::Saved);
+        let old = store.battery_limit(&key, support).unwrap().1.stamp();
+        let control = [26, 7, 161, 148];
+        let owned = LimitStamp::new(control, 60, true, true);
+        let reverted = LimitStamp {
+            gate: false,
+            ..owned
+        };
+        assert_eq!(
+            store.commit_limit(&key, support, owned, Some(old)),
+            Save::Saved
+        );
         assert_eq!(get(), Some((60, true)));
         assert_eq!(
-            store.update_ownership(&key, support, 60, false),
+            store.commit_limit(&key, support, reverted, Some(owned)),
             Save::Saved
         );
         assert_eq!(get(), Some((60, false)));
-        assert_eq!(store.save_limit(&key, support, 80, true), Save::Saved);
+        let saved = store.battery_limit(&key, support).unwrap().1.stamp();
+        assert!(saved.storage && saved.bound(control) && !saved.bound([26, 3, 161, 148]));
+        let other = LimitStamp::new(control, 80, true, false);
         assert_eq!(
-            store.update_ownership(&key, support, 60, false),
+            store.commit_limit(
+                &key,
+                support,
+                other,
+                Some(LimitStamp {
+                    storage: false,
+                    ..saved
+                })
+            ),
+            Save::Blocked
+        );
+        assert_eq!(
+            store.commit_limit(&key, support, other, Some(saved)),
+            Save::Saved
+        );
+        assert_eq!(
+            store.commit_limit(&key, support, reverted, Some(owned)),
             Save::Blocked
         );
         assert_eq!(get(), Some((80, true)));
+        let full = LimitStamp::new(control, 100, true, true);
+        assert!(!full.storage && !full.gate);
         assert_eq!(
-            store.commit_limit(&key, support, 100, false, Some((80, false))),
+            store.commit_limit(
+                &key,
+                support,
+                full,
+                Some(LimitStamp {
+                    gate: false,
+                    ..other
+                })
+            ),
             Save::Blocked
         );
         assert_eq!(
-            store.commit_limit(&key, support, 100, false, Some((80, true))),
+            store.commit_limit(&key, support, full, Some(other)),
             Save::Saved
         );
         assert!(!store.has_battery_limit(&key, support));
         assert_eq!(
-            store.update_ownership(&key, support, 80, false),
+            store.commit_limit(&key, support, reverted, Some(other)),
             Save::Blocked
         );
         assert_eq!(get(), Some((100, false)));
@@ -678,4 +845,344 @@ fn h4_store_corpus() {
             }
         });
     });
+}
+
+#[test]
+fn v71_firmware_recovery_binds_identity_and_limits() {
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let c = [26, 7, 161, 151];
+        let mut image = crate::board::FactoryImage {
+            mode: crate::board::ModeEvidence([0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0]),
+            limits: [35, 35, 65, 54, 54, 65, 80, 80, 80],
+            table: [0; 96],
+        };
+        drop(store.save_firmware(&key, c, &image).unwrap());
+        assert!(store.pin_firmware(&key, c, image.limits).is_some());
+        assert!(store.pin_firmware(&key, c, [35; 9]).is_none());
+        assert!(store.pin_native_table(&key, c, image.limits, 2).is_none());
+        image.table[3] = 1;
+        assert!(store.save_firmware(&key, c, &image).is_none());
+    })
+}
+#[test]
+fn r27_independent_exit_receipt_and_diagnostic_cache() {
+    use openme_protocol::diagnostics::CurveSource::*;
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let control = [26, 7, 161, 151];
+        let limits = [35; 9];
+        for n in 0..3 {
+            let r = store
+                .factory_report(&key, control, limits, Some((n, &[n as u8 + 1; 96])), None)
+                .unwrap();
+            assert!(r.valid());
+            assert_eq!(r.observed_mask, (2 << n) - 1);
+            assert_eq!(r.sources[n], Live);
+        }
+        let cached = store
+            .factory_report(&key, control, limits, None, None)
+            .unwrap();
+        assert!(cached.complete && cached.sources == [ObservedCache; 3]);
+        assert_eq!(
+            store
+                .factory_report(&key, control, [36; 9], None, None)
+                .unwrap()
+                .sources,
+            [Missing; 3]
+        );
+        assert_eq!(
+            store
+                .factory_report(&"b".repeat(64), control, limits, None, None)
+                .unwrap()
+                .observed_mask,
+            0
+        );
+        let partial = store
+            .factory_report(&key, control, [255; 9], Some((1, &[42; 96])), None)
+            .unwrap();
+        assert!(
+            partial.valid()
+                && partial.limits == Some([255; 9])
+                && partial.limits_valid_mask == 0
+                && partial.observed_mask == 2
+        );
+    });
+}
+
+#[test]
+fn r27_diagnostic_merges_slots_and_keeps_partial_power_out_of_exit_proofs() {
+    use openme_protocol::diagnostics::CurveSource::*;
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let control = [26, 7, 161, 151];
+        let limits = [0, 0, 0, 255, 255, 255, 60, 70, 80];
+        let capture = |n: u8, prev| {
+            store
+                .factory_report(
+                    &key,
+                    control,
+                    limits,
+                    Some((n as usize, &[n + 1; 96])),
+                    prev,
+                )
+                .unwrap()
+        };
+        let mut older = capture(0, None);
+        assert_eq!(older.limits_valid_mask, 4);
+        let disk = capture(1, None);
+        assert_eq!(disk.observed_mask, 3);
+        older.mark_cached();
+        assert_eq!(older.sources, [ObservedCache, Missing, Missing]);
+        assert_eq!(older.limits_source, ObservedCache);
+        assert!(older.valid());
+        let mut merged = capture(2, Some(&older));
+        assert_eq!(merged.sources, [ObservedCache, ObservedCache, Live]);
+        assert_eq!(merged.curves[1], disk.curves[1]);
+        assert!(merged.complete && merged.valid());
+        merged.mark_cached();
+        assert_eq!(merged.sources, [ObservedCache; 3]);
+        assert!(merged.valid() && merged.complete);
+        let reopened = store
+            .factory_report(&key, control, limits, None, None)
+            .unwrap();
+        assert_eq!(reopened.curves, merged.curves);
+        let mut other = limits;
+        other[0] = 1;
+        assert_eq!(
+            store
+                .factory_report(&key, control, other, None, Some(&merged))
+                .unwrap()
+                .observed_mask,
+            0
+        );
+        assert!(!store.data.join("fan-exit-receipt.json").exists());
+    });
+}
+
+#[test]
+fn v71_entry_only_bridges_the_current_custom_session() {
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let c = [26, 7, 161, 180];
+        let mut i = crate::board::FactoryImage {
+            mode: crate::board::ModeEvidence([129, 16, 16, 131, 0, 0, 64, 8, 4, 0, 0]),
+            limits: [35, 45, 70, 55, 65, 90, 145, 155, 145],
+            table: [0; 96],
+        };
+        assert!(store.save_native_table(&key, c, &i).is_none());
+        for row in i.table.chunks_exact_mut(48) {
+            for j in 0..16 {
+                row[j] = j as u8 * 5;
+                row[j + 16] = row[j];
+                row[j + 32] = j as u8 * 12;
+            }
+        }
+        let turbo = i.table;
+        drop(store.save_native_table(&key, c, &i).unwrap());
+        assert!(store.pin_native_table(&key, c, i.limits, 0).is_none());
+        drop(store.pin_entry(&key, c, &i).unwrap());
+        assert_eq!(
+            store.pin_native_table(&key, c, i.limits, 0).unwrap().1,
+            turbo
+        );
+        assert!(store.clear_entry(&key, c, i.limits));
+        assert!(store.pin_native_table(&key, c, i.limits, 0).is_none());
+        drop(store.pin_entry(&key, c, &i).unwrap());
+        i.mode.0[1] = 0;
+        i.mode.0[2] = 0;
+        i.table[47] = 199;
+        drop(store.save_native_table(&key, c, &i).unwrap());
+        assert_eq!(
+            store.pin_native_table(&key, c, i.limits, 1).unwrap().1,
+            i.table
+        );
+        assert_eq!(
+            store.pin_native_table(&key, c, i.limits, 2).unwrap().1,
+            turbo
+        );
+        assert!(store.pin_native_table(&key, c, [35; 9], 2).is_none());
+        assert!(store
+            .pin_native_table(&key, [26, 7, 161, 181], i.limits, 2)
+            .is_none());
+        assert!(store
+            .pin_native_table(&"b".repeat(64), c, i.limits, 2)
+            .is_none());
+        i.mode.0[1] = 64;
+        assert!(store.save_native_table(&key, c, &i).is_none());
+        fs::write(store.data.join(factory::LOCAL_TABLES), b"{}").unwrap();
+        assert!(store.pin_native_table(&key, c, i.limits, 2).is_none());
+    })
+}
+
+#[test]
+fn v71_reported_factory_bytes_remain_raw_and_zero_proofs_require_a_real_capture() {
+    use crate::board::{FactoryImage, ModeEvidence};
+    // 0x07cc was sampled by the startup charge gate. Both Windows line
+    // states below are synthetic. None of these reports logged line state.
+    for (limits, power) in [
+        ([45, 45, 145, 75, 85, 145, 145, 155, 145], 1), // S006
+        ([45, 45, 100, 75, 85, 100, 145, 150, 145], 1), // S007
+        ([45, 45, 145, 75, 85, 145, 145, 150, 145], 129), // S008
+        ([45, 45, 120, 55, 55, 120, 90, 90, 120], 1),   // S009
+        ([35, 35, 65, 54, 54, 65, 80, 80, 80], 0),      // S010
+        ([35, 35, 65, 54, 54, 65, 80, 80, 80], 0),      // S011
+        ([45, 45, 145, 75, 85, 145, 145, 155, 145], 1), // S012
+        ([45, 45, 200, 75, 75, 200, 130, 130, 200], 0), // S013
+        ([35, 35, 65, 54, 54, 65, 80, 80, 80], 0),      // S014
+        ([45, 45, 200, 75, 75, 200, 130, 130, 200], 0), // S015
+        ([35, 35, 65, 54, 54, 65, 80, 80, 80], 0),      // S016
+    ] {
+        assert_eq!(
+            openme_protocol::diagnostics::FactoryReport::limits_mask(&limits),
+            7
+        );
+        assert!(crate::board::supply::consistent(true, power));
+        assert_eq!(crate::board::supply::consistent(false, power), power == 0);
+    }
+    for (raw, limits) in [
+        (
+            [5, 16, 16, 131, 32, 0, 64, 0, 0, 8, 128],
+            [45, 45, 145, 75, 85, 145, 145, 155, 145],
+        ), // S006 all_zero
+        (
+            [1, 160, 0, 131, 40, 1, 64, 0, 0, 8, 128],
+            [45, 45, 145, 75, 85, 145, 145, 155, 145],
+        ), // S012 all_zero
+        (
+            [1, 0, 0, 131, 32, 0, 64, 0, 0, 8, 128],
+            [45, 45, 145, 75, 85, 145, 145, 155, 145],
+        ), // S012 all_zero
+        (
+            [129, 16, 16, 131, 32, 0, 64, 0, 0, 8, 128],
+            [45, 45, 145, 75, 85, 145, 145, 155, 145],
+        ), // S012 all_zero
+        (
+            [1, 16, 16, 131, 32, 0, 64, 0, 0, 0, 40],
+            [45, 45, 200, 75, 75, 200, 130, 130, 200],
+        ), // S013 all_zero
+        (
+            [129, 16, 16, 131, 0, 0, 64, 0, 0, 0, 40],
+            [45, 45, 200, 75, 75, 200, 130, 130, 200],
+        ), // S015 all_zero
+    ] {
+        exercise(|root, _| {
+            let mut store = Store::open(root).unwrap();
+            store.load().unwrap();
+            let key = "d".repeat(64);
+            let header = [26, 7, 161, 151]; // synthetic binding
+            let image = FactoryImage {
+                mode: ModeEvidence(raw),
+                limits,
+                table: [0; 96],
+            };
+            drop(store.save_firmware(&key, header, &image).unwrap());
+            assert!(store.pin_firmware(&key, header, limits).is_some());
+            let mut drift = limits;
+            drift[8] += 1;
+            assert!(store.pin_firmware(&key, header, drift).is_none());
+        });
+    }
+}
+
+#[test]
+fn r33_chain_zero_migration_preserves_unfinished_entry_and_revalidates_binding() {
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let c = [26, 7, 161, 180];
+        let digest = "c".repeat(64);
+        assert!(store.mark_table(&key, c, &digest));
+        assert!(store.confirmed_software_table(&key, c, &digest));
+        assert!(!store.confirmed_software_table(&key, c, &"b".repeat(64)));
+        std::fs::write(root.join("data/fan-table-origin.json"), b"invalid").unwrap();
+        assert!(store.software_table(&key, c, &digest));
+        assert!(!store.confirmed_software_table(&key, c, &digest));
+        assert!(store.mark_table(&key, c, &digest));
+        let mut i = crate::board::FactoryImage {
+            mode: crate::board::ModeEvidence([129, 16, 16, 131, 0, 0, 64, 8, 4, 0, 0]),
+            limits: [35, 45, 70, 55, 65, 90, 145, 155, 145],
+            table: [0; 96],
+        };
+        assert!(store.save_native_table(&key, c, &i).is_none());
+        for row in i.table.chunks_exact_mut(48) {
+            for j in 0..16 {
+                row[j] = j as u8 * 5;
+                row[j + 16] = row[j];
+                row[j + 32] = j as u8 * 12;
+            }
+        }
+        let native = i;
+        drop(store.save_native_table(&key, c, &i).unwrap());
+        drop(store.pin_entry(&key, c, &i).unwrap());
+        i.mode.0[8] = 0;
+        i.table = [0; 96];
+        assert!(store.save_firmware(&key, c, &i).is_none());
+        assert!(store.clear_entry(&key, c, i.limits));
+        assert!(store.save_firmware(&"b".repeat(64), c, &i).is_none());
+        drop(store.save_firmware(&key, c, &i).unwrap());
+        assert!(store.pin_native_table(&key, c, i.limits, 2).is_none());
+        drop(store.save_native_table(&key, c, &native).unwrap());
+        assert!(store.pin_firmware(&key, c, i.limits).is_none());
+        assert_eq!(
+            store.pin_native_table(&key, c, i.limits, 2).unwrap().1,
+            native.table
+        );
+    })
+}
+
+#[test]
+fn r33_chain_power_only_entry_preserves_the_zero_bank_for_a_later_curve() {
+    use crate::board::{firmware_image, Evidence, FactoryImage, ModeEvidence};
+    exercise(|root, _| {
+        let mut store = Store::open(root).unwrap();
+        store.load().unwrap();
+        let key = "a".repeat(64);
+        let control = [26, 7, 161, 148];
+        let mut e = Evidence {
+            mode: ModeEvidence([1, 16, 16, 0, 16, 0, 64, 0, 0, 8, 128]),
+            limits: [45, 65, 75, 0, 145, 155, 145],
+            office_balance: [35, 45, 70, 55, 65, 90],
+            turbo_tcc: None,
+            power: 1,
+            fans: Some([0; 96]),
+            device: None,
+            gpu: None,
+        };
+        let pin = crate::board::fans::pin_on_entry;
+        assert!(!pin(false, false, &e));
+        assert!(pin(true, false, &e));
+        let mut image = FactoryImage {
+            mode: e.mode,
+            limits: e.factory_limits(),
+            table: e.fans.unwrap(),
+        };
+        drop(store.save_firmware(&key, control, &image).unwrap());
+        e.mode.0[0] = 129;
+        e.mode.0[3] = 131;
+        e.mode.0[6] = 65;
+        image.mode = e.mode;
+        assert!(!pin(true, false, &e));
+        assert!(pin(true, true, &e));
+        assert!(store.save_firmware(&key, control, &image).is_none());
+        for (device, expected) in [(&key, true), (&"b".repeat(64), false)] {
+            assert_eq!(
+                firmware_image(
+                    &image,
+                    || store.pin_firmware(device, control, image.limits).is_some(),
+                    || false
+                ),
+                expected
+            );
+        }
+    })
 }

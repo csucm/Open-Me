@@ -234,7 +234,28 @@ pub(crate) unsafe fn draw_regions(
                         None,
                     );
                 }
+                Cmd::Icon(rect, key) if key.ends_with("-mask-compact") => {
+                    use windows::Win32::Graphics::Gdi::{
+                        GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT,
+                    };
+                    let system = |id| color(GetSysColor(id).swap_bytes() >> 8, 1.);
+                    brush.SetColor(&system(COLOR_WINDOW));
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rect.rect(),
+                            radiusX: rect.w * 0.31,
+                            radiusY: rect.h * 0.31,
+                        },
+                        brush,
+                    );
+                    brush.SetColor(&system(COLOR_WINDOWTEXT));
+                    icons.draw_mask(rt, key, &rect.rect(), brush);
+                }
                 Cmd::Icon(rect, key) => icons.draw(rt, key, &rect.rect()),
+                Cmd::UpdateBody(layout,x,y,rgb)=>{
+                    brush.SetColor(&color(*rgb,1.));
+                    rt.DrawTextLayout(D2D_POINT_2F{x:*x,y:*y},layout,brush,D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
                 Cmd::Text(rect, t, style, rgb, align) => {
                     let font = &fonts.0[*style];
                     let _ = font.SetTextAlignment(match align {

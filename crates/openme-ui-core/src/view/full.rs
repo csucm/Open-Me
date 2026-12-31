@@ -22,7 +22,7 @@ impl Ui<'_> {
         );
         self.panel(b(side - 1., 32., 1., h - 32.), 0., c.edge, None);
         if !compact {
-            self.text("设备控制中心", b(0., 42., side, 20.), 0, c.muted, 1);
+            self.text("控制中心", b(0., 42., side, 20.), 0, c.muted, 1);
             self.text(
                 self.s.connection_label(false),
                 b(22., h - 68., side - 22., 20.),
@@ -31,7 +31,7 @@ impl Ui<'_> {
                 0,
             );
             self.text(
-                self.s.wording("Open-Revo · 模拟", "版本 0.7.5"),
+                self.s.wording("Open-Revo · 模拟", "版本 0.7.7"),
                 b(22., h - 44., side - 22., 20.),
                 0,
                 c.muted,
@@ -113,6 +113,10 @@ impl Ui<'_> {
         self.text(
             if s.declarative && s.released() {
                 "当前仅监控，可在设置或托盘重新接管。"
+            } else if !s.panel_note.is_empty() {
+                &s.panel_note
+            } else if s.shared_gpu {
+                "基础面板 · 核显监控只读"
             } else if s.panel_wmi {
                 "按设备实际支持的功能显示。"
             } else if s.declarative && (s.lighting.white() || s.toggle_caps[2]) {
@@ -222,7 +226,11 @@ impl Ui<'_> {
                     self.icon(SYMBOLS[i], x + 17., y + 6., 34., false, false);
                     self.text(KEYS[i], b(x + 59., y + 2., unit - 73., 21.), 1, c.muted, 0);
                     self.text(
-                        "当前设备不可用",
+                        if i == 3 {
+                            s.camera_note.unwrap_or("当前设备不可用")
+                        } else {
+                            "当前设备不可用"
+                        },
                         b(x + 59., y + 23., unit - 73., 19.),
                         0,
                         c.muted,
@@ -239,7 +247,11 @@ impl Ui<'_> {
                         "Windows已开启",
                         "软件锁已开启",
                         "已切换到 F1–F12",
-                        "Windows 相机已启用",
+                        if s.declarative {
+                            "Windows 设备已启用"
+                        } else {
+                            "相机已开启"
+                        },
                         "收音已开启",
                         "已开启",
                         "强冷已开启",
@@ -251,7 +263,11 @@ impl Ui<'_> {
                         "触摸板已关闭",
                         "软件锁已关闭",
                         "功能键模式",
-                        "相机已关闭",
+                        if s.declarative {
+                            "Windows 设备已禁用"
+                        } else {
+                            "相机已关闭"
+                        },
                         "麦克风已静音",
                         "已关闭",
                         "自动温控",
@@ -381,7 +397,8 @@ impl Ui<'_> {
             return;
         }
         if id < 3 {
-            let shared = s.integrated && key == TileId::Vram;
+            let integrated = s.integrated || s.shared_gpu;
+            let shared = integrated && key == TileId::Vram;
             let y = r.y + 14.;
             let bottom = r.y + r.h - 15.;
             // Keep both header slots on the same row. Budget for the full
@@ -399,7 +416,7 @@ impl Ui<'_> {
                 (COMPACT_TITLE, SMALL_TEXT, 47.)
             };
             self.text(
-                tile_title(key, s.integrated),
+                tile_title(key, integrated),
                 b(x + title_inset, y, header - mhz_width, 21.),
                 title_font,
                 c.text,
@@ -413,18 +430,18 @@ impl Ui<'_> {
                 2,
             );
             let subtitle = b(x, y + 22., w, 18.);
-            if shared {
-                self.live_text(Field::Power(2), subtitle, 0, c.muted, 0);
-            } else if id < 2 && s.candidate {
-                let fallback = match (id, s.integrated) {
+            if id == 2 {
+                self.live_text(Field::Power(2), subtitle, MODEL_TEXT, c.muted, 0);
+            } else if s.candidate {
+                let fallback = match (id, integrated) {
                     (0, _) => "处理器",
                     (_, true) => "集成显卡",
                     _ if s.declarative => "显卡",
                     _ => "独立显卡",
                 };
                 self.live_text(Field::Model(id, fallback), subtitle, MODEL_TEXT, c.muted, 0);
-            } else if id != 2 {
-                let label = match (id, s.integrated) {
+            } else {
+                let label = match (id, integrated) {
                     (0, _) => "模拟处理器",
                     (_, true) => "模拟集成显卡",
                     _ => "模拟独立显卡",
@@ -452,7 +469,7 @@ impl Ui<'_> {
                 c.muted,
                 0,
             );
-            if !shared {
+            if id < 2 {
                 self.live_text(
                     Field::Power(id),
                     b(x + 64., bottom - 70., w - 64., 20.),
@@ -469,6 +486,15 @@ impl Ui<'_> {
                 c.muted,
                 0,
             );
+            if id == 0 && s.candidate {
+                self.live_text(
+                    Field::CpuTopology,
+                    b(x + 30., bottom - 47., w - 30., 14.),
+                    SMALL_TEXT,
+                    c.muted,
+                    2,
+                );
+            }
             self.trend(Series::OVERVIEW[id], b(x, bottom - 31., w, 31.));
         } else if id == 3 {
             // A fan tile can occupy a row by itself after a reorder. Fit its
@@ -521,12 +547,14 @@ impl Ui<'_> {
             self.text(spec.title, b(x + 36., y, w - 36., 28.), 4, c.text, 0);
             if id == 4 {
                 let meta = y + (bottom - y - 68.) / 2.;
-                // Factory names need at most three glyphs. Reserve two three-digit
+                // A confirmed turbo variant needs four glyphs. Reserve two three-digit
                 // wattages first, then give long user names the remaining space.
                 let custom = s.custom_selected() || s.mode_pending;
                 let available = (w - 164. - 8.).max(0.);
                 let name_w = if custom {
                     available
+                } else if s.confirmed_turbo().is_some() {
+                    available.min(64.)
                 } else {
                     available.min(48.)
                 };

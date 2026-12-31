@@ -438,6 +438,49 @@ mod tests {
     }
 
     #[test]
+    fn r33_factory_visibility_follows_live_topology_without_relayout() {
+        use openme_model::GpuStatus::*;
+        for width in [760., 920.] {
+            let mut s = State::default();
+            s.candidate = true;
+            s.compact = Some(false);
+            s.tiles = vec![TileId::Performance].try_into().unwrap();
+            s.mode = 2;
+            s.switching.status = Unconfirmed;
+            s.details.prefs.running_gpu = 1;
+            s.readings.factory.pl1 = Some(145);
+            let mut l = Layout::new(true, width, 600., &s);
+            let counts = crate::view::layout_counts();
+            let cpu = "原厂目标 PL1: 145 W";
+            let slot = text_box(&l, cpu, 0, 2);
+            let prefix = if width == 760. { "" } else { "原厂目标 " };
+            let pending = format!("{prefix}PL1: 145 W | TGP: — W");
+            let gpu = format!("{prefix}PL1: 145 W | TGP: 115 W");
+            for (status, running, integrated, tgp, expected) in [
+                (Ready, 1, false, None, pending.as_str()),
+                (Ready, 1, false, Some(115), gpu.as_str()),
+                (PanelOnly, 1, false, Some(115), cpu),
+                (RunningOnly, 2, false, Some(115), gpu.as_str()),
+                (Ready, 0, false, Some(115), cpu),
+                (Balanced, 1, false, Some(115), gpu.as_str()),
+                (Ready, 0, true, Some(115), cpu),
+                (Ready, 1, false, None, pending.as_str()),
+                (Unconfirmed, 1, false, None, cpu),
+            ] {
+                s.switching.status = status;
+                s.details.prefs.running_gpu = running;
+                s.integrated = integrated;
+                s.readings.factory.tgp = tgp;
+                assert_eq!(l.refresh_live(&s).0.len(), 1);
+                let r = text_box(&l, expected, 0, 2);
+                assert_eq!((r.x, r.y, r.w, r.h), (slot.x, slot.y, slot.w, slot.h));
+                assert!(l.refresh_live(&s).0.is_empty());
+            }
+            assert_eq!(crate::view::layout_counts(), counts);
+        }
+    }
+
+    #[test]
     fn factory_slot_follows_running_gpu_in_all_three_modes() {
         let mut s = State::default();
         s.compact = Some(false);

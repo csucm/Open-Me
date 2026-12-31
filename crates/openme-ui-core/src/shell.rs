@@ -72,6 +72,7 @@ struct Snapshot {
     full: bool,
     ceiling: bool,
     mini_editor: bool,
+    turbo_menu: bool,
     buttons: Vec<(crate::view::Action, crate::view::Box2)>,
 }
 
@@ -130,6 +131,10 @@ pub fn publish(hwnd: HWND, dpi: u32, generation: u64, layout: &Layout) {
             generation,
             full: layout.full,
             ceiling: layout.ceiling_box.is_some(),
+            turbo_menu: layout
+                .actions
+                .iter()
+                .any(|(a, _)| *a == crate::view::Action::TurboMenu),
             mini_editor: layout.full
                 && layout
                     .actions
@@ -632,9 +637,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if (0x25..=0x28).contains(&wp.0)
                 && lp.0 & (1 << 29) != 0
                 && SNAPSHOT.with(|s| {
-                    s.borrow()
-                        .as_ref()
-                        .is_some_and(|x| x.hwnd == hwnd && x.mini_editor)
+                    s.borrow().as_ref().is_some_and(|x| {
+                        x.hwnd == hwnd && (x.mini_editor || (wp.0 == 0x28 && x.turbo_menu))
+                    })
                 }) =>
         {
             enqueue(hwnd, Event::AltArrow(wp.0 as u16));

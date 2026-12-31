@@ -82,6 +82,13 @@ pub enum Intent {
 }
 #[cfg(test)]
 use openrevo_core::system::display::DisplayMonitor;
+
+#[derive(Clone, Copy)]
+pub enum GpuRead {
+    Routes(Route, Route, openme_protocol::GpuSwitch),
+    PanelOnly,
+}
+
 #[cfg(test)]
 impl Intent {
     // A panel token is never a Windows device name. Resolve against an
@@ -120,7 +127,10 @@ pub(crate) fn curve(points: [u8; 8]) -> Vec<FanCurvePoint> {
         })
         .collect()
 }
-fn profile(t: Tuning) -> Checked<CustomProfileConfig> {
+fn profile(t: Tuning, independent: bool) -> Checked<CustomProfileConfig> {
+    if !independent {
+        return Err("independent fan control unavailable");
+    }
     if !t.valid() {
         return Err("invalid tuning");
     }
@@ -143,7 +153,7 @@ fn profile(t: Tuning) -> Checked<CustomProfileConfig> {
         gpu_mem_offset_mhz: memory,
         fan_ramp_rate: t.smooth,
         fan_ramp_speed_ms: step as u16,
-        fan_isolated_output: true,
+        fan_isolated_output: independent,
         fan_curve_enabled: t.custom_fans,
         fan_curve_linked: false,
         cpu_fan_curve: curve(t.fans[0]),
@@ -161,10 +171,13 @@ pub fn map(s: &Snapshot, command: &Command) -> Checked<Intent> {
         let next = command.apply(s)?;
         Ok(match command {
             Command::Mode(3) => Intent::Tuning {
-                profile: profile(next.prefs.tuning)?,
+                profile: profile(next.prefs.tuning, !s.linked_fans_only)?,
                 access: s.tuning_access(),
             },
             Command::Mode(i) => Intent::Mode(power_mode(*i)?),
+            Command::TurboSubmode { .. } | Command::PrepareCustomTurbo => {
+                Intent::Mode(power_mode(2)?)
+            }
             Command::Brightness(n @ 10..=100) => Intent::Brightness(*n as u8),
             Command::Battery(n) => Intent::Battery(match n {
                 60 => BatteryHealthMode::Station,
@@ -186,7 +199,7 @@ pub fn map(s: &Snapshot, command: &Command) -> Checked<Intent> {
             },
             Command::ReadGpu => Intent::ReadGpu,
             Command::ApplyTuning(_) => Intent::Tuning {
-                profile: profile(next.prefs.tuning)?,
+                profile: profile(next.prefs.tuning, !s.linked_fans_only)?,
                 access: s.tuning_access(),
             },
             Command::ApplyCpuFans { .. } => Intent::CpuFans,
@@ -224,6 +237,14 @@ pub fn check_confirmed(
 ) -> Checked<()> {
     boundary(|| {
         let intent = map(s, cmd)?;
+        if s.turbo_submode.supported
+            && matches!(
+                cmd,
+                Command::Mode(2) | Command::TurboSubmode { .. } | Command::PrepareCustomTurbo
+            )
+        {
+            return s.verify_turbo(cmd, actual, outcome);
+        }
         if outcome != Outcome::ReadbackConfirmed
             || matches!(intent, Intent::Refresh { .. })
             || (if matches!(intent, Intent::ReadGpu) {
@@ -237,7 +258,7 @@ pub fn check_confirmed(
                     result.project_charge_readback(actual)?;
                 }
                 if matches!(cmd, Command::Mode(0..=2))
-                    && s.toggle_caps[6]
+                    && (s.toggle_caps[6] || s.native_modes)
                     && (actual.toggle_caps[6] || !actual.toggles[6])
                 {
                     result.toggles[6] = actual.toggles[6];

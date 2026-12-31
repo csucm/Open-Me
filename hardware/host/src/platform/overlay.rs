@@ -1,5 +1,5 @@
 //! Query Windows directly. A custom GUID is restored verbatim, never mapped
-//! to an approximate built-in scheme. Neither function runs at startup.
+//! to an approximate built-in scheme. DC policy shares only the library loader.
 use windows::{
     core::{s, GUID},
     Win32::{
@@ -7,7 +7,7 @@ use windows::{
         System::LibraryLoader::*,
     },
 };
-struct Library(HMODULE);
+pub(super) struct Library(pub(super) HMODULE);
 impl Drop for Library {
     fn drop(&mut self) {
         unsafe {
@@ -15,7 +15,7 @@ impl Drop for Library {
         }
     }
 }
-fn library() -> Option<Library> {
+pub(super) fn library() -> Option<Library> {
     unsafe {
         LoadLibraryExA(
             s!("powrprof.dll"),

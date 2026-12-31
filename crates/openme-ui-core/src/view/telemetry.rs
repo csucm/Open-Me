@@ -442,9 +442,10 @@ impl FactoryTargets {
 
 #[derive(Clone, Copy)]
 pub(super) enum Field {
-    Factory { discrete: bool, compact: bool },
+    Factory { compact: bool },
     Mini(usize),
     Mhz(usize),
+    CpuTopology,
     Model(usize, &'static str),
     Value(usize),
     Unit(usize),
@@ -454,11 +455,36 @@ pub(super) enum Field {
     Rpm(usize, &'static str),
     MiniTemp(usize),
     Battery,
+    ChargeLimit(ChargeStatus),
     Plugged,
     Charge,
     Trend(Chart),
 }
+impl State {
+    pub(crate) fn factory_discrete(&self) -> bool {
+        self.switching.status.confirmed() && self.tuning_access().discrete
+    }
+}
 impl Field {
+    fn visual(self, s: &State) -> String {
+        match self {
+            Self::Factory { compact } => s.readings.factory.label(s.factory_discrete(), compact),
+            // The staged GPU title shares its row with the live values. Keep the
+            // full spoken label, but omit redundant labels in this narrow slot.
+            Self::Mini(1)
+                if s.switching.status.confirmed() && s.gpu != s.details.prefs.running_gpu =>
+            {
+                let d = s.readings.displayed();
+                format!(
+                    "{} · {}",
+                    reading(d.temp[1], "°C"),
+                    reading(d.rpm[1], " RPM")
+                )
+            }
+            _ => self.text(&s.readings),
+        }
+    }
+
     fn text(self, d: &Readings) -> String {
         let d = d.displayed();
         if d.gpu_display == GpuDisplay::Sleeping {
@@ -469,10 +495,12 @@ impl Field {
             }
         }
         match self {
-            Self::Factory { discrete, compact } => d.factory.label(discrete, compact),
             Self::Mini(i) => d.thermal(i),
             Self::Model(i, fallback) => d.models[i].as_deref().unwrap_or(fallback).into(),
             Self::Mhz(i) => reading(d.mhz[i], " MHz"),
+            Self::CpuTopology => d.cpu_topology.map_or_else(String::new, |(cores, threads)| {
+                format!("{cores} 核 {threads} 线程")
+            }),
             Self::Value(2) => d.memory.value(),
             Self::Value(i) => reading(d.temp[i], ""),
             Self::Unit(2) => d.memory.unit(),
@@ -484,6 +512,7 @@ impl Field {
             Self::Rpm(i, _) => reading(d.rpm[i], " RPM"),
             Self::MiniTemp(i) => format!("{} {}", ["CPU", "GPU"][i], reading(d.temp[i], "°C")),
             Self::Battery => reading(d.battery, "%"),
+            Self::ChargeLimit(status) => status.text(&d),
             Self::Plugged => match d.plugged {
                 Some(true) => "已接通电源",
                 Some(false) => "电池供电",
@@ -498,11 +527,14 @@ impl Ui<'_> {
     pub(super) fn factory_slot(&mut self, r: Box2) {
         // Visibility of the text itself matters when scrolling through a tall card.
         if self.s.mode < 3 && self.l.visible(r) {
-            self.l.demand.0 |= Demand::FACTORY;
+            self.l.demand.0 |= if self.s.candidate && !self.s.switching.status.confirmed() {
+                Demand::CPU_PL1
+            } else {
+                Demand::FACTORY
+            };
         }
         self.live_text(
             Field::Factory {
-                discrete: self.s.tuning_access().discrete,
                 compact: r.w < 200.,
             },
             r,
@@ -528,7 +560,7 @@ impl Ui<'_> {
     }
     pub(super) fn live_text(&mut self, k: Field, r: Box2, font: usize, col: u32, align: i8) {
         self.l.live.push((self.l.cmd.len(), k));
-        self.text(k.text(&self.s.readings), r, font, col, align);
+        self.text(k.visual(self.s), r, font, col, align);
     }
     pub(super) fn trend(&mut self, series: Series, r: Box2) {
         self.chart(Chart::Overview(series), r);
@@ -556,19 +588,21 @@ impl Spoken {
             Field::Mini(i) => ("mini", i),
             Field::Model(i, _) => ("model", i),
             Field::Mhz(i) => ("mhz", i),
+            Field::CpuTopology => ("topology", 0),
             Field::Usage(i) => ("usage", i),
             Field::Power(i) => ("power", i),
             Field::Rpm(i, _) => ("rpm", i),
             Field::MiniTemp(i) => ("mini", i),
             Field::Battery => ("battery", 0),
+            Field::ChargeLimit(_) => ("charge-limit", 0),
             Field::Plugged => ("supply", 0),
             _ => unreachable!(),
         };
         format!("live/{group}/{i}")
     }
-    pub(crate) fn name(self, d: &Readings) -> String {
+    pub(crate) fn name(self, d: &Readings, factory_discrete: bool) -> String {
         let (label, index) = match self.0 {
-            Field::Factory { discrete, .. } => return d.factory.label(discrete, false),
+            Field::Factory { .. } => return d.factory.label(factory_discrete, false),
             Field::SharedRow(_) => {
                 return format!("共享显存 {} {}", d.memory.value(), d.memory.unit())
             }
@@ -580,6 +614,7 @@ impl Spoken {
             Field::Mini(i) => ("状态", i),
             Field::Model(i, _) => ("型号", i),
             Field::Mhz(i) => ("频率", i),
+            Field::CpuTopology => ("核心与线程", 0),
             Field::Usage(i) => ("使用率", i),
             Field::Power(i) => (if i == 2 { "容量" } else { "功耗" }, i),
             Field::Rpm(_, label) => return format!("{label} {}", self.0.text(d)),
@@ -591,6 +626,7 @@ impl Spoken {
                 )
             }
             Field::Battery => ("剩余电量", 3),
+            Field::ChargeLimit(status) => return status.text(d),
             Field::Plugged => ("供电状态", 3),
             _ => unreachable!(),
         };
@@ -637,7 +673,7 @@ impl Layout {
             }
             let bounds = match &mut self.cmd[idx] {
                 Cmd::Text(r, t, ..) => {
-                    let next = k.text(&s.readings);
+                    let next = k.visual(s);
                     if *t == next {
                         continue;
                     }
@@ -753,7 +789,7 @@ mod fan_tests {
                 assert_eq!(before, layout_counts());
                 let rows: Vec<_> = l
                     .spoken()
-                    .map(|(_, k)| (k.key(), k.name(&s.readings)))
+                    .map(|(_, k)| (k.key(), k.name(&s.readings, s.factory_discrete())))
                     .collect();
                 assert_eq!(rows.len(), fans.count());
                 assert_eq!(rows[0], ("live/rpm/0".into(), format!("{first} 2000 RPM")));
@@ -923,6 +959,43 @@ fn measured_vram_uses_reported_capacity() {
 }
 
 #[test]
+fn r31_overview_vram_note_uses_the_model_row_once() {
+    let mut s = State::default();
+    s.candidate = true;
+    s.tiles = vec![TileId::Cpu, TileId::Gpu, TileId::Vram]
+        .try_into()
+        .unwrap();
+    for dpi in [96, 120, 144, 192] {
+        let mut l = Layout::at_dpi(true, 1180., 850., &s, dpi);
+        for (memory, note) in [
+            (GpuMemory::Measured { used: 2, limit: 8 }, "专用显存"),
+            (GpuMemory::Unavailable, ""),
+            (GpuMemory::Dedicated { tenths: 24 }, "专用显存"),
+        ] {
+            s.readings.memory = memory;
+            l.refresh_live(&s);
+            let mut slots = [None; 3];
+            for &(j, k) in &l.live {
+                let i = match k {
+                    Field::Model(i, _) => i,
+                    Field::Power(2) => 2,
+                    _ => continue,
+                };
+                let Cmd::Text(rect, text, MODEL_TEXT, color, 0) = &l.cmd[j] else {
+                    panic!("expected model row");
+                };
+                assert_eq!(*color, s.palette().muted);
+                if i == 2 {
+                    assert_eq!(text, note);
+                }
+                assert!(slots[i].replace((rect.y, rect.h)).is_none());
+            }
+            assert!(slots[0].is_some() && slots[0] == slots[1] && slots[1] == slots[2]);
+        }
+    }
+}
+
+#[test]
 fn overview_models_refresh_spoken_text_without_layout() {
     for integrated in [false, true] {
         let mut s = State::default();
@@ -977,7 +1050,9 @@ fn overview_models_refresh_spoken_text_without_layout() {
                     .spoken()
                     .find(|(_, k)| k.key() == format!("live/model/{i}"))
                     .unwrap();
-                assert!(field.name(&s.readings).ends_with(name));
+                assert!(field
+                    .name(&s.readings, s.factory_discrete())
+                    .ends_with(name));
             }
             assert!(l.refresh_live(&s).0.is_empty());
             assert_eq!(before, layout_counts());
@@ -1025,7 +1100,10 @@ fn held_fields_match_live_text_accessibility_and_both_traces() {
         Field::Usage(2),
     ] {
         assert_eq!(field.text(&held), field.text(&r));
-        assert_eq!(Spoken(field).name(&held), Spoken(field).name(&r));
+        assert_eq!(
+            Spoken(field).name(&held, false),
+            Spoken(field).name(&r, false)
+        );
     }
     let mut t = Trends::default();
     t.push(0, &r);
@@ -1084,8 +1162,11 @@ fn sleep_is_display_only_and_missing_samples_leave_gaps() {
     assert_eq!(s.memory.value(), "—");
     assert_eq!(s.memory.percent(), None);
     assert_eq!(Field::Power(1).text(&s), "0 W");
-    assert_eq!(Spoken(Field::Usage(1)).name(&s), "GPU 使用率 占用  0%");
-    assert_eq!(Spoken(Field::Power(1)).name(&s), "GPU 功耗 0 W");
+    assert_eq!(
+        Spoken(Field::Usage(1)).name(&s, false),
+        "GPU 使用率 占用  0%"
+    );
+    assert_eq!(Spoken(Field::Power(1)).name(&s, false), "GPU 功耗 0 W");
     assert_eq!(Field::MiniTemp(1).text(&s), "GPU —");
     assert_eq!(Field::Mhz(1).text(&s), "—");
     assert_eq!(s.watts[1], None);
@@ -1108,4 +1189,15 @@ fn sleep_is_display_only_and_missing_samples_leave_gaps() {
     }
     t.retain(Demand(0));
     assert!(t == Trends::default());
+}
+
+#[test]
+fn r30_cpu_topology_is_observed_or_omitted() {
+    let mut d = Readings::default();
+    assert!(Field::CpuTopology.text(&d).is_empty());
+    d.cpu_topology = Some((20, 20));
+    assert_eq!(Field::CpuTopology.text(&d), "20 核 20 线程");
+    assert!(Spoken(Field::CpuTopology)
+        .name(&d, false)
+        .contains("20 核 20 线程"));
 }

@@ -48,8 +48,12 @@ struct Window(Element);
 struct Child(Element);
 #[implement(IInvokeProvider)]
 struct Invoke(Element);
+#[implement(IExpandCollapseProvider)]
+struct DisclosureProvider(Element);
 #[implement(IToggleProvider)]
 struct Toggle(Element);
+#[implement(IScrollProvider)]
+struct NotesScroll(Element);
 #[implement(IRangeValueProvider)]
 struct Slider(Element);
 #[implement(Selection)]
@@ -178,11 +182,14 @@ impl Element {
         let (e, t) = self.view()?;
         let Some(i) = e.index else { return Ok(None) };
         Ok(Some(match (id, t.nodes[i].role) {
-            (UIA_InvokePatternId, Role::Button | Role::Choice(_) | Role::Menu(_)) => {
-                Invoke(e).into()
-            }
+            (UIA_ExpandCollapsePatternId, Role::Disclosure(_)) => DisclosureProvider(e).into(),
+            (
+                UIA_InvokePatternId,
+                Role::Button | Role::Disclosure(_) | Role::Choice(_) | Role::Menu(_),
+            ) => Invoke(e).into(),
             (UIA_TogglePatternId, Role::Toggle(_)) => Toggle(e).into(),
             (UIA_SelectionItemPatternId, Role::Choice(_) | Role::Menu(Some(_))) => Choice(e).into(),
+            (UIA_ScrollPatternId, Role::Scroll{..})=>NotesScroll(e).into(),
             (UIA_RangeValuePatternId, Role::Range(_)) => Slider(e).into(),
             _ => return Ok(None),
         }))
@@ -192,11 +199,13 @@ impl Element {
         let n = self.index.map(|i| &t.nodes[i]);
         let kind = match n.map(|n| n.role) {
             None => UIA_WindowControlTypeId,
+            Some(Role::Scroll{..})=>UIA_DocumentControlTypeId,
             Some(Role::Text) => UIA_TextControlTypeId,
-            Some(Role::Button) => UIA_ButtonControlTypeId,
+            Some(Role::Button | Role::Disclosure(_)) => UIA_ButtonControlTypeId,
             Some(Role::Choice(_)) => UIA_RadioButtonControlTypeId,
             Some(Role::Toggle(_)) => UIA_CheckBoxControlTypeId,
             Some(Role::Menu(_)) => UIA_MenuItemControlTypeId,
+            Some(Role::Range(_)) if n.is_some_and(|n|n.key=="UpdateProgress")=>UIA_ProgressBarControlTypeId,
             Some(Role::Range(_)) => UIA_SliderControlTypeId,
             Some(Role::FocusOnly) => UIA_CustomControlTypeId,
         };
@@ -374,6 +383,29 @@ impl IInvokeProvider_Impl for Invoke_Impl {
         self.0.send(Op::Invoke)
     }
 }
+impl IExpandCollapseProvider_Impl for DisclosureProvider_Impl {
+    fn Expand(&self) -> Result<()> {
+        match self.0.role()? {
+            Role::Disclosure(false) => self.0.send(Op::Invoke),
+            Role::Disclosure(true) => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+    fn Collapse(&self) -> Result<()> {
+        match self.0.role()? {
+            Role::Disclosure(true) => self.0.send(Op::Invoke),
+            Role::Disclosure(false) => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        match self.0.role()? {
+            Role::Disclosure(true) => Ok(ExpandCollapseState_Expanded),
+            Role::Disclosure(false) => Ok(ExpandCollapseState_Collapsed),
+            _ => Err(invalid()),
+        }
+    }
+}
 fn toggle(v: Option<bool>) -> ToggleState {
     match v {
         Some(true) => ToggleState_On,
@@ -427,6 +459,38 @@ impl Element {
             _ => Err(invalid()),
         }
     }
+}
+impl NotesScroll_Impl {
+    fn metrics(&self)->Result<(i32,i32,i32)>{
+        match self.0.role()?{
+            Role::Scroll{offset,max,viewport} if max>0=>Ok((offset,max,viewport)),
+            _=>Err(unavailable())
+        }
+    }
+}
+impl IScrollProvider_Impl for NotesScroll_Impl{
+    fn Scroll(&self,h:ScrollAmount,v:ScrollAmount)->Result<()>{
+        if h!=ScrollAmount_NoAmount{return Err(invalid())}
+        let (offset,max,viewport)=self.metrics()?;
+        let page=(viewport-22).max(1);
+        let delta=match v{
+            ScrollAmount_LargeDecrement=>-page, ScrollAmount_LargeIncrement=>page,
+            ScrollAmount_SmallDecrement=>-32,ScrollAmount_SmallIncrement=>32,
+            ScrollAmount_NoAmount=>return Ok(()),_=>return Err(invalid())
+        };
+        self.0.send(Op::Set((offset+delta).clamp(0,max)))
+    }
+    fn SetScrollPercent(&self,h:f64,v:f64)->Result<()>{
+        let (_,max,_)=self.metrics()?;
+        if h != -1. || !(0. ..=100.).contains(&v){return Err(invalid())}
+        self.0.send(Op::Set((v*max as f64/100.).round() as i32))
+    }
+    fn HorizontalScrollPercent(&self)->Result<f64>{Ok(-1.)}
+    fn VerticalScrollPercent(&self)->Result<f64>{let (offset,max,_)=self.metrics()?;Ok(100.*offset as f64/max as f64)}
+    fn HorizontalViewSize(&self)->Result<f64>{Ok(100.)}
+    fn VerticalViewSize(&self)->Result<f64>{let (_,max,viewport)=self.metrics()?;Ok(100.*viewport as f64/(max+viewport) as f64)}
+    fn HorizontallyScrollable(&self)->Result<BOOL>{Ok(false.into())}
+    fn VerticallyScrollable(&self)->Result<BOOL>{self.metrics()?;Ok(true.into())}
 }
 impl IRangeValueProvider_Impl for Slider_Impl {
     fn SetValue(&self, v: f64) -> Result<()> {
@@ -509,8 +573,14 @@ pub(super) unsafe fn events(
             new.title.as_str().into(),
         );
     }
-    if old.readings != new.readings {
-        live_events(root.hub.clone(), epoch, new, &old.readings);
+    if old.readings != new.readings || old.factory_discrete != new.factory_discrete {
+        live_events(
+            root.hub.clone(),
+            epoch,
+            new,
+            &old.readings,
+            old.factory_discrete,
+        );
     }
     for (i, (a, b)) in old.nodes.iter().zip(&new.nodes).enumerate() {
         if a.live.is_none() && a.name != b.name {
@@ -555,10 +625,19 @@ pub(super) unsafe fn events(
     }
 }
 
-pub(super) unsafe fn live_events(hub: Arc<Hub>, epoch: u64, t: &Tree, old: &Readings) {
+pub(super) unsafe fn live_events(
+    hub: Arc<Hub>,
+    epoch: u64,
+    t: &Tree,
+    old: &Readings,
+    old_discrete: bool,
+) {
     for (i, node) in t.nodes.iter().enumerate() {
         let Some(field) = node.live else { continue };
-        let (a, b) = (field.name(old), field.name(&t.readings));
+        let (a, b) = (
+            field.name(old, old_discrete),
+            field.name(&t.readings, t.factory_discrete),
+        );
         if a == b {
             continue;
         }

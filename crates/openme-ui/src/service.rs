@@ -59,13 +59,89 @@ fn q57_repair_summary_preserves_each_failure_and_backup() {
 }
 
 impl App {
+    pub(super) unsafe fn present_update(&mut self) {
+        let s = &self.state;
+        if !self.update_pending
+            || self.active != 1
+            || self.motion.is_some()
+            || self.exit.is_some()
+            || s.update_dialog.is_some()
+            || s.details.data_dialog.is_some()
+            || s.plugin_modal()
+            || s.trial.is_some()
+            || s.prompt.is_some()
+            || s.details.tray_draft.is_some()
+            || s.details.picker.is_some()
+            || s.details.ceiling_edit.is_some()
+            || s.menu.is_some()
+            || s.editing
+            || self.dragging
+            || s.board.drag.is_some()
+            || s.draft.is_some()
+            || s.details.mini_edit.is_some()
+            || self.input.is_some()
+            || GetForegroundWindow() != self.windows.0[1]
+            || !IsWindowVisible(self.windows.0[1]).as_bool()
+            || IsIconic(self.windows.0[1]).as_bool()
+        {
+            return;
+        }
+        self.show_update();
+    }
+    fn show_update(&mut self) {
+        self.update_pending = false;
+        let s = &mut self.state;
+        s.update_dialog = Some(view::UpdateDialog::new(s.focus));
+        s.focus = Action::Service(UpdateClose);
+        s.hover = None;
+        s.notice = None;
+    }
+    fn hide_update(&mut self) {
+        if let Some(d) = self.state.update_dialog.take() {
+            self.state.focus = d.return_to;
+            self.state.hover = None;
+        }
+        self.update_pending = false;
+    }
+    pub(super) unsafe fn scroll_update(&mut self, delta: f32) -> Result<()> {
+        if let Some(d) = &mut self.state.update_dialog {
+            d.move_by(delta, self.layouts[1].update_scroll);
+            self.state.hover = None;
+            return self.render(1);
+        }
+        Ok(())
+    }
+    pub(super) async unsafe fn update_action(&mut self, op: ServiceAction) -> Result<()> {
+        let v = &self.state.community;
+        let cmd = match op {
+            UpdateClose => {
+                self.hide_update();
+                return self.render(1);
+            }
+            UpdateUp => return self.scroll_update(-self.layouts[1].update_scroll.page),
+            UpdateDown => return self.scroll_update(self.layouts[1].update_scroll.page),
+            UpdateSkip => CommunityOp::Skip(v.key.clone()),
+            Check => CommunityOp::Check,
+            Releases => CommunityOp::Releases,
+            Stop => CommunityOp::Cancel,
+            Download if !v.busy() && !v.key.is_empty() => CommunityOp::Download(v.key.clone()),
+            _ => return Ok(()),
+        };
+        if self.community(cmd).await {
+            self.render(1)?
+        }
+        Ok(())
+    }
+
     pub(super) unsafe fn update_visible(&self) -> bool {
         let hwnd = self.windows.0[1];
         self.active == 1
             && self.motion.is_none()
             && (if self.state.candidate {
                 (self.state.repairing_plans && self.state.page == Page::Settings)
+                    || self.update_pending
                     || self.state.community.phase == openme_protocol::CommunityPhase::Checking
+                    || (self.state.update_dialog.is_some() && self.state.community.busy())
                     || (self.state.community.busy()
                         && self.state.page.tracks_update()
                         && self.layouts[1].update_visible())
@@ -99,11 +175,28 @@ impl App {
         }
         match link::community(&mut self.host, op).await {
             Ok(v) => {
-                if self.state.community.phase == openme_protocol::CommunityPhase::Checking
-                    && v.phase == openme_protocol::CommunityPhase::Available
-                    && self.state.page != Page::Settings
+                use openme_protocol::CommunityPhase as P;
+                let previous = self.state.community.phase;
+                if previous == P::Saving && v.phase == P::Available && v.skipped {
+                    self.hide_update();
+                    self.state.notice = Some("已跳过此版本，可随时手动检查更新");
+                } else if v.phase == P::Available && !v.silent && (!v.skipped || v.manual) {
+                    let id = (v.sequence, v.key.clone());
+                    if self.update_seen.as_ref() != Some(&id) {
+                        self.update_seen = Some(id);
+                        self.update_pending = self.state.update_dialog.is_none();
+                    }
+                } else if v.phase == P::Failed
+                    && (v.manual || v.error == Some(openme_protocol::UpdateError::Launch))
                 {
-                    self.state.notice = Some("发现新版本，请在设置中查看更新说明");
+                    if previous != P::Failed || self.state.community.sequence != v.sequence {
+                        self.update_pending = self.state.update_dialog.is_none()
+                    }
+                } else if v.phase != P::Available {
+                    self.update_pending = false;
+                }
+                if previous == P::Checking && v.phase == P::Latest && v.manual {
+                    self.state.notice = Some("已是最新版本");
                 }
                 self.state.community = v;
                 true
@@ -328,40 +421,8 @@ impl App {
                 Check => CommunityOp::Check,
                 Stop => CommunityOp::Cancel,
                 Notes | Download if !view.key.is_empty() => {
-                    let notes = if view.notes.is_empty() {
-                        "暂无更新说明。".into()
-                    } else {
-                        view.notes
-                            .lines()
-                            .take(12)
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            .chars()
-                            .take(520)
-                            .collect::<String>()
-                    };
-                    let title = HSTRING::from(format!("Open-Me {} · 版本更新说明", view.version()));
-                    let info = format!("{notes}\n\n完整说明请查看版本发布页。");
-                    if view.busy() {
-                        MessageBoxW(
-                            self.windows.0[1],
-                            &HSTRING::from(info),
-                            &title,
-                            MB_OK | MB_ICONINFORMATION,
-                        );
-                        return Ok(());
-                    }
-                    let prompt=HSTRING::from(format!("{info}\n\n是否下载并安装 Open-Me {}？\n校验通过后将退出程序并打开安装向导。",view.version()));
-                    if MessageBoxW(
-                        self.windows.0[1],
-                        &prompt,
-                        &title,
-                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-                    ) != IDYES
-                    {
-                        return Ok(());
-                    }
-                    CommunityOp::Download(view.key.clone())
+                    self.show_update();
+                    return self.render(1);
                 }
                 _ => return Ok(()),
             };

@@ -214,6 +214,7 @@ pub enum TuneAction {
     SaveLocal,
     Revert,
     Read,
+    Reacquire,
     Confirm,
     Cancel,
 }
@@ -271,16 +272,39 @@ impl State {
     }
     /// Candidate writes are admitted per confirmed baseline item. A complete
     /// baseline alone does not authorize an unobserved temperature or fan table.
+    pub fn tuning_read_only(&self) -> bool {
+        self.candidate
+            && !self.released()
+            && (self.mode == openme_model::MODE_UNKNOWN || !self.declarative && !self.custom_slot)
+    }
+    pub fn can_reacquire_tuning(&self) -> bool {
+        self.page == Page::Tuning
+            && self.tuning_read_only()
+            && self.details.hardware == openme_model::service::HardwareControl::Active
+            && self.native_modes
+            && !self.declarative
+            && self.mode_pending
+            && self.mode == openme_model::MODE_UNKNOWN
+    }
     pub fn candidate_block_reason(&self) -> Option<&'static str> {
         if self.released() {
             return Some("请先接管硬件并重新读取");
         }
         if self.mode == openme_model::MODE_UNKNOWN {
-            return Some("档位未知，请退出后台后重新打开");
+            return Some("当前档位未知，调校参数仅供查看");
+        }
+        if self.candidate && !self.native_modes {
+            return Some("当前设备仅支持查看调校参数");
+        }
+        if self.native_modes && !self.custom_slot {
+            return Some("设备未提供自定义档位，调校参数仅供查看");
         }
         if !self.switching.status.confirmed()
-            && !(self.family_presets
-                && self.switching.status == openme_model::GpuStatus::Unconfirmed)
+            && !(self.native_modes
+                && matches!(
+                    self.switching.status,
+                    openme_model::GpuStatus::Unconfirmed | openme_model::GpuStatus::PanelOnly
+                ))
         {
             return Some(match self.switching.status {
                 openme_model::GpuStatus::BalanceFailed => "请先切回均衡档，再重新读取",
@@ -294,7 +318,7 @@ impl State {
             return Some("设备状态读取失败，请重新读取");
         };
         if sample.gpu_request(&self.details.tuning_draft).is_none() {
-            return Some("请核对固定 115 W 基础功耗与动态增强额度");
+            return Some("请核对本机基础功耗与动态增强额度");
         }
         let curve = self.details.tuning_draft.custom_fans && !sample.missing_factory_tables();
         if curve && self.toggles[6] {
@@ -323,9 +347,11 @@ impl Details {
         };
         let t = &mut self.tuning_draft;
         if let Some(g) = obs.editor_gpu() {
-            t.values[4] =
-                t.values[4].clamp(i32::from(g.floor).max(35), i32::from(g.base_max).min(115));
-            t.values[5] = t.values[5].clamp(5, i32::from(g.boost_max).min(25));
+            for i in [4, 5] {
+                if let Some(range) = g.bounds(i) {
+                    t.values[i] = t.values[i].clamp(range.0, range.1);
+                }
+            }
             if t.turbo {
                 t.boost = false;
             }
@@ -419,6 +445,86 @@ impl Ui<'_> {
         let s = self.s;
         let d = &s.details;
 
+        if s.tuning_read_only() {
+            self.section(b(x, y, w, 248.), "performance", "设备参数 · 只读");
+            let reason = s
+                .candidate_block_reason()
+                .unwrap_or("当前档位未知，调校参数仅供查看");
+            let reacquire = s.can_reacquire_tuning();
+            let hint = b(
+                x + 16.,
+                y + 45.,
+                w - if reacquire { 290. } else { 150. },
+                30.,
+            );
+            self.text(reason, hint, 1, c.muted, 0);
+            self.l
+                .descriptions
+                .push(("tuning/unavailable", hint, reason.into()));
+            if reacquire {
+                self.pill(
+                    A(Reacquire),
+                    b(x + w - 256., y + 42., 132., 36.),
+                    "重新读取并接管",
+                    false,
+                );
+            }
+            self.pill(
+                A(Read),
+                b(x + w - 116., y + 42., 100., 36.),
+                "重新读取",
+                false,
+            );
+            for (i, (key, label)) in [
+                ("tuning/office", "办公"),
+                ("tuning/balance", "均衡"),
+                ("tuning/turbo", "狂暴"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = b(x + 16., y + 85. + i as f32 * 36., w - 32., 30.);
+                let text = d.baseline.and_then(|r| r.factory_raw[i]).map_or_else(
+                    || format!("{label} · 原厂功耗待确认"),
+                    |[a, b, c]| format!("{label} · 原厂  PL1 {a} W    PL2 {b} W    PL4 {c} W"),
+                );
+                self.text(text.clone(), row, 1, c.text, 0);
+                self.l.descriptions.push((key, row, text));
+            }
+            let row = b(x + 16., y + 198., w - 32., 30.);
+            let text = match d.baseline.map(|b| b.sample) {
+                Some(Ok(v)) => {
+                    let fan = if v.fan_shape_valid {
+                        "风扇表已读取"
+                    } else {
+                        "风扇表未确认"
+                    };
+                    let gpu = v.editor_gpu().map_or_else(
+                        || "独显功耗范围未确认".into(),
+                        |g| {
+                            format!(
+                                "独显基础功耗 {}–{} W{}",
+                                g.floor,
+                                g.base_max,
+                                if v.cached_gpu() { "（缓存）" } else { "" }
+                            )
+                        },
+                    );
+                    format!("{fan} · {gpu}")
+                }
+                Some(Err(_))
+                    if d.baseline
+                        .is_some_and(|b| b.factory_raw.iter().any(Option::is_some)) =>
+                {
+                    "仅显示两次读取一致的原厂功耗，其他参数待确认".into()
+                }
+                Some(Err(_)) => "此次读取未获得稳定参数，请重新读取".into(),
+                None => "等待读取设备参数".into(),
+            };
+            self.text(text.clone(), row, 1, c.muted, 0);
+            self.l.descriptions.push(("tuning/read-only", row, text));
+            return;
+        }
         if d.book.items.is_empty() && d.book.turbo.is_some() {
             self.section(b(x, y, w, 172.), "performance", "暂无调校方案");
             self.text(
@@ -528,8 +634,7 @@ impl Ui<'_> {
                         if g.boost_max <= 5 {
                             return None;
                         }
-                        range.0 = 5;
-                        range.1 = range.1.min(i32::from(g.boost_max));
+                        range = g.bounds(i)?;
                     }
                     return Some((self.s.details.tuning_draft.values[i], range));
                 }
@@ -719,15 +824,12 @@ impl Ui<'_> {
                 continue;
             }
             if i == 0 || i == 2 {
+                let capability;
                 let (key, on, hint) = if i == 0 {
-                    let hint = if self.s.candidate
-                        && self
-                            .s
-                            .details
-                            .baseline
-                            .is_some_and(|b| b.sample.is_ok_and(|o| o.gpu_power_ready))
-                    {
-                        "最高 140 W，关闭后应用会将两项偏移归零。"
+                    let hint = if let Some(g) = caps.filter(|_| self.s.candidate) {
+                        let max = u16::from(g.base_max) + u16::from(g.boost_max);
+                        capability = format!("最高 {max} W，关闭后不写入新的频偏。");
+                        capability.as_str()
                     } else {
                         "使用硬件最高功耗额度。"
                     };
@@ -849,7 +951,7 @@ impl Ui<'_> {
                 let effect = if t.offsets().is_some() {
                     "退出归零"
                 } else {
-                    "目标均为 0"
+                    "不下发频偏"
                 };
                 measured = format!(
                     "偏移回读  核心 {:+} / 显存 {:+} MHz · {effect}",
@@ -858,7 +960,7 @@ impl Ui<'_> {
                 );
                 measured.as_str()
             } else {
-                "频率偏移未确认，请重新读取"
+                "未读到可靠频偏，非零偏移不可应用"
             }
         } else if t.turbo {
             "最高额度与偏移生效，动态增强暂不生效"
@@ -1106,7 +1208,7 @@ impl Ui<'_> {
         let access = self.s.tuning_access();
         if self.s.candidate {
             let ready = d.book.turbo.is_some()
-                && (self.s.released() || d.baseline.is_some())
+                && (self.s.released() || d.baseline.is_some_and(|b| b.sample.is_ok()))
                 && !d.tune_unknown;
             let (status, detail) = self.s.tuning_status();
             // The headline shares the buttons' centerline. The caption
@@ -1220,6 +1322,69 @@ mod access_tests {
     use super::*;
     use openme_model::FanTopology::*;
     #[test]
+    fn r32_manual_tuning_offers_explicit_reacquire_without_apply() {
+        let mut s = State::default();
+        s.page = Page::Tuning;
+        s.candidate = true;
+        s.native_modes = true;
+        s.mode_pending = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        for dpi in [96, 120, 144, 168, 192] {
+            let l = Layout::at_dpi(true, 920., 600., &s, dpi);
+            let button = l.area(A(Reacquire));
+            assert!(button.w > 0. && button.x + button.w < l.area(A(Read)).x);
+            assert_eq!(l.area(Action::Apply).w, 0.);
+            assert!(!s.can_apply_tuning());
+        }
+        s.mode = 1;
+        assert!(!s.can_reacquire_tuning() && s.tuning_read_only());
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.details.hardware = openme_model::service::HardwareControl::Released;
+        assert!(!s.can_reacquire_tuning());
+    }
+
+    #[test]
+    fn r30_unknown_mode_shows_only_real_factory_readback() {
+        let mut s = State::default();
+        s.page = Page::Tuning;
+        s.candidate = true;
+        s.native_modes = true;
+        s.mode_pending = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.mode = openme_model::MODE_UNKNOWN;
+        let mut b = openme_model::baseline::TuningBaseline::simulated(1, Some([80, 80, 100]));
+        b.factory_raw[2] = Some([80, 80, 80]);
+        assert!(b.valid());
+        s.details.baseline = Some(b);
+        for recovery in [true, false] {
+            s.custom_slot = recovery;
+            for dpi in [96, 144, 192] {
+                let l = Layout::at_dpi(true, 920., 600., &s, dpi);
+                assert!(l.area(A(Read)).w > 0.);
+                assert_eq!(l.area(Action::Apply).w, 0.);
+                assert_eq!(l.footer, 0.);
+                assert_eq!(l.max_scroll, 0.);
+                assert!(l
+                    .descriptions
+                    .iter()
+                    .any(|(key, r, _)| *key == "tuning/read-only" && r.y + r.h <= l.height));
+                assert!(l
+                    .descriptions
+                    .iter()
+                    .any(|(k, _, t)| *k == "tuning/turbo" && t.contains("PL4 80 W")));
+                assert!(!s.can_apply_tuning());
+            }
+        }
+        b.factory_raw[2] = Some([99, 99, 99]);
+        assert!(!b.valid());
+        b.sample = Err(openme_model::baseline::ReadFailure::Incomplete);
+        assert!(b.valid());
+        b.factory_raw[2] = Some([255; 3]);
+        assert!(!b.valid());
+    }
+
+    #[test]
     fn narrow_header_only_has_new_delete_more_and_file_actions_live_in_more() {
         let mut s = State::default();
         s.page = Page::Tuning;
@@ -1312,12 +1477,20 @@ mod access_tests {
             }
         }
     }
+    fn writable_tuning_state() -> State {
+        State {
+            page: Page::Tuning,
+            candidate: true,
+            native_modes: true,
+            custom_slot: true,
+            ..State::default()
+        }
+    }
+
     #[test]
     fn tuning_status_distinguishes_saved_and_confirmed_settings() {
         use openme_model::baseline::{GpuRange, GpuSample, LimitsSample, Supply, TuningBaseline};
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         s.mode = 1;
         s.details.prefs.running_gpu = 1;
         s.details.tune_unknown = false;
@@ -1328,7 +1501,7 @@ mod access_tests {
         o.custom_active = Some(false);
         o.isolated = Some(false);
         o.custom = LimitsSample::Uninitialized;
-        o.intel_offset = true;
+        o.thermal_verified = true;
         o.keep_safe = true;
         let g = GpuRange {
             floor: 115,
@@ -1378,9 +1551,7 @@ mod access_tests {
 
     #[test]
     fn tuning_status_left_aligns_with_headline_on_button_centerline() {
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         for dpi in [96, 120, 144, 168, 192] {
             for width in [920., 1180., 1440.] {
                 for compact in [false, true] {
@@ -1421,9 +1592,7 @@ mod access_tests {
 
     #[test]
     fn warning_follows_operation_card_and_uses_the_full_available_width() {
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         s.notice = Some("测试消息");
         s.details.book.turbo = None;
         for dpi in [96, 120, 144, 168, 192] {
@@ -1665,11 +1834,64 @@ mod access_tests {
     }
 
     #[test]
+    fn r31_gpu_controls_and_text_follow_the_same_bound_range() {
+        use openme_model::baseline::{GpuRange, GpuSample, TuningBaseline};
+        let mut s = writable_tuning_state();
+        s.details.prefs.running_gpu = 1;
+        for (floor, max, db) in [(50, 100, 15), (115, 115, 25), (80, 150, 30), (35, 175, 35)] {
+            let g = GpuRange {
+                floor,
+                base_max: max,
+                boost_max: db,
+                configurable_base: floor < max,
+                base: None,
+                boost: None,
+            };
+            for gpu in [GpuSample::Awake(g), GpuSample::Cached(g)] {
+                let mut b = TuningBaseline::simulated(1, s.details.book.turbo);
+                let obs = b.sample.as_mut().unwrap();
+                obs.gpu = gpu;
+                obs.gpu_power_ready = !obs.cached_gpu();
+                s.details.baseline = Some(b);
+                let t = &mut s.details.tuning_draft;
+                t.turbo = false;
+                t.boost = true;
+                t.values[4..6].copy_from_slice(&[200, 40]);
+                s.details.adapt_draft();
+                let t = &s.details.tuning_draft;
+                assert_eq!(t.values[4..6], [i32::from(max), i32::from(db)]);
+                let knob = |i| Action::Knob(Knob::Tune(i)).range(&s);
+                assert_eq!(
+                    knob(4).map(|(_, r)| r.1),
+                    (floor < max).then_some(max.into())
+                );
+                assert_eq!(knob(5).unwrap().1 .1, i32::from(db));
+                let expected = format!("最高 {} W", u16::from(max) + u16::from(db));
+                let l = Layout::new(true, 1180., 850., &s);
+                assert!(l
+                    .cmd
+                    .iter()
+                    .any(|c| matches!(c,Cmd::Text(_,v,..) if v.starts_with(&expected))));
+                let obs = b.sample.unwrap();
+                let power = obs.gpu_request(t).unwrap();
+                if obs.cached_gpu() {
+                    assert_eq!(power, openme_model::baseline::GpuPower::Keep);
+                } else {
+                    assert!(matches!(
+                        power,
+                        openme_model::baseline::GpuPower::Ranged { .. }
+                    ));
+                    assert_eq!(power.target(), Some((max, db)));
+                    assert_eq!(power.clock_target(t), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gpu_rows_share_card_bounds_with_even_gaps_for_all_capabilities() {
         use openme_model::baseline::{GpuRange, GpuSample, TuningBaseline};
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         s.details.prefs.running_gpu = 1;
         for (width, height) in [(920., 600.), (1180., 850.), (1440., 1100.)] {
             for dpi in [96, 120, 144, 168, 192] {
@@ -1743,8 +1965,13 @@ mod access_tests {
                         bottom = Some(rect.y + h);
                     }
                     assert!((bottom.unwrap() - (r.y + r.h - 50.)).abs() < 0.01);
+                    let hint = if boost == 0 {
+                        "使用硬件最高功耗额度。".to_owned()
+                    } else {
+                        format!("最高 {} W，关闭后不写入新的频偏。", 115 + boost)
+                    };
                     for (label, note) in [
-                        ("超级性能", "使用硬件最高功耗额度。"),
+                        ("超级性能", hint.as_str()),
                         ("动态增强", "关闭超级性能后，应用时使用这里的开关和上限。"),
                     ] {
                         let q = row(note).unwrap();
@@ -1779,9 +2006,7 @@ mod access_tests {
     #[test]
     fn q41_gpu_controls_remain_editable_before_and_after_custom() {
         use openme_model::baseline::{GpuRange, GpuSample, TuningBaseline};
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         s.details.prefs.running_gpu = 1;
         let g = GpuRange {
             floor: 115,
@@ -1831,9 +2056,7 @@ mod access_tests {
     #[test]
     fn fixed_boost_stays_fixed_with_switch_on_or_off() {
         use openme_model::baseline::{GpuRange, GpuSample, TuningBaseline};
-        let mut s = State::default();
-        s.page = Page::Tuning;
-        s.candidate = true;
+        let mut s = writable_tuning_state();
         s.details.prefs.running_gpu = 1;
         let mut baseline = TuningBaseline::simulated(1, s.details.book.turbo);
         baseline.sample.as_mut().unwrap().gpu = GpuSample::Awake(GpuRange {

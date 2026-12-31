@@ -1,6 +1,7 @@
 //! One read-only observation of an already active custom mode. No editor,
 //! ownership of a previous GPU write, or restore authority is acquired here.
-use super::{ec, fans, observed, FixedGpuState, ModeEvidence, Physical, Thermal};
+use super::{ec, fans, observed, ModeEvidence, Physical, Thermal};
+use crate::control::Bank;
 use openme_core_domain::Settings;
 use openme_model::{
     baseline::{GpuRange, LimitsSample},
@@ -64,27 +65,46 @@ impl Physical {
         let Some(mode) = mode else {
             return (CustomTargets::default(), false);
         };
-        if mode.startup(p.standard_modes) != Some(3) || !self.same() {
+        if mode.startup(p.native_modes) != Some(3) || !self.native_switch() {
             return (CustomTargets::default(), false);
         }
-        let device = if s.tuning_access().discrete && self.gpu_power_platform() {
-            (p.device_state)()
-                .map(|v| v.0)
-                .filter(|_| (p.startup_4070)())
-        } else {
-            None
-        };
-        let curve = device.is_some() && self.compatible_fans() && mode.0[7] & 128 != 0;
+        // A name, EC image or cached measurement never grants GPU ownership.
+        // Use the device already bound to this transaction, without waking it.
+        let device = self
+            .owned_gpu
+            .get()
+            .filter(|_| {
+                s.tuning_access().discrete
+                    && s.switching.status.confirmed()
+                    && self.gpu_power_platform()
+                    && (p.tuning_route)() == p.route
+            })
+            .and_then(|owner| Some((owner, (p.device_state)()?.0)));
+        let firmware = self.firmware_fans();
+        let curve = mode.0[7] & 128 != 0 && self.local_fan_bank();
         let read = || Sample::read(device.is_some(), curve);
         let a = read();
-        let mut b = read();
-        if !self.same() || (p.current_mode)().map(ModeEvidence::masks) != Some(mode.masks()) {
+        let b = read();
+        if !self.native_switch()
+            || (p.current_mode)().map(ModeEvidence::masks) != Some(mode.masks())
+        {
             return (CustomTargets::default(), false);
         }
-        if device.is_some_and(|id| (p.device_state)().map(|v| v.0) != Some(id)) {
-            b.gpu = None;
-        }
-        let live = targets(mode, a, b, p.thermal, self.store.committed().as_ref());
+        let power = device.and_then(|(owner, id)| {
+            if !self.gpu_device(id, true) || (p.tuning_route)() != p.route {
+                return None;
+            }
+            observed_power(owner, id, mode, a, b)
+        });
+        let live = targets(
+            mode,
+            a,
+            b,
+            p.thermal,
+            self.store.committed().as_ref(),
+            power,
+            firmware,
+        );
         let matched = a == b
             && row.is_some_and(|row| {
                 let Some([pl1, pl2, pl4, tcc]) = a.cpu else {
@@ -99,23 +119,33 @@ impl Physical {
                         p.thermal.is_some_and(|t| t.decode(tcc) == Ok(Some(n)))
                     }
                 };
-                let gpu = match row.gpu {
-                    GpuPower::Keep => true,
-                    GpuPower::Base => live.tgp == Some(115),
-                    GpuPower::Dynamic(n) => {
-                        live.tgp == Some(115 + u16::from(n)) && mode.0[1] & 16 == 0
-                    }
-                    GpuPower::Super => live.tgp == Some(140) && mode.0[1] & 16 != 0,
+                let gpu = if row.gpu == GpuPower::Keep {
+                    self.owned_gpu.get().is_none() && row.tuning.offsets().is_none()
+                } else {
+                    power == Some(row.gpu.as_ranged())
+                        && row.gpu.matches_tuning(&row.tuning)
+                        && device.is_some_and(|(owner, _)| owner.for_plan(row.gpu))
                 };
                 let mut t = row.tuning;
                 t.custom_fans = row.curve;
                 thermal
                     && gpu
                     && t.values[..3] == [pl1, pl2, pl4].map(i32::from)
-                    && fans_match(mode, a, t)
+                    && fans_match(mode, a, t, firmware)
             });
         (live, matched)
     }
+}
+
+fn observed_power(
+    owner: crate::control::tuning::OwnedGpu,
+    id: u64,
+    mode: ModeEvidence,
+    a: Sample,
+    b: Sample,
+) -> Option<GpuPower> {
+    let image = a.gpu.filter(|_| a.gpu == b.gpu)?;
+    owner.observed_plan(id, image, mode.0[1] & 16 != 0)
 }
 
 fn targets(
@@ -124,6 +154,8 @@ fn targets(
     b: Sample,
     thermal: Option<Thermal>,
     saved: Option<&Settings>,
+    power: Option<GpuPower>,
+    firmware: bool,
 ) -> CustomTargets {
     let mut result = CustomTargets::default();
     if mode.startup(true) != Some(3) {
@@ -134,21 +166,13 @@ fn targets(
             result.pl1 = Some(x);
         }
     }
-    let applied = a
-        .gpu
-        .filter(|_| a.gpu == b.gpu)
-        .and_then(FixedGpuState::decode)
-        .and_then(FixedGpuState::applied_boost);
-    let (power, boost) = match (mode.0[1] & 0x10 != 0, applied) {
-        (false, Some(0)) => (GpuPower::Base, 0),
-        (false, Some(w)) => (GpuPower::Dynamic(w), w),
-        (true, Some(GpuPower::MAX_BOOST)) => (GpuPower::Super, GpuPower::MAX_BOOST),
-        _ => return result,
-    };
-    result.tgp = Some(u16::from(GpuPower::FIXED_BASE) + u16::from(boost));
+    let Some(power) = power else { return result };
+    result.tgp = power
+        .target()
+        .map(|(base, boost)| u16::from(base) + u16::from(boost));
     if a == b && result.pl1.is_some() {
         result.matched_name =
-            saved.and_then(|settings| match_name(settings, mode, a, thermal?, power));
+            saved.and_then(|settings| match_name(settings, mode, a, thermal?, power, firmware));
     }
     result
 }
@@ -159,13 +183,15 @@ fn match_name(
     sample: Sample,
     thermal: Thermal,
     power: GpuPower,
+    firmware: bool,
 ) -> Option<String> {
     let [a, b, c, d, e, f, g, h, i] = sample.factory?;
+    let [floor, base_max, boost_max] = power.envelope()?;
     let gpu = GpuRange {
-        floor: GpuPower::FIXED_BASE,
-        base_max: GpuPower::FIXED_BASE,
-        boost_max: GpuPower::MAX_BOOST,
-        configurable_base: false,
+        floor,
+        base_max,
+        boost_max,
+        configurable_base: floor < base_max,
         base: None,
         boost: None,
     };
@@ -180,12 +206,12 @@ fn match_name(
     let matches = |t: Tuning| {
         if t.values[..3] != [x, y, z].map(i32::from)
             || t.values[6..8] != [0, 0]
-            || GpuPower::from_tuning(&t) != Some(power)
+            || gpu.plan(&t) != Some(power)
             || temp.map(i32::from) != t.temp_limit.then_some(t.values[3])
         {
             return false;
         }
-        fans_match(mode, sample, t)
+        fans_match(mode, sample, t, firmware)
     };
     let mut name = None;
     for (item, &stored) in settings.book.items.iter().zip(&settings.presets) {
@@ -200,7 +226,7 @@ fn match_name(
     name
 }
 
-fn fans_match(mode: ModeEvidence, sample: Sample, t: Tuning) -> bool {
+fn fans_match(mode: ModeEvidence, sample: Sample, t: Tuning, firmware: bool) -> bool {
     if mode.0[3]
         != (128
             | if t.smooth {
@@ -215,13 +241,13 @@ fn fans_match(mode: ModeEvidence, sample: Sample, t: Tuning) -> bool {
     if !t.custom_fans {
         return true;
     }
-    let mut table = [0; 96];
-    for (points, row) in t.fans.iter().zip(table.chunks_exact_mut(48)) {
-        if crate::session::curve(&crate::commands::curve(*points), row).is_err() {
-            return false;
-        }
-    }
-    sample.curve == Some(fans::encode(table))
+    let Ok(table) = crate::session::dual_curve(
+        &crate::commands::curve(t.fans[0]),
+        &crate::commands::curve(t.fans[1]),
+    ) else {
+        return false;
+    };
+    mode.0[8] == 4 && sample.curve == Some(table) && (!firmware || fans::ready(mode, &table))
 }
 
 #[cfg(test)]
@@ -235,8 +261,129 @@ mod tests {
         factory: Some([140, 165, 250, 45, 45, 200, 75, 75, 200]),
         curve: None,
     };
+    fn owner(range: [u8; 3], image: [u8; 4]) -> crate::control::tuning::OwnedGpu {
+        serde_json::from_value(serde_json::json!({
+            "id":1,"envelope":range,"original":[0,0,0,0],"last":image,"pending":image
+        }))
+        .unwrap()
+    }
     fn read(mode: ModeEvidence, a: Sample, b: Sample, saved: &Settings) -> CustomTargets {
-        targets(mode, a, b, Some(Thermal::Offset(100)), Some(saved))
+        let power = observed_power(
+            owner([115, 115, 25], a.gpu.unwrap_or_default()),
+            1,
+            mode,
+            a,
+            b,
+        );
+        targets(
+            mode,
+            a,
+            b,
+            Some(Thermal::Offset(100)),
+            Some(saved),
+            power,
+            false,
+        )
+    }
+    #[test]
+    fn r31_startup_power_requires_a_settled_owner_and_exact_split() {
+        let image = [7, 50, 255, 15];
+        let a = Sample {
+            gpu: Some(image),
+            ..BALANCE
+        };
+        let o = owner([50, 100, 15], image);
+        let power = observed_power(o, 1, CUSTOM, a, a).unwrap();
+        assert_eq!(power.target(), Some((100, 15)));
+        assert_eq!(power.envelope(), Some([50, 100, 15]));
+        let settings = Settings::default();
+        let view = |plan| {
+            targets(
+                CUSTOM,
+                a,
+                a,
+                Some(Thermal::Offset(100)),
+                Some(&settings),
+                plan,
+                false,
+            )
+        };
+        assert_eq!(view(Some(power)).tgp, Some(115));
+        assert_eq!(view(Some(power)).matched_name.as_deref(), Some("均衡电竞"));
+        assert_eq!(view(None).pl1, Some(75));
+        assert_eq!(view(None).tgp, None);
+        assert_eq!(view(None).matched_name, None);
+        assert_eq!(observed_power(o, 2, CUSTOM, a, a), None);
+        assert_eq!(observed_power(o, 1, CUSTOM, a, BALANCE), None);
+        assert_eq!(
+            observed_power(owner([50, 99, 15], image), 1, CUSTOM, a, a),
+            None
+        );
+        assert_eq!(
+            observed_power(owner([50, 100, 25], image), 1, CUSTOM, a, a),
+            None
+        );
+        let same_total = GpuPower::Ranged {
+            floor: 50,
+            maximum: 100,
+            allowance: 25,
+            base: 90,
+            boost: 25,
+            super_perf: true,
+        };
+        assert!(!o.for_plan(same_total));
+        let mut normal = CUSTOM;
+        normal.0[1] &= !16;
+        let dynamic = observed_power(o, 1, normal, a, a).unwrap();
+        assert!(!dynamic.is_super());
+        let mut saved = Tuning::preset(1);
+        saved.values[4..8].copy_from_slice(&[100, 15, 0, 0]);
+        saved.turbo = false;
+        saved.boost = true;
+        assert!(dynamic.matches_tuning(&saved) && !power.matches_tuning(&saved));
+        assert!(o.retained_for(&saved));
+        saved.values[4] -= 1;
+        assert!(!o.retained_for(&saved));
+        assert_ne!(dynamic, power);
+        let drift = Sample {
+            gpu: Some([7, 40, 255, 25]),
+            ..a
+        };
+        assert_eq!(observed_power(o, 1, CUSTOM, drift, drift), None);
+        let unlatched = Sample {
+            gpu: Some([0, 0, 255, 0]),
+            ..a
+        };
+        assert_eq!(observed_power(o, 1, CUSTOM, unlatched, unlatched), None);
+    }
+    #[test]
+    fn r31_startup_curve_uses_the_confirmed_bank_encoding() {
+        let mut mode = CUSTOM;
+        mode.0[7] |= 128;
+        mode.0[8] = 4;
+        let mut t = Tuning::preset(2);
+        t.fans = [[10, 20, 30, 40, 50, 60, 70, 100]; 2];
+        t.custom_fans = true;
+        t.smooth = true;
+        t.values[8] = 300;
+        let mut table = [0; 96];
+        for (points, row) in t.fans.iter().zip(table.chunks_exact_mut(48)) {
+            crate::session::curve(&crate::commands::curve(*points), row).unwrap();
+        }
+        let encoded = fans::encode(table);
+        assert_ne!(encoded, table);
+        assert_eq!(encoded[93..], [200; 3]);
+        for firmware in [false, true] {
+            let mut image = Sample {
+                gpu: None,
+                curve: Some(encoded),
+                ..BALANCE
+            };
+            assert!(fans_match(mode, image, t, firmware));
+            image.curve = Some(table);
+            assert!(!fans_match(mode, image, t, firmware));
+        }
+        assert!(!fans_match(mode, BALANCE, t, false));
     }
     #[test]
     fn startup_custom_matches_only_a_unique_complete_preset() {

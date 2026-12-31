@@ -2,9 +2,9 @@
 
 [返回首页](README.md) · [使用指南](docs/README.md) · [构建指南](BUILDING.md) · [版本记录](CHANGELOG.md)
 
-## 当前 0.7.5 架构与源码入口
+## 当前 0.7.7 架构与源码入口
 
-Open-Me 0.7.5 已完成向统一纯 Rust 原生双窗前端与单一常驻硬件核心的架构迁移：
+Open-Me 0.7.7 采用统一纯 Rust 原生双窗前端、单一常驻硬件核心与独立纯 Rust 更新器：
 
 | 目录 / 文件 | 职责 |
 | --- | --- |
@@ -17,7 +17,7 @@ Open-Me 0.7.5 已完成向统一纯 Rust 原生双窗前端与单一常驻硬件
 | `crates/openme-ui/` | 统一单进程 UI 入口（同时承载 Full 与 Mini 视图）、会话同步与采样调度 |
 | `hardware/` | 生产硬件适配层（`adapter`）、常驻宿主（`host`）、受限只读传感（`readonly`）及生产 UI 构建入口（`candidate`） |
 | `upstream/` | 本地维护的 `OpenRevo.Upstream`（`openrevo-core` 与声明式机型清单）及 `OpenRevo.Readonly` |
-| `installer/` | 安装器脚本（Inno Setup）、轻量启动与升级助手（C#）、独立 GitHub 更新器及目录筛选源码（C++） |
+| `installer/` | 安装器脚本（Inno Setup）、轻量启动与升级助手（C#）、独立纯 Rust 更新器（`updater/`）及目录筛选源码（C++） |
 | `docs/` | 用户使用指南、版本记录与界面预览 |
 
 ## 架构设计原则

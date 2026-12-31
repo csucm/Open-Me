@@ -28,18 +28,24 @@ impl Scalar {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Role {
     Button,
+    Disclosure(bool),
     Toggle(Option<bool>),
     Choice(bool),
     Menu(Option<bool>),
     Range(Scalar),
     FocusOnly,
+    Scroll {
+        offset: i32,
+        max: i32,
+        viewport: i32,
+    },
     Text,
 }
 impl Role {
     pub fn focusable(self) -> bool {
         !matches!(
             self,
-            Self::Text | Self::Range(Scalar { readonly: true, .. })
+            Self::Text | Self::Scroll { .. } | Self::Range(Scalar { readonly: true, .. })
         )
     }
     pub fn accepts(self, op: Op) -> bool {
@@ -47,10 +53,15 @@ impl Role {
             Op::Focus => self.focusable(),
             Op::Invoke => matches!(
                 self,
-                Self::Button | Self::Menu(_) | Self::Choice(_) | Self::Toggle(_)
+                Self::Button
+                    | Self::Disclosure(_)
+                    | Self::Menu(_)
+                    | Self::Choice(_)
+                    | Self::Toggle(_)
             ),
             Op::Set(v) => {
-                matches!(self,Self::Range(r) if !r.readonly && (r.min..=r.max).contains(&v) && (v==r.value || (v-r.min)%r.step==0))
+                matches!(self, Self::Scroll{max,..} if (0..=max).contains(&v))
+                    || matches!(self,Self::Range(r) if !r.readonly && (r.min..=r.max).contains(&v) && (v==r.value || (v-r.min)%r.step==0))
             }
         }
     }
@@ -78,6 +89,7 @@ fn role(a: Action, s: &State) -> Role {
         });
     }
     match a {
+        Action::TurboMenu => Disclosure(s.menu.as_ref().is_some_and(|m| m.owner == a)),
         Action::Plugin(crate::view::PluginControl::Enabled(id)) => {
             Toggle(Some(s.details.plugins.prefs.access(id).enabled))
         }
@@ -160,6 +172,7 @@ pub(super) struct Node {
 #[derive(Clone)]
 pub(super) struct Tree {
     pub readings: Readings,
+    pub factory_discrete: bool,
     pub nodes: Vec<Node>,
     pub focus: Option<usize>,
     pub title: String,
@@ -198,7 +211,9 @@ impl Tree {
                 && s.native_open_failure.is_none()
                 && l.ceiling_box.is_none()
         });
-        let modal = dialog.is_some()
+        let update = l.full && s.update_dialog.is_some() && s.trial.is_none();
+        let modal = update
+            || dialog.is_some()
             || tray
             || s.prompt.is_some()
             || s.native_grant_pending.is_some()
@@ -206,7 +221,9 @@ impl Tree {
             || s.trial.is_some()
             || l.ceiling_box.is_some()
             || menu.is_some();
-        let title = if let Some(dialog) = dialog {
+        let title = if update {
+            format!("Open-Me 版本更新 {}", s.community.version())
+        } else if let Some(dialog) = dialog {
             dialog.description()
         } else if tray {
             "托盘内容，设置与退出始终保留，左键继续使用唤醒面板偏好".to_owned()
@@ -233,6 +250,7 @@ impl Tree {
         };
         let mut tree = Tree {
             readings: s.readings.clone(),
+            factory_discrete: s.factory_discrete(),
             nodes: Vec::new(),
             focus: None,
             title,
@@ -254,6 +272,23 @@ impl Tree {
             tree.nodes.push(node);
         };
         if let Some(m) = menu {
+            // Keep the disclosure accessible while the flyout is modal.
+            // No other underlying buttons may be invoked through the menu.
+            if m.owner == Action::TurboMenu && s.can_select_turbo() {
+                if let Some(rect) = clipped(l.area(m.owner), l, false, true) {
+                    push(
+                        Node {
+                            live: None,
+                            key: format!("{:?}", m.owner),
+                            name: labels::name(m.owner, s, l.full),
+                            role: role(m.owner, s),
+                            rect,
+                            target: Some(Target::Action(m.owner)),
+                        },
+                        m.cursor.is_none(),
+                    );
+                }
+            }
             for (i, (text, _)) in m.rows.iter().enumerate() {
                 let Some(rect) = clipped(m.row(l, i), l, false, true) else {
                     continue;
@@ -263,7 +298,9 @@ impl Tree {
                         live: None,
                         key: format!("{:?}/{}:{}", m.owner, i, text),
                         name: text.clone(),
-                        role: if m.enabled(i) {
+                        role: if m.owner == Action::TurboMenu && m.enabled(i) {
+                            Role::Menu(Some(m.selected == Some(i)))
+                        } else if m.enabled(i) {
                             Role::Menu(m.selected.map(|sel| sel == i))
                         } else {
                             Role::Text
@@ -317,6 +354,51 @@ impl Tree {
                 },
                 focus,
             );
+        }
+        if update {
+            for (key, rect, name) in &l.descriptions {
+                let (role, target) = match *key {
+                    "UpdateNotes" if l.update_scroll.max > 0. => {
+                        let max = l.update_scroll.max.ceil() as i32;
+                        let offset = s
+                            .update_dialog
+                            .as_ref()
+                            .map_or(0, |d| d.scroll.round() as i32)
+                            .clamp(0, max);
+                        (
+                            Role::Scroll {
+                                offset,
+                                max,
+                                viewport: rect.h.max(1.).round() as i32,
+                            },
+                            Some(Target::UpdateNotes),
+                        )
+                    }
+                    "UpdateProgress" => (
+                        Role::Range(Scalar {
+                            value: s.community.percent as i32,
+                            min: 0,
+                            max: 100,
+                            step: 1,
+                            scale: 1,
+                            readonly: true,
+                        }),
+                        None,
+                    ),
+                    _ => (Role::Text, None),
+                };
+                push(
+                    Node {
+                        live: None,
+                        key: (*key).into(),
+                        name: name.clone(),
+                        role,
+                        rect: *rect,
+                        target,
+                    },
+                    false,
+                );
+            }
         }
         if !modal {
             for (index, (key, area, name)) in l.descriptions.iter().enumerate() {
@@ -388,10 +470,21 @@ impl Tree {
         }
         tree
     }
+    pub fn refresh_live(tree: &mut Arc<Self>, s: &State) -> Option<(Readings, bool)> {
+        let discrete = s.factory_discrete();
+        if tree.modal || (tree.readings == s.readings && tree.factory_discrete == discrete) {
+            return None;
+        }
+        let tree = Arc::make_mut(tree);
+        Some((
+            std::mem::replace(&mut tree.readings, s.readings.clone()),
+            std::mem::replace(&mut tree.factory_discrete, discrete),
+        ))
+    }
     pub fn name(&self, index: usize) -> std::borrow::Cow<'_, str> {
         let n = &self.nodes[index];
         match n.live {
-            Some(slot) => slot.name(&self.readings).into(),
+            Some(slot) => slot.name(&self.readings, self.factory_discrete).into(),
             None => n.name.as_str().into(),
         }
     }
@@ -412,6 +505,78 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_notes_scroll_and_progress_stay_in_modal_scope() {
+        use windows::Win32::Graphics::DirectWrite::*;
+        let mut s = State::default();
+        s.candidate = true;
+        s.community.key = "0.7.7-hash".into();
+        s.community.notes = "更新说明 · emoji 🎉 abc\n".repeat(370);
+        s.community.phase = openme_model::service::CommunityPhase::Downloading;
+        s.community.percent = 53;
+        s.update_dialog = Some(UpdateDialog::new(Action::Service(ServiceAction::Notes)));
+        s.focus = Action::Service(ServiceAction::UpdateClose);
+        let fonts = unsafe {
+            let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            Fonts::new(&factory).unwrap()
+        };
+        for (dpi, dark, contrast) in [(96, false, false), (144, true, false), (192, true, true)] {
+            s.dark = dark;
+            s.contrast = contrast;
+            unsafe { fonts.measure_update(&mut s, 920., dpi).unwrap() }
+            let l = Layout::at_dpi(true, 920., 600., &s, dpi);
+            assert!(l.update_scroll.max > 0.);
+            let t = Tree::build(&l, &s, (1, 1), dpi, true);
+            assert!(t.modal && t.focus.is_some());
+            let body = t
+                .nodes
+                .iter()
+                .find(|n| n.target == Some(Target::UpdateNotes))
+                .unwrap();
+            assert!(body.name.ends_with(&s.community.notes));
+            assert!(body.role.accepts(Op::Set(30)) && !body.role.accepts(Op::Set(-1)));
+            assert!(t.nodes.iter().any(|n| matches!(
+                n.role,
+                Role::Range(Scalar {
+                    value: 53,
+                    readonly: true,
+                    ..
+                })
+            )));
+            assert!(!t
+                .nodes
+                .iter()
+                .any(|n| matches!(n.target, Some(Target::Action(Action::Nav(_))))));
+        }
+    }
+    #[test]
+    fn turbo_disclosure_and_rows_do_not_select_a_saved_preference() {
+        let mut s = State {
+            candidate: true,
+            core_connected: true,
+            integrated: false,
+            native_modes: true,
+            mode: 1,
+            ..Default::default()
+        };
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.turbo_submode.supported = true;
+        s.turbo_submode.saved = Some(openme_model::TurboSubmode::Silent);
+        let owner = Action::TurboMenu;
+        assert_eq!(role(owner, &s), Role::Disclosure(false));
+        let mut m = crate::controls::Flyout::new(owner, &["高能狂暴", "静音狂暴"], 0);
+        m.cursor = None;
+        m.selected = None;
+        s.menu = Some(m);
+        let l = Layout::new(false, 386., 695., &s);
+        let t = Tree::build(&l, &s, (1, 1), 96, true);
+        assert_eq!(t.nodes.len(), 3);
+        assert_eq!(t.nodes[0].role, Role::Disclosure(true));
+        assert_eq!(t.focus, Some(0));
+        for n in &t.nodes[1..] {
+            assert_eq!(n.role, Role::Menu(Some(false)));
+        }
+    }
     #[test]
     fn q70_native_theme_dpi_modal_and_high_contrast() {
         use crate::view::PluginControl::*;
@@ -724,8 +889,21 @@ mod tests {
                 t.nodes
                     .iter()
                     .any(|n| n.key == "gpu/locked-i" && n.target.is_none()),
-                mask != 7
+                mask == 0
             );
+            if mask == 6 {
+                for full in [true, false] {
+                    let t = tree(&s, full);
+                    assert!(!t.nodes.iter().any(|n| n.key == "gpu/locked-i"
+                        || n.target == Some(Target::Action(Action::Gpu(0)))));
+                    for target in [1, 2] {
+                        assert!(t
+                            .nodes
+                            .iter()
+                            .any(|n| n.target == Some(Target::Action(Action::Gpu(target)))));
+                    }
+                }
+            }
         }
     }
     #[test]
@@ -777,6 +955,44 @@ mod tests {
         Tree::build(&l, s, (1, 1), 144, true)
     }
     #[test]
+    fn charge_limit_live_text_follows_battery_without_layout() {
+        let mut s = State {
+            page: Page::Power,
+            candidate: true,
+            limit: Some(1),
+            charge_status: ChargeStatus::Set {
+                percent: 80,
+                confirmed: false,
+            },
+            ..Default::default()
+        };
+        let mut l = Layout::new(true, 920., 600., &s);
+        let mut t = Tree::build(&l, &s, (1, 1), 96, true);
+        let idx = t
+            .nodes
+            .iter()
+            .position(|n| n.key == "live/charge-limit/0")
+            .unwrap();
+        assert_eq!(t.name(idx), "充电上限 80%：已设置");
+        let at = std::time::Instant::now();
+        s.readings.battery = Some(100);
+        s.readings.plugged = Some(true);
+        for plan in 1..=2 {
+            s.readings.charge_trend.observe(
+                s.charge_status,
+                plan,
+                at + std::time::Duration::from_secs(plan * 7),
+                Some(100),
+                Some(true),
+            );
+            assert!(!l.refresh_live(&s).0.is_empty());
+        }
+        t.readings = s.readings.clone();
+        assert_eq!(t.name(idx), "充电上限 80%：已生效");
+        assert_eq!(labels::name(Action::ChangeLimit, &s, true), t.name(idx));
+        assert!(l.refresh_live(&s).0.is_empty());
+    }
+    #[test]
     fn q69_power_uia_geometry() {
         for width in [920., 1180.] {
             for dpi in [96, 144, 192] {
@@ -793,9 +1009,16 @@ mod tests {
                         Some("暂不支持"),
                     ] {
                         s.charge_reason = reason;
-                        s.charge_status = reason.unwrap_or("门控已启用");
+                        s.charge_status =
+                            reason.map_or(ChargeStatus::NoLimit, ChargeStatus::Message);
                         let l = Layout::at_dpi(true, width, 850., &s, dpi);
                         let t = Tree::build(&l, &s, (1, 1), dpi, true);
+                        let idx = t
+                            .nodes
+                            .iter()
+                            .position(|n| n.key == "live/charge-limit/0")
+                            .unwrap();
+                        assert_eq!(t.name(idx), s.charge_status.text(&s.readings));
                         for i in 0..3 {
                             let a = Action::Limit(i);
                             assert_eq!(
@@ -861,6 +1084,8 @@ mod tests {
                             s.details.book.turbo = None;
                         }
                         s.candidate = candidate;
+                        s.native_modes = candidate;
+                        s.custom_slot = candidate;
                         if variant == 2 {
                             s.details.book.items.clear();
                         }
@@ -920,6 +1145,8 @@ mod tests {
         let mut s = State::default();
         s.page = Page::Tuning;
         s.candidate = true;
+        s.native_modes = true;
+        s.custom_slot = true;
         s.details.baseline = Some(openme_model::baseline::TuningBaseline::simulated(
             1,
             Some([130, 130, 200]),
@@ -1235,14 +1462,12 @@ mod tests {
                 .clamp(0., settings.max_scroll);
             let t = tree(&s, true);
             let has = |a| t.nodes.iter().any(|n| n.target == Some(Target::Action(a)));
-            assert_eq!(has(Action::PowerPlans), multi);
+            assert!(has(Action::PowerPlans));
             assert!(has(Action::RefreshPlans));
-            assert_eq!(
-                t.nodes
-                    .iter()
-                    .any(|n| n.key == "OnlyPlan" && n.name.contains(s.details.power.active_name())),
-                !multi
-            );
+            assert!(t.nodes.iter().any(|n| {
+                n.target == Some(Target::Action(Action::PowerPlans))
+                    && n.name.contains(s.details.power.active_name())
+            }));
             s.page = Page::Power;
             s.scroll[1] = 0.;
             let l = Layout::new(true, 1180., 850., &s);
@@ -1534,6 +1759,37 @@ mod tests {
         assert!(!t.nodes.iter().any(|n| n.key == "live/rpm/1"));
         let i = t.nodes.iter().position(|n| n.key == "live/rpm/0").unwrap();
         assert!(t.name(i).starts_with("系统风扇"));
+    }
+    #[test]
+    fn r33_factory_spoken_name_changes_even_when_readings_are_identical() {
+        use openme_model::GpuStatus::*;
+        let mut s = State::default();
+        s.tiles = vec![openme_model::tiles::TileId::Performance]
+            .try_into()
+            .unwrap();
+        s.mode = 2;
+        s.details.prefs.running_gpu = 1;
+        s.switching.status = PanelOnly;
+        s.readings.factory = FactoryTargets {
+            pl1: Some(145),
+            tgp: Some(115),
+        };
+        let mut t = Arc::new(tree(&s, true));
+        let i = t
+            .nodes
+            .iter()
+            .position(|n| n.key == "live/factory/0")
+            .unwrap();
+        let cpu = "原厂目标 PL1: 145 W";
+        let gpu = "原厂目标 PL1: 145 W | TGP: 115 W";
+        assert_eq!(t.name(i), cpu);
+        for (status, before, after) in [(Ready, cpu, gpu), (Unconfirmed, gpu, cpu)] {
+            s.switching.status = status;
+            let (old, discrete) = Tree::refresh_live(&mut t, &s).unwrap();
+            assert_eq!(t.nodes[i].live.unwrap().name(&old, discrete), before);
+            assert_eq!(t.name(i), after);
+            assert!(Tree::refresh_live(&mut t, &s).is_none());
+        }
     }
     #[test]
     fn factory_spoken_name_omits_tgp_only_when_discrete_is_unavailable() {

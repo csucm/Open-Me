@@ -39,6 +39,78 @@ fn cpu_model() -> Option<Arc<str>> {
         .clone()
 }
 
+// One bounded OS topology query, independent of SKU, frequency and thermal
+// sensors. Do not assume SMT or that logical processor numbers are contiguous.
+fn cpu_topology() -> Option<(u16, u16)> {
+    use windows::Win32::System::SystemInformation::*;
+    static VALUE: OnceLock<Option<(u16, u16)>> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        let mut buf = vec![0u64; 8192];
+        let mut bytes = std::mem::size_of_val(buf.as_slice()) as u32;
+        // The aligned, initialized buffer lives for the call. We parse only
+        // complete records within the returned length, never union padding.
+        unsafe {
+            GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                Some(buf.as_mut_ptr().cast()),
+                &mut bytes,
+            )
+            .ok()?;
+        }
+        processor_counts(buf.get(..bytes as usize / 8)?, bytes as usize)
+    })
+}
+
+fn processor_counts(words: &[u64], bytes: usize) -> Option<(u16, u16)> {
+    use windows::Win32::System::SystemInformation::RelationProcessorCore;
+    // Windows x64: 8-byte header, 24-byte PROCESSOR_RELATIONSHIP prefix,
+    // then one 16-byte GROUP_AFFINITY per group. One group per core.
+    if bytes == 0 || bytes != std::mem::size_of_val(words) || words.len() % 6 != 0 {
+        return None;
+    }
+    let mut groups = std::collections::BTreeMap::<u16, u64>::new();
+    let mut logical = 0u16;
+    for row in words.chunks_exact(6) {
+        let group = row[5] as u16;
+        let mask = row[4];
+        let used = groups.entry(group).or_default();
+        if row[0] as u32 != RelationProcessorCore.0 as u32
+            || row[0] >> 32 != 48
+            || row[3] >> 48 != 1
+            || mask == 0
+            || *used & mask != 0
+        {
+            return None;
+        }
+        *used |= mask;
+        logical = logical.checked_add(mask.count_ones() as u16)?;
+    }
+    Some(((words.len() / 6).try_into().ok()?, logical))
+}
+
+#[test]
+fn r30_cpu_topology_handles_groups_smt_and_malformed_records() {
+    let row = |mask, group| [48u64 << 32, 0, 0, 1u64 << 48, mask, group];
+    let mut rows = [row(3, 0), row(8, 0), row(1, 1)].concat();
+    assert_eq!(processor_counts(&rows, 144), Some((3, 4)));
+    assert_eq!(processor_counts(&rows, 143), None);
+    assert_eq!(processor_counts(&rows[..17], 136), None);
+    assert_eq!(processor_counts(&[], 0), None);
+    for (n, v) in [
+        (0, 0),
+        (0, 48u64 << 32 | 1),
+        (3, 0),
+        (3, 2u64 << 48),
+        (4, 0),
+        (10, 2),
+    ] {
+        let saved = rows[n];
+        rows[n] = v;
+        assert_eq!(processor_counts(&rows, 144), None);
+        rows[n] = saved;
+    }
+}
+
 pub(super) fn machine_model() -> Option<String> {
     use windows::{core::w, Win32::System::Registry::*};
     static MODEL: OnceLock<Option<String>> = OnceLock::new();
@@ -316,19 +388,24 @@ impl Adapter {
             profile,
             fans,
             switching,
-            gpu,
+            gpu: _,
             mode,
             prefs,
-            lighting,
-            maintenance,
+            lighting: _,
+            maintenance: _,
             mini: _,
             custom: _,
             hardware: _, // authority does not grant sensor access
             declarative,
             panel_route,
+            panel_read,
+            windows_camera: _,
             panel_mux: _,
-            family_presets: _,
+            native_modes: _,
+            linked_fans_only: _,
+            custom_slot: _,
             mode_pending: _,
+            turbo_submode: _, // Factory submodes never grant access to sensors.
             custom_targets: _,
             book: _,
             power: _,
@@ -360,19 +437,14 @@ impl Adapter {
         } = s;
         old.declarative == *declarative
             && old.panel_route == *panel_route
+            && old.panel_read == *panel_read
             && old.profile == *profile
             && old.fans == *fans
-            && (old.switching == *switching
-                || (old.hardware != s.hardware && {
-                    // Revoking a write grant alone is not a topology change.
-                    let mut revoked = old.switching;
-                    revoked.revoke();
-                    revoked == *switching
-                }))
-            && old.gpu == *gpu
+            // A write grant or staged boot choice does not identify the live
+            // adapter. A new epoch, status or running adapter still retires it.
+            && old.switching.epoch == switching.epoch
+            && old.switching.status == switching.status
             && old.prefs.running_gpu == prefs.running_gpu
-            && old.lighting == *lighting
-            && old.maintenance == *maintenance
             && ((old.mode <= 3 && *mode <= 3) || (old.mode_unknown() && old.mode == *mode))
     }
     // An asynchronous plan acknowledgement may include a display revision.
@@ -471,7 +543,10 @@ impl Adapter {
             self.last_watts = None;
         }
         if !f.has(Demand::FACTORY) {
-            self.factory = Default::default();
+            self.factory.tgp = None;
+            if !f.has(Demand::CPU_PL1) {
+                self.factory.pl1 = None;
+            }
         }
         if !f.has(Demand::GPU_FIELDS | Demand::FACTORY) {
             self.sleep = SleepHistory::default();
@@ -489,6 +564,7 @@ impl Adapter {
         }
         if !f.has(Demand::CPU_METRICS) {
             r.models[0] = None;
+            r.cpu_topology = None;
             r.mhz[0] = None;
             r.watts[0] = None;
             r.usage[0] = None;
@@ -513,10 +589,14 @@ impl Adapter {
         }
         if !f.has(Demand::BATTERY) {
             r.battery = None;
+            r.charge_trend = Default::default();
             r.plugged = None;
         }
         if !f.has(Demand::FACTORY) {
-            r.factory = Default::default();
+            r.factory.tgp = None;
+            if !f.has(Demand::CPU_PL1) {
+                r.factory.pl1 = None;
+            }
         }
     }
     // Two immediate theme changes can land in the same GetSystemTimes
@@ -616,6 +696,7 @@ impl Adapter {
         }
         let v = b.values;
         let e = Supplement {
+            integrated_ready: fresh_board && v.integrated_ready,
             grant: *g,
             at: g.confirmed_at,
             epoch: b.epoch,
@@ -690,11 +771,17 @@ impl Adapter {
             ],
             temp: r.temp,
             cpu_temp_thermal_zone: r.cpu_temp_thermal_zone,
+            cpu_topology: a
+                .fields
+                .has(Demand::CPU_METRICS)
+                .then(cpu_topology)
+                .flatten(),
             rpm: r.rpm,
             usage,
             watts,
             mhz: r.mhz,
             battery: r.battery,
+            charge_trend: Default::default(),
             plugged: r.plugged,
             memory,
             factory: self.factory,
@@ -800,12 +887,14 @@ fn renewal_retains_only_continuously_visible_fields() {
         models: [Some("CPU".into()), Some("GPU".into())],
         temp: [Some(55), Some(46)],
         cpu_temp_thermal_zone: true,
+        cpu_topology: Some((16, 24)),
         rpm: [Some(1200), Some(1201)],
         usage: [Some(44), Some(60)],
         watts: [Some(24), Some(54)],
         mhz: [Some(3000); 3],
         memory: GpuMemory::Measured { used: 1, limit: 2 },
         battery: Some(71),
+        charge_trend: Default::default(),
         plugged: Some(true),
         gpu_display: GpuDisplay::Live,
         factory: ad.factory,
@@ -927,7 +1016,8 @@ fn renewal_rejects_expired_or_different_context() {
         }
         assert_eq!(
             ad.continuity(&next, l, Target::Full, a, start),
-            matches!(change, 0 | 5 | 6 | 7 | 8 | 9 | 10)
+            matches!(change, 0 | 5..=12),
+            "change {change}"
         );
         assert!(!ad.valid_frame(&next));
         if change == 0 {

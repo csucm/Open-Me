@@ -73,6 +73,13 @@ impl App {
         };
         self.state.keyboard = true;
         self.state.hover = None;
+        if target==Control::UpdateNotes{
+            if let (Some(d),Op::Set(y))=(&mut self.state.update_dialog,op){
+                d.scroll=(y as f32).clamp(0.,self.layouts[i].update_scroll.max);
+                return self.render(i);
+            }
+            return Ok(())
+        }
         if let Control::Row(owner, index) = target {
             let Some(menu) = self.state.menu.as_mut().filter(|m| {
                 m.owner == owner && (m.enabled(index) || m.rate_pages().contains(&index))
@@ -89,6 +96,16 @@ impl App {
         let Control::Action(a) = target else {
             return Ok(());
         };
+        if a == Action::TurboMenu && self.state.menu.as_ref().is_some_and(|m| m.owner == a) {
+            if matches!(op, Op::Invoke) {
+                return self.choose(None).await;
+            }
+            if let Some(m) = self.state.menu.as_mut() {
+                m.cursor = None;
+            }
+            let _ = SetFocus(hwnd);
+            return self.render(i);
+        }
         if matches!(op, Op::Invoke) {
             if self.state.details.ceiling_edit.is_some() {
                 return self.ceiling_press(a, None).await;

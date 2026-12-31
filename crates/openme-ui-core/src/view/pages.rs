@@ -8,7 +8,7 @@ mod power;
 pub use plugins::PluginControl;
 mod service;
 use openme_model::service::{Maintenance, Options, Scenario, UpdateView};
-pub use service::{DataDialog, ServiceAction};
+pub use service::{DataDialog, ServiceAction, UpdateDialog, UpdateScroll};
 mod tuning;
 use super::*;
 use display_color::ColorLayout;
@@ -90,11 +90,7 @@ impl Page {
                 "显卡与屏幕",
                 "显示模式、内置屏与色彩，各归其位。",
             ),
-            Self::Power => (
-                "power",
-                "电源与电池",
-                "电量是当前状态，充电上限是长期策略。",
-            ),
+            Self::Power => ("power", "电源与电池", "调低充电上限后，电池不会主动放电。"),
             Self::Devices => ("keyboard", "灯光与设备", "预览灯效，调整亮度与颜色。"),
             Self::Sleep => (
                 "awake",
@@ -276,19 +272,10 @@ impl Action {
             Action::Knob(Knob::Tune(4..=7)) if !s.tuning_access().discrete => return None,
             Action::Knob(Knob::Tune(i @ 4..=5)) if s.candidate => {
                 let g = d.baseline?.sample.ok()?.editor_gpu()?;
-                let range = if i == 4 {
-                    let lo = i32::from(g.floor).max(35);
-                    let hi = i32::from(g.base_max).min(115);
-                    if lo >= hi || !g.configurable_base {
-                        return None;
-                    }
-                    Range(lo, hi, 1)
-                } else {
-                    if g.boost_max <= 5 {
-                        return None;
-                    }
-                    Range(5, i32::from(g.boost_max).min(25), 1)
-                };
+                let range = g.bounds(i)?;
+                if range.0 == range.1 {
+                    return None;
+                }
                 (d.tuning_draft.values[i], range)
             }
             Action::Knob(Knob::Tune(i)) if i < 3 => {
@@ -331,7 +318,9 @@ impl Ui<'_> {
             self.text(title, b(x + 50., 58., w - 50., 40.), 3, c.text, 0);
             let card = b(x, 120., w, 112.);
             self.panel(card, 12., c.card, Some(c.edge));
-            let note = if s.panel_wmi {
+            let note = if !s.panel_note.is_empty() {
+                s.panel_note.as_str()
+            } else if s.panel_wmi {
                 match page {
                     Page::Devices => "未读到可控制的键盘背光。可从托盘重新读取并接管。",
                     Page::Tuning => {
@@ -372,8 +361,8 @@ impl Ui<'_> {
             _ if back.is_some() => 165.,
             _ => 132.,
         };
-        let warning =
-            (page == Page::Tuning).then(|| tuning::note_layout(w - TUNING_NOTICE_CHROME_W, d));
+        let warning = (page == Page::Tuning && !s.tuning_read_only())
+            .then(|| tuning::note_layout(w - TUNING_NOTICE_CHROME_W, d));
         self.l.footer = warning.map_or(0., |note| 68. + note.height);
         let bottom = match page {
             Page::Display => 20.,
@@ -402,6 +391,7 @@ impl Ui<'_> {
                     lighting.empty_height()
                 }
             }
+            Page::Tuning if s.tuning_read_only() => 248.,
             Page::Tuning if s.candidate && d.book.turbo.is_none() => 98.,
             Page::Tuning if d.book.items.is_empty() => 172.,
             Page::Tuning => tune.height(),
@@ -423,7 +413,9 @@ impl Ui<'_> {
             self.text(label, b(x + 22., top, link.w - 22., 32.), 1, self.c.text, 0);
         }
         let (id, title, note) = page.header();
-        let note = if s.candidate && page == Page::Tuning {
+        let note = if page == Page::Tuning && s.tuning_read_only() {
+            "仅显示设备读回的参数，重新读取不会切换档位。"
+        } else if s.candidate && page == Page::Tuning {
             "编辑后保存方案，点击「应用」让参数生效。"
         } else {
             note
@@ -448,7 +440,7 @@ impl Ui<'_> {
             note
         };
         self.icon(id, x, y - 66., 40., false, true);
-        let badge = !s.candidate || s.declarative;
+        let badge = !s.candidate || (s.declarative && !s.panel_wmi);
         let space = if badge { 115. } else { 0. };
         self.text(
             title,
@@ -468,9 +460,7 @@ impl Ui<'_> {
             let rect = b(x + w - 96., y - 63., 96., 28.);
             self.panel(rect, 14., c.tint, None);
             self.text(
-                if s.panel_wmi {
-                    "设备控制"
-                } else if s.declarative {
+                if s.declarative {
                     "基础面板"
                 } else {
                     "隔离模拟"

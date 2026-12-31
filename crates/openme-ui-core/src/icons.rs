@@ -123,6 +123,28 @@ impl Icons {
             |pixels| rt.CreateBitmapFromWicBitmap(pixels, None),
         )
     }
+    pub unsafe fn draw_mask(
+        &self,
+        rt: &ID2D1RenderTarget,
+        key: &str,
+        dst: &D2D_RECT_F,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        if let Some(image) = self.bitmaps.get(key) {
+            // Direct2D requires aliased geometry during FillOpacityMask. The
+            // antialiased contour comes from the mask's own alpha channel.
+            let previous = rt.GetAntialiasMode();
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            rt.FillOpacityMask(
+                image,
+                brush,
+                D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
+                Some(dst),
+                None,
+            );
+            rt.SetAntialiasMode(previous);
+        }
+    }
     pub unsafe fn draw(&self, rt: &ID2D1RenderTarget, key: &str, dst: &D2D_RECT_F) {
         if let Some(image) = self.bitmaps.get(key) {
             rt.DrawBitmap(

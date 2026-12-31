@@ -298,7 +298,24 @@ pub async fn sampling(
         .session
         .snapshot()
         .permission(plan.target, plan.fields, plan.id);
+    #[cfg(feature = "candidate")]
+    let before = client.session.snapshot().switching;
     let (ack, extra) = match request(client, Wire::SamplingPlan(plan)).await? {
+        #[cfg(feature = "candidate")]
+        Wire::PlanAck(a) if plan.fields.0 != 0 => {
+            let now = client.session.snapshot();
+            if before.status == GpuStatus::PanelOnly
+                && now.switching.status == GpuStatus::Unconfirmed
+                && now.switching.epoch > before.epoch
+                && plan.revision < now.revision
+                && expected.fields == plan.fields
+                && now.permission(plan.target, plan.fields, plan.id).fields != plan.fields
+                && a == now.permission(plan.target, Demand::default(), plan.id)
+            {
+                return Ok((a, None));
+            }
+            return Err("unexpected sampling withdrawal");
+        }
         #[cfg(feature = "candidate")]
         Wire::Board(b) => {
             let snapshot = client.session.snapshot();

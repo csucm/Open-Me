@@ -1,6 +1,24 @@
 # Open-Me 版本记录
 
-[下载最新版本](https://github.com/csucm/Open-Me/releases/latest) · [使用指南](docs/README.md) · [0.7.5 界面预览](docs/previews/open-me-0.7.5/README.md)
+[下载最新版本](https://github.com/csucm/Open-Me/releases/latest) · [使用指南](docs/README.md) · [界面预览](docs/previews/open-me-0.7.5/README.md)
+
+## [0.7.7](https://github.com/csucm/Open-Me/releases/tag/v0.7.7) · 2026-12-31
+
+Open-Me 0.7.7 重写了纯 Rust 独立更新器与可滚动更新窗口（安装包进一步缩小至约 4.99 MiB），重构了现代同方原厂模式、自定义调校、电池限充与关机保护，并修复了多机型显卡切换、实体按键、开机自启与界面排版问题。
+
+- 重写独立更新器与原生可滚动更新弹窗，支持镜像加速回退、下载进度条与「跳过此版本」。
+- 重构现代同方原厂三档切换与自定义调校全链路：修复自定义应用反复被拒，支持自定义态就地修改重应用，扩展双风扇自定义曲线与 RTX 30 / 40 / 50 系显卡功耗和频偏调节。
+- 修复电池限充切换 60% / 80% 触发均衡与办公灯色互换、切回 100% 报错滞留 60% 以及关机断电前性能灯变绿的问题；优化充电上限状态显示，并增强「离电高性能」对 Windows 电池电源策略的同步优化与还原。
+- 优化三模/双模显卡切换适配与 50 系狂暴子模式识别，修复打开面板时实体模式键无响应、冷开机自启超时或托盘图标缺失、总览 TGP 刷新不及时与监控项互相屏蔽的问题。
+- 修复底部提示条居中偏移与小面板显卡待重启长文案裁切，升级脱敏诊断报告默认导出 `.json` 格式。
+
+详细内容见 [0.7.7 更新日志](docs/releases/0.7.7.md) 和 [GitHub 发布页](https://github.com/csucm/Open-Me/releases/tag/v0.7.7)。
+
+## [0.7.6](https://github.com/csucm/Open-Me/releases/tag/v0.7.6) · 2026-12-29
+
+Open-Me 0.7.6 重点推进多机型通用能力适配与硬件解耦，告别按机型名逐台加白名单，新增 50 系狂暴子模式、通用内置摄像头控制与全量脱敏诊断导出，并大幅精简安装包体积至约 6.33 MiB。
+
+详细内容见 [0.7.6 更新日志](docs/releases/0.7.6.md) 和 [GitHub 发布页](https://github.com/csucm/Open-Me/releases/tag/v0.7.6)。
 
 ## [0.7.5](https://github.com/csucm/Open-Me/releases/tag/v0.7.5) · 2026-12-27
 

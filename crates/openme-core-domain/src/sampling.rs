@@ -3,18 +3,16 @@ use super::*;
 pub(crate) struct Registration {
     pub last: u64,
     pub active: Option<u64>,
+    // Last legal field sets immediately before an asynchronous panel withdrawal.
+    pub withdrawn: Option<(Revision, [Demand; 2])>,
 }
 impl<B: Backend> Core<B> {
     /// Resident-only read, independent of the UI registration and plan IDs.
-    pub fn tray_board(&mut self, fans: bool) -> Checked<BoardValues> {
-        if !self.snapshot.options.resident.live
-            || (!self.snapshot.switching.status.confirmed()
-                && !self.snapshot.panel_route.is_some_and(|r| r.wmi()))
-        {
+    pub fn tray_board(&mut self) -> Checked<BoardValues> {
+        if !self.snapshot.tray_cpu_available() {
             return Err("tray telemetry unavailable");
         }
-        let fields = Demand(Demand::CPU_TEMP | if fans { Demand::SECOND_FAN } else { 0 });
-        self.backend.board(&self.snapshot, fields)
+        self.backend.board(&self.snapshot, Demand(Demand::CPU_TEMP))
     }
     pub fn sampling(&self) -> Option<(SessionGeneration, u64)> {
         self.plans.active.map(|id| (self.lease.generation, id))
@@ -33,7 +31,17 @@ impl<B: Backend> Core<B> {
     }
     pub fn plan(&mut self, lease: OperationLease, p: SamplingPlan) -> DomainResult<PlanAck> {
         let s = self.current();
-        let ack = s.permission(p.target, p.fields, p.id);
+        let mut ack = s.permission(p.target, p.fields, p.id);
+        // A plan already in the pipe may cross a display notification. Retire
+        // that registration without reading any sensors. Never trim or accept
+        // an overbroad request against the current snapshot.
+        let crossed = ack.fields != p.fields
+            && self.display_race(p.revision)
+            && s.switching.status == openme_protocol::GpuStatus::Unconfirmed
+            && self.plans.withdrawn.is_some_and(|(last, allowed)| {
+                p.revision <= last
+                    && p.fields.0 & !allowed[usize::from(p.target == Target::Full)].0 == 0
+            });
         if self.barrier.closed
             || self.barrier.draining.is_some()
             || lease != self.lease
@@ -41,13 +49,17 @@ impl<B: Backend> Core<B> {
             || p.previous != self.plans.active
             || !self.plan_revision(p.revision)
             || p.profile != s.profile
-            || ack.fields != p.fields
+            || (ack.fields != p.fields && !crossed)
             || (p.fields.0 == 0 && p.previous.is_none())
         {
             return Err(DomainError::Peer("invalid sampling transition"));
         }
+        if crossed {
+            ack = s.permission(p.target, Demand::default(), p.id);
+        }
+        self.plans.withdrawn = None;
         self.plans.last = p.id;
-        self.plans.active = (p.fields.0 != 0).then_some(p.id);
+        self.plans.active = (ack.fields.0 != 0).then_some(p.id);
         Ok(ack)
     }
     pub fn drain_sampling(

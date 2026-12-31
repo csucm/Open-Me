@@ -113,15 +113,7 @@ impl Ui<'_> {
             );
             return;
         }
-        if s.mode == openme_model::MODE_UNKNOWN && !s.integrated {
-            self.text(
-                "性能档位未知，暂无法切换显卡",
-                b(r.x + 150., r.y + 11., r.w - 168., 32.),
-                0,
-                c.muted,
-                2,
-            );
-        } else if let Some(enabled) = s.soft_lock() {
+        if let Some(enabled) = s.soft_lock() {
             let (hint, button, action) = if enabled {
                 ("已手动解锁纯核显（高风险）", "恢复锁定", Action::IgpuRelock)
             } else {
@@ -215,10 +207,19 @@ impl Ui<'_> {
                 false,
             );
         } else {
-            let unit = (r.w - 36. - 2. * 12.) / 3.;
-            for (i, (icon, lines)) in MODES.into_iter().enumerate() {
+            let targets = s.switching.visible_targets();
+            let count = targets.len() as f32;
+            let third = (r.w - 36. - 2. * 12.) / 3.;
+            let unit = if count == 2. {
+                third.max(264.).min((r.w - 48.) / 2.)
+            } else {
+                third
+            };
+            let left = r.x + (r.w - unit * count - 12. * (count - 1.)) / 2.;
+            for (column, i) in targets.enumerate() {
+                let (icon, lines) = MODES[i];
                 let card = b(
-                    r.x + 18. + i as f32 * (unit + 12.),
+                    left + column as f32 * (unit + 12.),
                     r.y + HEADER,
                     unit,
                     132.,
@@ -227,7 +228,9 @@ impl Ui<'_> {
                 self.button(
                     Action::Gpu(i),
                     card,
-                    s.gpu == i && s.switching.status.confirmed(),
+                    s.gpu == i
+                        && s.switching.status.confirmed()
+                        && s.switching.status != openme_model::GpuStatus::RunningOnly,
                 );
                 if !enabled && !self.artwork {
                     self.l.descriptions.push((
@@ -268,25 +271,50 @@ impl Ui<'_> {
             }
         }
         let run = s.details.prefs.running_gpu;
-        let mut status = format!("当前运行：{}", GPU[run]);
-        if !s.switching.status.confirmed() {
-            status = if s.switching.status == openme_model::GpuStatus::BalanceFailed {
+        let mut detail = None;
+        let status = if !s.switching.status.confirmed() {
+            if s.switching.status == openme_model::GpuStatus::PanelOnly {
+                "内屏由 NVIDIA 驱动，切换模式未确认，仅监测"
+            } else if s.switching.status == openme_model::GpuStatus::BalanceFailed {
                 "独显已关闭，均衡未确认，请手动选择均衡"
             } else {
                 "显卡状态待确认，请刷新状态"
             }
-            .into();
-        } else if run != s.gpu {
-            status.push_str(&format!("  ·  目标：{}  ·  待重启", GPU[s.gpu]));
-        }
+            .into()
+        } else {
+            if s.switching.status == openme_model::GpuStatus::RunningOnly {
+                detail = Some("·  启动项未确认".to_owned());
+            } else if run != s.gpu {
+                detail = Some(format!("·  目标：{}  ·  待重启", GPU[s.gpu]));
+            }
+            format!("当前运行：{}", GPU[run])
+        };
         let y = r.y + r.h - 48.;
         let area = b(r.x + 18., y, r.w - 150., 34.);
         if s.candidate && !self.artwork {
-            self.l
-                .descriptions
-                .push(("gpu/status", area, status.clone()));
+            let spoken = match &detail {
+                Some(note) => format!("{status}  {note}"),
+                None => status.clone(),
+            };
+            self.l.descriptions.push(("gpu/status", area, spoken));
         }
-        self.text(status, area, 0, c.muted, 0);
+        // Keep the CJK run independent of the optional Latin separators:
+        // DirectWrite centers each line using the metrics of all its fonts.
+        let width = if s.switching.status.confirmed() {
+            116.
+        } else {
+            area.w
+        };
+        self.text(status, b(area.x, y, width, area.h), 0, c.muted, 0);
+        if let Some(note) = detail {
+            self.text(
+                note,
+                b(area.x + width, y, area.w - width, area.h),
+                0,
+                c.muted,
+                0,
+            );
+        }
         self.pill(
             Action::ReadGpu,
             b(r.x + r.w - 106., y, 88., 34.),

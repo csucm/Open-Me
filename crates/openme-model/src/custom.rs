@@ -14,7 +14,7 @@ pub struct CustomTargets {
 impl CustomTargets {
     pub fn valid(&self) -> bool {
         self.pl1.is_none_or(|w| (15..=235).contains(&w))
-            && self.tgp.is_none_or(|w| matches!(w, 115 | 120..=140))
+            && self.tgp.is_none_or(|w| (35..=210).contains(&w))
             && self
                 .matched_name
                 .as_ref()
@@ -112,11 +112,14 @@ pub enum GpuStatus {
     Ready,
     Balanced,
     Unconfirmed,
+    RunningOnly,
     BalanceFailed,
+    /// A stable NVIDIA-driven internal panel, without a verified MUX mode.
+    PanelOnly,
 }
 impl GpuStatus {
     pub fn confirmed(self) -> bool {
-        matches!(self, Self::Ready | Self::Balanced)
+        matches!(self, Self::Ready | Self::Balanced | Self::RunningOnly)
     }
 }
 
@@ -143,6 +146,7 @@ impl GpuSwitch {
     }
     pub fn permits(self, target: usize) -> bool {
         self.status.confirmed()
+            && self.status != GpuStatus::RunningOnly
             && target < 3
             && (target != 0 || !matches!(self.igpu_lock, IgpuLock::Hard | IgpuLock::SoftLocked))
             && self.writable & !7 == 0
@@ -164,7 +168,11 @@ impl GpuSwitch {
     pub fn grants(self) -> Self {
         Self {
             epoch: 0,
-            status: GpuStatus::Ready,
+            status: if matches!(self.status, GpuStatus::RunningOnly | GpuStatus::PanelOnly) {
+                self.status
+            } else {
+                GpuStatus::Ready
+            },
             ..self
         }
     }
@@ -187,11 +195,19 @@ impl GpuSwitch {
     }
     pub fn candidate_valid(self, selected: usize, running: usize) -> bool {
         selected < 3
+            && (self.status != GpuStatus::PanelOnly
+                || (selected == 0 && running == 0 && self.writable == 0))
+            && (self.status != GpuStatus::RunningOnly
+                || (self.writable == 0 && selected == running))
             && running < 3
             && self.valid_grant()
             && (self.writable == 0
                 || (self.status.confirmed()
                     && (self.igpu_lock != IgpuLock::Hard || (selected != 0 && running != 0))))
+    }
+    /// Keep the protocol indices when the firmware exposes only two targets.
+    pub fn visible_targets(self) -> std::ops::Range<usize> {
+        usize::from(self.igpu_lock == IgpuLock::Hard)..3
     }
     pub fn candidate_target(self, target: usize) -> bool {
         self.valid_grant() && self.permits(target)
@@ -211,7 +227,12 @@ impl GpuSwitch {
         running < 3 && target < 3 && self.paths & (1 << (3 * running + target)) != 0
     }
     pub fn valid(self, integrated: bool) -> bool {
-        self.writable & !7 == 0
+        (!matches!(self.status, GpuStatus::RunningOnly | GpuStatus::PanelOnly)
+            || (self.writable == 0
+                && self.paths == 0
+                && self.igpu_lock == IgpuLock::None
+                && !self.soft_hot))
+            && self.writable & !7 == 0
             && ((self.igpu_lock == IgpuLock::None && !self.soft_hot) || self.valid_grant())
             && self.paths & !Self::ALL == 0
             && (!integrated || self == Self::default())

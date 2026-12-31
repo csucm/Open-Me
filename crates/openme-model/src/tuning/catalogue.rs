@@ -137,8 +137,8 @@ impl TuneBook {
                 max
             };
             let boost = i32::from(g.boost_max);
-            t.values[4] = base.clamp(35, 115);
-            t.values[5] = if i == 0 { boost.min(10) } else { boost.min(25) };
+            t.values[4] = base.clamp(35, 175);
+            t.values[5] = if i == 0 { boost.min(10) } else { boost.min(35) };
         }
         // An unavailable GPU must never make the current edited row a
         // factory template. Access-specific merging belongs to the caller.

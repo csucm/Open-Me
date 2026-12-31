@@ -14,12 +14,55 @@ pub(super) struct Grant {
     kind: Cpu,
     unlocked: bool,
     name: &'static str,
-    size: usize,
+    pub(super) size: usize,
     ap: u8,
     support: u8,
     state: u8,
+    // Exact observations for the two-mode UniWill firmware. These aren't
+    // valid runtime selectors and must never enable a hot path.
+    cold_pair: Option<(Option<u64>, Option<u64>)>,
 }
 impl Grant {
+    pub(super) fn for_device(
+        id: &SystemInfoSnapshot,
+        control: [u8; 4],
+        name: &'static str,
+        h: Header,
+        support: Option<u64>,
+        state: Option<u64>,
+        panel: &Topology,
+    ) -> Option<Self> {
+        let kind = cpu(&id.cpu_name)?;
+        // Called only after live native-EC and dual topology observations.
+        // AP=0 gives no generation evidence. Restrict it to two independently
+        // decoded cold targets; an absent ACPI result stays absent at recheck.
+        if !hardware_adapter::board::family::accepts_presets(id, control, h.size) {
+            return None;
+        }
+        let selected = decode(kind, h)?;
+        let running = observed_route(panel, kind, support, state, true, Some(selected))?;
+        if h.ap != Some(0) {
+            return Self::new(kind, name, h, support, state);
+        }
+        if name != "UniWillVariable"
+            || acpi_pair(support, state).is_some()
+            || selected == Route::Integrated
+            || running == Route::Integrated
+        {
+            return None;
+        }
+        Some(Self {
+            kind,
+            name,
+            size: h.size,
+            ap: 0,
+            unlocked: false,
+            support: 0,
+            state: 0,
+            cold_pair: Some((support, state)),
+        })
+    }
+
     pub(super) fn new(
         kind: Cpu,
         name: &'static str,
@@ -27,7 +70,7 @@ impl Grant {
         support: Option<u64>,
         state: Option<u64>,
     ) -> Option<Self> {
-        let (support, state) = acpi_pair(support, state)?;
+        let (support, state) = acpi_pair(support, state).unwrap_or_default();
         if !matches!(name, "OemMagicVariable" | "UniWillVariable") || !h.known_ap() {
             return None;
         }
@@ -40,13 +83,14 @@ impl Grant {
             ap: h.ap?,
             support,
             state,
+            cold_pair: None,
         })
     }
-    fn capabilities(self) -> GpuSwitch {
-        if self.kind == Cpu::Dual {
+    pub(super) fn capabilities(self) -> GpuSwitch {
+        if self.kind == Cpu::Dual && self.cold_pair.is_none() {
             return GpuSwitch::soft(self.unlocked, self.support == 0x55);
         }
-        let writable = if self.kind.integrated() {
+        let writable = if self.kind.integrated() && self.cold_pair.is_none() {
             7
         } else {
             GpuSwitch::COLD_HD
@@ -58,7 +102,7 @@ impl Grant {
         };
         GpuSwitch {
             writable,
-            igpu_lock: if self.kind.integrated() {
+            igpu_lock: if writable == 7 {
                 IgpuLock::None
             } else {
                 IgpuLock::Hard
@@ -73,7 +117,7 @@ impl Grant {
 }
 
 pub(super) struct Permission {
-    grant: Grant,
+    pub(super) grant: Grant,
     observed: Instant,
     pub(super) stale: bool,
     topology: Topology,
@@ -81,11 +125,15 @@ pub(super) struct Permission {
 }
 impl Permission {
     pub(super) fn restore(&mut self, read: impl FnOnce() -> bool) -> bool {
-        self.grant.unlocked = self.grant.kind == Cpu::Dual && read();
+        self.grant.unlocked =
+            self.grant.kind == Cpu::Dual && self.grant.cold_pair.is_none() && read();
         self.grant.unlocked
     }
     pub(super) fn persist(&mut self, enable: bool, save: impl FnOnce() -> bool) -> Save {
-        if self.grant.kind != Cpu::Dual || self.grant.unlocked == enable {
+        if self.grant.kind != Cpu::Dual
+            || self.grant.cold_pair.is_some()
+            || self.grant.unlocked == enable
+        {
             return Save::Blocked;
         }
         if !save() {
@@ -107,6 +155,23 @@ impl Permission {
             running,
         }
     }
+    // A tuning check cannot promote a panel-only observation to a route.
+    pub(super) fn confirms_shared_panel(
+        &self,
+        panel: &Topology,
+        support: Option<u64>,
+        state: Option<u64>,
+    ) -> bool {
+        !self.stale
+            && self.running == Route::Discrete
+            && self.topology.stable_route(panel)
+            && self
+                .grant
+                .cold_pair
+                .is_none_or(|pair| pair == (support, state))
+            && acpi_pair(support, state).unwrap_or_default()
+                == (self.grant.support, self.grant.state)
+    }
     // Age controls the cost of admission, never the lifetime of the UI grant.
     fn verify(
         &mut self,
@@ -125,11 +190,19 @@ impl Permission {
         if !ready() {
             return Err("cancelled_or_budget");
         }
+        if actual.nvidia_with_peer() && !actual.stable_route(&self.topology) {
+            return Err("topology_changed");
+        }
         if actual.consistent(&self.topology) {
             // Both cold state bytes can resolve to Integrated on the same PCI topology.
             // Verify the exact pair before leaving that route, even with a fresh sample.
             let cold_exit = run == Route::Integrated && self.grant.support == 0xaa;
-            if !cold_exit && !self.stale && self.observed.elapsed() < FRESH {
+            if self.grant.support != 0
+                && !actual.nvidia_with_peer()
+                && !cold_exit
+                && !self.stale
+                && self.observed.elapsed() < FRESH
+            {
                 return Ok(false);
             }
         } else if actual.nv != self.topology.nv
@@ -141,6 +214,28 @@ impl Permission {
             )
         {
             return Err("topology_changed");
+        }
+        if self.grant.support == 0 {
+            if !ready() || !matches!(actual.source, Source::Physical(_)) {
+                return Err("topology_changed");
+            }
+            let support = query(SUPPORT);
+            if !ready() {
+                return Err("cancelled_or_budget");
+            }
+            let state = query(STATE);
+            if !ready()
+                || self
+                    .grant
+                    .cold_pair
+                    .is_some_and(|(a, b)| support != a || state != b)
+                || !actual.stable_route(&recheck()?)
+                || resolve(actual, self.grant.kind, support, state, true) != Some(run)
+            {
+                return Err("running_mismatch");
+            }
+            *self = Self::new(actual.clone(), run, self.grant);
+            return Ok(true);
         }
         // Bound each query separately. A single slow query can exhaust the reserve.
         let mut check = |code, expected| {
@@ -157,7 +252,7 @@ impl Permission {
             return Err("cancelled_or_budget");
         }
         let after = recheck()?;
-        if !actual.consistent(&after) {
+        if !actual.stable_route(&after) {
             return Err("topology_changed");
         }
         if !ready() {
@@ -239,7 +334,9 @@ fn commit(
     end: Instant,
     trace: &mut Trace,
 ) -> Option<Route> {
-    if !g.capabilities().candidate_target(target) {
+    if !g.capabilities().candidate_target(target)
+        || (g.cold_pair.is_some() && !matches!(expected, 1 | 2))
+    {
         return None;
     }
     let (_, old) = g.kind.observed_raw(expected)?;
@@ -252,7 +349,7 @@ fn commit(
         return None;
     }
     let mut bytes = buffer(io, g)?;
-    if bytes[98] != old {
+    if bytes[98] != old || (g.cold_pair.is_some() && buffer(io, g)? != bytes) {
         return None;
     }
     let reserve = if old != new && g.capabilities().paths != 0 && target != 2 {
@@ -327,7 +424,7 @@ fn finish(
         .capabilities()
         .hot(proof.running as usize, selected as usize)
     {
-        return (io.devices().ok()?.consistent(&proof.topology) && Instant::now() < end)
+        return (io.devices().ok()?.stable_route(&proof.topology) && Instant::now() < end)
             .then_some(());
     }
     if gate.0.load(Ordering::Acquire) == 1 {
@@ -377,7 +474,7 @@ pub(super) fn run(
     let mut reason = "identity_or_permission";
     let value = (|| {
         let id = probe::identity();
-        if identity.fans != FanTopology::Dual
+        if !modern(&id, identity.control, proof.grant.size)
             || cpu(&id.cpu_name) != Some(proof.grant.kind)
             || identity.key != Identity::new(&id, identity.control, identity.fans).key
             || !probe::still_native(identity.control)
@@ -422,7 +519,7 @@ pub(super) fn run(
             .as_secs()
             .checked_sub(unsafe { GetTickCount64() } / 1000)?;
         Some(Reading {
-            selected,
+            selected: Some(selected),
             running: proof.running,
             size: proof.grant.size,
             boot,
@@ -502,6 +599,9 @@ mod tests {
                 };
             }
             assert_eq!(name, self.name);
+            if self.fault == "second-image" && self.reads == 4 {
+                self.bytes[150] ^= 1;
+            }
             if self.fault == "cancel" {
                 self.gate.cancel()
             }
@@ -549,6 +649,347 @@ mod tests {
             },
             nv: Some(nv),
             ..Default::default()
+        }
+    }
+
+    fn gm6_sample() -> (SystemInfoSnapshot, Topology, Header) {
+        let id = SystemInfoSnapshot {
+            board_model: "GM6XG0X".into(),
+            system_product: "Jiaolong16S Series GM6XG0X".into(),
+            bios_version: "N.1.25A09".into(),
+            cpu_name: "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics".into(),
+            ..Default::default()
+        };
+        let mut t = discrete(false);
+        t.other = Some(r"PCI\VEN_1002&DEV_15BF".into());
+        t.source = Source::Physical(t.other.clone().unwrap());
+        t.virtual_count = 2;
+        t.d = Some(0);
+        (
+            id,
+            t,
+            Header {
+                size: 180,
+                ap: Some(0),
+                raw: Some(0),
+            },
+        )
+    }
+
+    #[test]
+    fn r31_gm6_hybrid_and_discrete_are_cold_only() {
+        let (id, hybrid, h) = gm6_sample();
+        // The report records only the high-byte flag and low byte. Use
+        // synthetic upper bits, never interpret the pair as hot support.
+        let invalid = Some(0x14c);
+        let shared = Topology {
+            source: Source::Physical(hybrid.nv.clone().unwrap()),
+            ..hybrid.clone()
+        };
+        for (id, control) in [
+            (id.clone(), [16, 12, 161, 148]),
+            (
+                SystemInfoSnapshot {
+                    cpu_name: "AMD Ryzen 9 7940HS".into(),
+                    bios_version: "N.1.21MRO08".into(),
+                    ..id
+                },
+                [16, 7, 161, 151],
+            ),
+        ] {
+            for (panel, run, raw, expected, target, result) in [
+                (shared.clone(), Route::Discrete, 1, 2, 1, Route::Hybrid),
+                (hybrid.clone(), Route::Hybrid, 0, 1, 2, Route::Discrete),
+                (discrete(true), Route::Discrete, 1, 2, 1, Route::Hybrid),
+                (hybrid.clone(), Route::Hybrid, 1, 2, 1, Route::Hybrid),
+            ] {
+                assert_eq!(resolve(&panel, Cpu::Amd, invalid, invalid, true), Some(run));
+                let g = Grant::for_device(
+                    &id,
+                    control,
+                    "UniWillVariable",
+                    Header {
+                        raw: Some(raw),
+                        ..h
+                    },
+                    invalid,
+                    invalid,
+                    &panel,
+                )
+                .expect("a verified two-mode panel must offer cold switching");
+                let caps = g.capabilities();
+                assert_eq!(
+                    (caps.writable, caps.igpu_lock, caps.paths),
+                    (6, IgpuLock::Hard, 0)
+                );
+                assert!(caps.candidate_valid(expected, run as usize));
+                let mut proof = Permission::new(panel.clone(), run, g);
+                assert!(!proof.restore(|| true));
+                let mut fw = Fake::new(raw, "ok");
+                fw.bytes[67] = 0;
+                let end = Instant::now() + Duration::from_secs(4);
+                let gate = Gate::default();
+                let mut trace = Trace::default();
+                assert_eq!(
+                    commit(&mut fw, g, expected, 0, &gate, end, &mut trace),
+                    None
+                );
+                assert_eq!((fw.reads, fw.writes, fw.doors), (0, 0, 0));
+                assert_eq!(
+                    commit(&mut fw, g, expected, target, &gate, end, &mut trace),
+                    Some(result)
+                );
+                assert_eq!(
+                    (fw.bytes[98], fw.writes, fw.doors),
+                    ((target - 1) as u8, 1, 0)
+                );
+                let mut io = Acpi {
+                    state: 0,
+                    calls: vec![],
+                    writes: vec![],
+                    after: panel,
+                    fault: "ok",
+                };
+                assert!(finish(&mut io, &mut proof, result, &gate, end, &mut trace).is_some());
+                assert_eq!(proof.running, run);
+                assert!(io.calls.is_empty() && io.writes.is_empty() && !trace.hot && !trace.door);
+            }
+        }
+    }
+
+    #[test]
+    fn r31_shared_nv_keeps_hybrid_hot_but_stages_every_discrete_exit() {
+        for (model, board, product, control, bios) in [
+            (
+                "13th Gen Intel(R) Core(TM) i7-13700HX",
+                "KUANGSHI-JIGUANG Series-X6xx55xW-B2",
+                "JIGUANG Series",
+                [26, 7, 161, 148],
+                "N.1.35MRO58",
+            ),
+            (
+                "Intel(R) Core(TM) i7-14650HX",
+                "KUANGSHI-JIGUANG Series-X6xx55x1-B2",
+                "JIGUANG Series",
+                [26, 7, 161, 148],
+                "N.1.21MRO16",
+            ),
+            (
+                "Intel(R) Core(TM) Ultra 7 255HX",
+                "YAOSHI Series-X6AR55xY",
+                "YAOSHI Series",
+                [26, 7, 161, 151],
+                "N.1.33MRO69",
+            ),
+        ] {
+            let id = SystemInfoSnapshot {
+                board_model: board.into(),
+                system_product: product.into(),
+                bios_version: bios.into(),
+                cpu_name: model.into(),
+                ..Default::default()
+            };
+            let hybrid = panel(Route::Hybrid, true);
+            let t = Topology {
+                d: Some(0),
+                source: Source::Physical(hybrid.nv.clone().unwrap()),
+                ..hybrid.clone()
+            };
+            let grant = |raw, t: &Topology| {
+                Grant::for_device(
+                    &id,
+                    control,
+                    "OemMagicVariable",
+                    Header {
+                        size: 180,
+                        ap: Some(24),
+                        raw: Some(raw),
+                    },
+                    Some(0x55),
+                    Some(0xaa),
+                    t,
+                )
+            };
+            assert!(grant(1, &t).is_none());
+            for raw in [2, 4] {
+                let g = grant(raw, &t).unwrap();
+                let caps = g.capabilities();
+                assert_eq!(
+                    (caps.writable, caps.paths, caps.igpu_lock),
+                    (7, GpuSwitch::HYBRID, IgpuLock::None)
+                );
+                assert!(grant(4, &hybrid).unwrap().capabilities().hot(1, 0));
+                for target in [0, 1] {
+                    assert!(!caps.hot(2, target));
+                    let mut proof = Permission::new(t.clone(), Route::Discrete, g);
+                    assert!(proof.confirms_shared_panel(&t, Some(0x55), Some(0xaa)));
+                    assert!(!proof.confirms_shared_panel(&t, None, None));
+                    let query = |code| Some(if code == SUPPORT { 0x55 } else { 0xaa });
+                    assert_eq!(
+                        proof.verify(&t, Route::Discrete, || true, query, || Ok(t.clone())),
+                        Ok(true)
+                    );
+                    let sleeping = Topology {
+                        d: Some(3),
+                        ..t.clone()
+                    };
+                    assert!(proof
+                        .verify(&t, Route::Discrete, || true, query, || Ok(sleeping))
+                        .is_err());
+                    let mut fw = Fake::new(raw, "ok");
+                    fw.name = "OemMagicVariable";
+                    fw.bytes[67] = 24;
+                    let gate = Gate::default();
+                    let end = Instant::now() + Duration::from_secs(4);
+                    let mut trace = Trace::default();
+                    let selected = commit(
+                        &mut fw,
+                        g,
+                        if raw == 2 { 2 } else { 1 },
+                        target,
+                        &gate,
+                        end,
+                        &mut trace,
+                    )
+                    .unwrap();
+                    let mut io = Acpi {
+                        state: 0xaa,
+                        calls: vec![],
+                        writes: vec![],
+                        after: t.clone(),
+                        fault: "ok",
+                    };
+                    assert!(
+                        finish(&mut io, &mut proof, selected, &gate, end, &mut trace).is_some()
+                    );
+                    assert!(io.writes.is_empty() && !trace.hot);
+                    assert_eq!(proof.running, Route::Discrete);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn r31_zero_ap_requires_independent_native_two_mode_evidence() {
+        let (id, t, h) = gm6_sample();
+        let pair = Some(0x14c);
+        let control = [16, 12, 161, 148];
+        let admit = |id: &SystemInfoSnapshot, control, name, h, support, state, t: &Topology| {
+            Grant::for_device(id, control, name, h, support, state, t)
+        };
+        let uni = "UniWillVariable";
+        for control in [
+            [0, 12, 161, 148],
+            [8, 12, 161, 148],
+            [10, 12, 161, 148],
+            [16, 4, 161, 148],
+            [16, 12, 255, 148],
+        ] {
+            assert!(admit(&id, control, uni, h, pair, pair, &t).is_none());
+        }
+        let legacy = SystemInfoSnapshot {
+            board_model: "GM7MPHS".into(),
+            system_product: "X10Ti-S".into(),
+            ..id.clone()
+        };
+        assert!(admit(&legacy, control, uni, h, pair, pair, &t).is_none());
+        assert!(admit(&id, control, "OemMagicVariable", h, pair, pair, &t).is_none());
+        for changed in [
+            Header { ap: Some(255), ..h },
+            Header { ap: None, ..h },
+            Header { size: 79, ..h },
+            Header { size: 98, ..h },
+            Header { size: 513, ..h },
+            Header { raw: Some(2), ..h },
+            Header {
+                raw: Some(255),
+                ..h
+            },
+            Header { raw: None, ..h },
+        ] {
+            assert!(admit(&id, control, uni, changed, pair, pair, &t).is_none());
+        }
+        for valid in [0x55, 0xaa] {
+            assert!(admit(&id, control, uni, h, Some(valid), Some(0xaa), &t).is_none());
+        }
+        for changed in [
+            discrete(false),
+            Topology {
+                nv: None,
+                ..t.clone()
+            },
+            Topology {
+                source: Source::Physical(t.nv.clone().unwrap()),
+                d: Some(3),
+                ..t.clone()
+            },
+        ] {
+            assert!(admit(&id, control, uni, h, pair, pair, &changed).is_none());
+        }
+        for size in [99, 180, 512] {
+            let h = Header { size, ..h };
+            let g = admit(&id, control, uni, h, None, None, &t).unwrap();
+            let mut proof = Permission::new(t.clone(), Route::Hybrid, g);
+            assert_eq!(
+                proof.verify(&t, Route::Hybrid, || true, |_| None, || Ok(t.clone())),
+                Ok(true)
+            );
+            assert!(proof
+                .verify(&t, Route::Hybrid, || true, |_| pair, || Ok(t.clone()))
+                .is_err());
+        }
+        let soft_cpu = SystemInfoSnapshot {
+            cpu_name: "AMD Ryzen 9 7945HX".into(),
+            ..id.clone()
+        };
+        let g = admit(&soft_cpu, control, uni, h, None, None, &t).unwrap();
+        let mut proof = Permission::new(t.clone(), Route::Hybrid, g);
+        assert!(!proof.restore(|| panic!("hard lock has no preference")));
+        assert_eq!(proof.capabilities().igpu_lock, IgpuLock::Hard);
+        assert!(matches!(
+            proof.persist(true, || panic!("unexpected unlock")),
+            Save::Blocked
+        ));
+        let g = admit(&id, control, uni, h, pair, pair, &t).unwrap();
+        for (support, state, ok) in [
+            (pair, pair, true),
+            (None, pair, false),
+            (pair, Some(0x24c), false),
+            (Some(0x155), Some(0x1aa), false),
+        ] {
+            let mut proof = Permission::new(t.clone(), Route::Hybrid, g);
+            let result = proof.verify(
+                &t,
+                Route::Hybrid,
+                || true,
+                |code| if code == SUPPORT { support } else { state },
+                || Ok(t.clone()),
+            );
+            assert_eq!(result == Ok(true), ok);
+            assert_eq!(result.is_err(), !ok);
+        }
+        for fault in [
+            "second-image",
+            "wrong-ap",
+            "wrong-mode",
+            "exists",
+            "drift",
+            "failed",
+        ] {
+            let mut fw = Fake::new(u8::from(fault == "wrong-mode"), fault);
+            fw.bytes[67] = u8::from(fault == "wrong-ap");
+            assert!(commit(
+                &mut fw,
+                g,
+                1,
+                2,
+                &Gate::default(),
+                Instant::now() + Duration::from_secs(4),
+                &mut Trace::default()
+            )
+            .is_none());
+            assert_eq!(fw.writes, u8::from(matches!(fault, "drift" | "failed")));
+            assert_eq!(fw.doors, 0);
         }
     }
 
@@ -775,6 +1216,7 @@ mod tests {
                 (Route::Discrete, 2, 2),
             ] {
                 let mut t = Topology {
+                    virtual_count: 0,
                     nv: Some(nv.clone()),
                     other: (expected == 1).then(|| intel.clone()),
                     source: if absent {
@@ -792,7 +1234,10 @@ mod tests {
                 assert_eq!(observed(&t, true), Some(mode));
                 if absent || expected == 1 {
                     assert_eq!(observed(&t, false), None);
-                    assert_eq!(resolve(&t, Cpu::Intel, None, None, true), None);
+                    assert_eq!(
+                        resolve(&t, Cpu::Intel, None, None, true),
+                        (!absent).then_some(mode)
+                    );
                 }
                 let mut io = Fake::new(fw, "");
                 assert_eq!(
@@ -1052,13 +1497,13 @@ mod tests {
             for state in bytes {
                 let grant = Grant::new(Cpu::Intel, "UniWillVariable", header, cap, state);
                 let valid = matches!(cap, Some(170 | 85)) && matches!(state, Some(170 | 85));
-                assert_eq!(grant.is_some(), valid);
+                assert!(grant.is_some());
                 if let Some(g) = grant {
                     let c = g.capabilities();
                     assert_eq!(c.writable, 7);
                     assert_eq!(
                         c.paths,
-                        if cap == Some(85) {
+                        if valid && cap == Some(85) {
                             GpuSwitch::HYBRID
                         } else {
                             0
@@ -1072,6 +1517,14 @@ mod tests {
                             (Some(170 | 85), Some(170), Discrete | Hybrid) => Some(route),
                             (Some(170), Some(85 | 170), Integrated) => Some(Integrated),
                             (Some(85), Some(85), Integrated | Hybrid) => Some(Integrated),
+                            (_, _, Integrated) if physical && !valid && state != Some(170) => {
+                                Some(Integrated)
+                            }
+                            (_, _, Hybrid | Discrete)
+                                if physical && !valid && state != Some(85) =>
+                            {
+                                Some(route)
+                            }
                             _ => None,
                         };
                         assert_eq!(resolve(&t, Cpu::Intel, cap, state, true), expected);
@@ -1308,7 +1761,13 @@ mod tests {
                 assert_eq!(caps.writable, mask);
                 assert_eq!(caps.paths, if mask == 7 { GpuSwitch::HYBRID } else { 0 });
                 assert_eq!(kind.observed_raw(i).unwrap().1, code);
-                assert!(Grant::new(kind, "UniWillVariable", h, Some(0xaa), None).is_none());
+                assert_eq!(
+                    Grant::new(kind, "UniWillVariable", h, Some(0xaa), None)
+                        .unwrap()
+                        .capabilities()
+                        .paths,
+                    0
+                );
                 for ap in [0, 255] {
                     assert!(Grant::new(
                         kind,

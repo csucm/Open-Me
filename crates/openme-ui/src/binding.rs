@@ -88,6 +88,39 @@ fn clock_refusal(s: &mut State, outcome: Outcome, reason: Option<&str>) -> bool 
     true
 }
 
+fn tuning_refusal(reason: Option<&str>) -> &'static str {
+    use openme_protocol::diagnostics::TuningRejection as R;
+    match R::classify(reason.unwrap_or_default()) {
+        R::VariantChanged => "狂暴子模式已变化，本方案未应用，请重新读取",
+        R::GpuOwnership => "显卡功耗与上次应用记录不一致，本方案未应用，请重新接管",
+        R::Clocks => "显卡频偏条件未确认，本方案未应用",
+        R::Profile => "方案已变化，本方案未应用，请保存后重新读取",
+        R::Limits => "CPU 功耗原值无效，本方案未应用",
+        R::Mode => "自定义槽或原厂狂暴档未确认，本方案未应用",
+        R::Drift => "写入前设备读数已变化，本方案未应用，请重新读取",
+        R::GpuRoute => "显卡运行模式未确认，本方案未应用。请在显卡模式下刷新状态",
+        R::GpuPower => "显卡功耗范围或设备已变化，本方案未应用，请重新读取",
+        R::DeviceOrSupply => "设备或供电已变化，本方案未应用，请重新读取",
+        R::FanRecovery => "风扇恢复依据未确认，本方案未应用，请重新读取并接管",
+        R::FanControl => "独立风扇控制未确认，本方案未应用",
+        R::Baseline => "调校基线已失效，本方案未应用，请重新读取",
+        R::Thermal => "温控原值或恢复依据未确认，本方案未应用",
+        R::Other => "调校条件已变化，本方案未应用，请重新读取",
+    }
+}
+
+fn protection_notice(facts: &openme_protocol::CpuFansFacts) -> Option<&'static str> {
+    match (facts.recovery, facts.prior_clocks_restored) {
+        (1, Some(true)) => Some("本方案未应用，频偏已恢复，强冷保护已确认"),
+        (2, Some(true)) => Some("本方案未应用，频偏已恢复，强冷未确认，请立即检查散热"),
+        (1, _) => Some("风扇恢复条件未满足，本方案未应用，强冷保护已确认"),
+        (2, _) => Some("本方案未应用，强冷未确认，请立即检查散热"),
+        (_, Some(true)) => Some("本方案未应用，原有频偏已恢复，请重新读取"),
+        (_, Some(false)) => Some("本方案未应用，频偏恢复未确认，请检查显卡设置"),
+        _ => None,
+    }
+}
+
 fn project_tuning_result(
     s: &mut State,
     confirmed: bool,
@@ -234,7 +267,13 @@ pub(super) async fn submit_with_outcome(
                 return receipt.outcome.accepted() && !s.details.tune_unknown;
             }
             if tuning {
+                let protection = receipt
+                    .result_facts
+                    .as_ref()
+                    .and_then(|f| f.tuning.as_ref())
+                    .and_then(protection_notice);
                 if clock_refusal(s, receipt.outcome, receipt.message.as_deref()) {
+                    s.notice = protection.or(s.notice);
                     return false;
                 }
                 let confirmed = receipt.outcome == Outcome::ReadbackConfirmed;
@@ -292,11 +331,14 @@ pub(super) async fn submit_with_outcome(
                     }
                     Outcome::ReadbackConfirmed => "CPU、温控与风扇已确认，GPU 未写入",
                     Outcome::Unknown if facts.is_some_and(|t| t.recovery == 1) => {
-                        "写入状态未知，强冷已确认，请重新读取"
+                        "可能已部分写入，结果未知，强冷已确认，请重新读取"
                     }
-                    Outcome::Unknown => "写入状态未知，强冷未确认，请立即检查散热",
+                    Outcome::Unknown => "可能已部分写入，结果未知，强冷未确认，请立即检查散热",
                     Outcome::Busy => "设备忙，未应用，请重新读取",
-                    _ => "调校条件已变化，未写入，请重新读取",
+                    Outcome::Rejected => {
+                        protection.unwrap_or_else(|| tuning_refusal(receipt.message.as_deref()))
+                    }
+                    _ => "调校结果未确认，请重新读取",
                 });
                 if !confirmed {
                     s.details.baseline = None;
@@ -361,7 +403,7 @@ pub(super) async fn submit_with_outcome(
                 _ if !s.declarative
                     && s.switching.status == openme_protocol::GpuStatus::Unconfirmed =>
                 {
-                    Some("状态未确认，已停采，请刷新显卡状态")
+                    Some("显卡模式未确认，请刷新显卡状态")
                 }
                 Outcome::Unknown if failed_save => Some("结果未知，配置保存失败"),
                 Outcome::Unknown => Some("结果未知，未自动重试"),
@@ -386,6 +428,27 @@ pub(super) async fn submit_with_outcome(
             };
             #[cfg(feature = "candidate")]
             let message = match receipt.message.as_deref() {
+                Some("已优化可用的电池子项，电池电源模式未接管") => {
+                    Some("已优化可用的电池子项，电池电源模式未接管")
+                }
+                Some("原电源计划已删除，已跳过该计划的电池子项") => {
+                    Some("原电源计划已删除，已跳过该计划的电池子项")
+                }
+                Some("电池策略未确认，开关未保存，请检查系统电源设置") => {
+                    Some("电池策略未确认，开关未保存，请检查系统电源设置")
+                }
+                Some("狂暴子模式未确认，请重新读取并接管") => {
+                    Some("狂暴子模式未确认，请重新读取并接管")
+                }
+                Some("子模式已生效，但偏好未保存") => {
+                    Some("子模式已生效，但偏好未保存")
+                }
+                Some("狂暴子模式已确认，原厂表不同，调校已暂停") => {
+                    Some("狂暴子模式已确认，原厂表不同，调校已暂停")
+                }
+                Some("已确认切档，但主档偏好保存失败") => {
+                    Some("已确认切档，但主档偏好保存失败")
+                }
                 Some("频偏恢复未确认") => {
                     Some("模式已切换，显卡频率可能未恢复，请检查显卡设置")
                 }
@@ -420,6 +483,25 @@ pub(super) async fn submit_with_outcome(
                 }
                 Some("写入或回读失败，已核对并恢复原值") => {
                     Some("操作失败，已核对并恢复原值")
+                }
+                Some("控制器或切档权限已变化，请重新读取并接管") => {
+                    Some("控制器已变化，请重新读取并接管")
+                }
+                Some("当前档位读取不稳定，未切换") => {
+                    Some("当前档位读取不稳定，未切换")
+                }
+                Some("档位或显卡设置待恢复，请重新读取并接管") => {
+                    Some("设置待恢复，请重新读取并接管")
+                }
+                Some(
+                    "硬件档位已变化，请重新读取并接管后再切档"
+                    | "原厂档位条件已变化，请重新读取并接管",
+                ) => Some("档位已变化，请重新读取并接管后再切档"),
+                Some("请确认供电后手动选择原厂档位") => {
+                    Some("请确认供电后手动选择原厂档位")
+                }
+                Some("风扇恢复依据不符，请重新读取并接管") => {
+                    Some("风扇恢复依据不符，请重新读取并接管")
                 }
                 Some("未确证的机型，已禁止写入") => {
                     Some("未确认此机型的控制方式，已禁止写入")

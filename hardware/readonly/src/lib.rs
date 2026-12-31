@@ -41,7 +41,7 @@ pub fn project(
         return Err("inactive or mismatched sampling plan");
     }
     let fields = ack.fields;
-    let discrete = ack.allow_gpu && ack.sample_gpu && s.tuning_access().discrete;
+    let discrete = ack.allow_gpu && ack.sample_gpu && s.discrete_telemetry();
     // Never call a GPU reader with empty fields: opening a session alone can wake a GPU.
     let metrics = fields.has(Demand::GPU_METRICS);
     let gpu = (discrete && fields.has(Demand::GPU_FIELDS)).then_some(GpuFields {
@@ -55,7 +55,7 @@ pub fn project(
     Ok(Projection {
         fields,
         gpu,
-        limits: discrete && fields.has(Demand::FACTORY),
+        limits: discrete && s.tuning_access().discrete && fields.has(Demand::FACTORY),
     })
 }
 

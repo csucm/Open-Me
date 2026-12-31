@@ -11,9 +11,14 @@ const KEY: OperationLease = OperationLease {
 };
 #[derive(Default)]
 struct Record {
+    key_returns: usize,
+    turbo_timeout: bool,
+    turbo_save_failed: bool,
     charge_state: Option<ChargeState>,
     pending_clock: bool,
+    refused_cooling: Option<bool>,
     retained: bool,
+    unowned_custom: bool,
     reset_curve: bool,
     offsets_present: bool,
     discrete_reads: Vec<bool>,
@@ -38,17 +43,53 @@ impl TestDriver {
     }
 }
 impl Driver for TestDriver {
+    fn turbo(
+        &mut self,
+        s: &mut Snapshot,
+        target: Option<openme_model::TurboSubmode>,
+        manual: bool,
+    ) -> Option<&'static str> {
+        self.mark(if target.is_some() { "turbo" } else { "sample" });
+        assert_eq!(s.mode, 2);
+        let log = self.log.borrow();
+        if log.turbo_timeout {
+            s.turbo_submode.active = None;
+            s.turbo_submode.pending = true;
+            return Some("timeout");
+        }
+        s.turbo_submode.active = target.or(Some(openme_model::TurboSubmode::High));
+        s.turbo_submode.pending = false;
+        if manual {
+            if log.turbo_save_failed {
+                return Some("子模式已生效，但偏好未保存");
+            }
+            s.turbo_submode.saved = target;
+        }
+        None
+    }
     fn control_ready(&self, active: bool) -> Checked<bool> {
         if self.fault == "inflight" {
             return Err("操作尚未完成");
         }
         Ok(!active && matches!(self.fault, "filter" | "save" | "matrix"))
     }
+    fn return_key(&mut self) {
+        self.log.borrow_mut().key_returns += 1;
+    }
     fn relinquish(&mut self) {
         self.mark("relinquish");
     }
     fn observe_control(&mut self, s: &mut Snapshot) -> Checked<()> {
         self.mark("observe");
+        if self.fault == "r27-legacy" {
+            crate::board::project_legacy(s, 1);
+        }
+        if self.fault == "r27" {
+            s.native_modes = true;
+            s.custom_slot = true;
+            s.fans = FanTopology::Dual;
+            s.book.project_turbo(Some([75, 85, 145]), None);
+        }
         if self.fault == "identity" {
             return Err("身份不符");
         }
@@ -222,15 +263,21 @@ impl Driver for TestDriver {
         if self.owns_clocks() {
             return Err(TuningFailure::ClockBlocked("频偏恢复未确认"));
         }
+        if let Some(cooling_confirmed) = self.log.borrow().refused_cooling {
+            return Err(TuningFailure::Protected {
+                reason: "未确认本机风扇恢复依据",
+                cooling_confirmed,
+            });
+        }
         self.mark("cpu-fans");
         match self.fault {
             "q40-ok" if power == GpuPower::Keep => Ok(ClockResult::Idle),
-            "q40-gpu" if power == GpuPower::Dynamic(10) => {
-                assert_eq!(offsets, Some([0, 0]));
-                Ok(ClockResult::Confirmed)
+            "q40-gpu" if power == GpuPower::Dynamic(10).as_ranged() => {
+                assert_eq!(offsets, None);
+                Ok(ClockResult::Idle)
             }
             "q40-clock" | "q40-clock-dc" | "q40-clock-restore" | "q40-clock-lost" => {
-                assert_eq!(power, GpuPower::Super);
+                assert_eq!(power.as_ranged(), GpuPower::Super.as_ranged());
                 assert_eq!(offsets, Some([1, 5]));
                 Ok(match self.fault {
                     "q40-clock" | "q40-clock-dc" => ClockResult::Confirmed,
@@ -266,7 +313,7 @@ impl Driver for TestDriver {
                 s.custom_active = Some(false);
                 s.isolated = Some(false);
                 s.standard = true;
-                s.intel_offset = true;
+                s.thermal_verified = true;
                 s.classic_turbo = true;
                 s.keep_safe = true;
                 if self.fault == "q40-gpu" || self.fault.starts_with("q40-clock") {
@@ -282,7 +329,7 @@ impl Driver for TestDriver {
                     });
                 }
             }
-            if self.fault == "q40-clock" {
+            if self.fault == "q40-clock" || self.log.borrow().unowned_custom {
                 t.clock_khz = Some([0, 0]);
             }
             if self.fault == "q40-clock-foreign" {
@@ -307,7 +354,11 @@ impl Driver for TestDriver {
                 s.tables = openme_model::baseline::Tables::ProfileOnly;
                 s.forced = Some(false);
             }
-            if self.log.borrow().retained {
+            let unowned =
+                self.log.borrow().unowned_custom && !self.log.borrow().writes.contains(&"ec");
+            if self.log.borrow().retained || unowned {
+                s.observed_mode = Some(3);
+                s.bind_gpu_owner(!unowned);
                 s.custom_active = Some(true);
                 s.custom = LimitsSample::Observed([75, 75, 125]);
                 s.classic_turbo = false;
@@ -348,12 +399,7 @@ impl Driver for TestDriver {
             Brightness::Verified(4)
         }
     }
-    fn control(
-        &mut self,
-        index: usize,
-        t: Option<crate::control::Tune<'_>>,
-        link: bool,
-    ) -> Checked<Option<&'static str>> {
+    fn control(&mut self, index: usize, link: bool) -> Checked<Option<&'static str>> {
         if self.fault == "factory-unconfirmed" {
             self.mark("ec");
             return Err(crate::control::MANUAL);
@@ -363,15 +409,12 @@ impl Driver for TestDriver {
         {
             return Err("未确证的机型，已禁止写入");
         }
-        assert_eq!(index == 3, t.is_some());
+        assert!(index < 3);
         self.mark("ec");
         if link {
             self.mark("overlay");
         }
         Ok(None)
-    }
-    fn controlled_route(&mut self) -> Option<Route> {
-        Some(self.running)
     }
 
     fn ready(&self) -> bool {
@@ -420,7 +463,7 @@ impl Driver for TestDriver {
         };
         ChargeResult::Verified(self.charge)
     }
-    fn observation(&mut self, cmd: &Command) -> Option<(Route, Route, GpuSwitch)> {
+    fn observation(&mut self, cmd: &Command) -> Option<crate::commands::GpuRead> {
         let hot = GpuSwitch {
             writable: 7,
             paths: GpuSwitch::HYBRID,
@@ -432,6 +475,15 @@ impl Driver for TestDriver {
             ..Default::default()
         };
         match (self.fault, cmd) {
+            ("panel-only", Command::ReadGpu) => return Some(crate::commands::GpuRead::PanelOnly),
+            ("running-only", Command::ReadGpu) => Some((
+                self.running,
+                self.running,
+                GpuSwitch {
+                    status: GpuStatus::RunningOnly,
+                    ..Default::default()
+                },
+            )),
             ("hot-ok", Command::Gpu { target: 0, .. }) => {
                 Some((Route::Integrated, Route::Integrated, hot))
             }
@@ -449,6 +501,7 @@ impl Driver for TestDriver {
             }
             _ => None,
         }
+        .map(|(a, b, c)| crate::commands::GpuRead::Routes(a, b, c))
     }
     fn route(&mut self, hot: bool) -> Option<Route> {
         match self.fault {
@@ -644,9 +697,15 @@ fn explicit_unlock_only_and_exact_receipt() {
         assert!(core.dispatch(KEY, WakeSequence(1), direct()).is_err());
         assert!(log.borrow().writes.is_empty());
     }
-    for fault in ["disk", "unlock"] {
+    for (fault, fans) in [
+        ("disk", FanTopology::Dual),
+        ("unlock", FanTopology::Dual),
+        ("disk", FanTopology::Single),
+        ("unlock", FanTopology::Single),
+    ] {
         let (mut adapter, mut s, log) = fixture(0, fault);
         adapter.session.as_mut().unwrap().candidate = true;
+        s.fans = fans;
         let mut denied = vec![s.clone()];
         s.switching = GpuSwitch {
             writable: 6,
@@ -655,9 +714,15 @@ fn explicit_unlock_only_and_exact_receipt() {
         };
         denied.push(s.clone());
         s.switching = GpuSwitch::soft(false, true);
-        let mut single = s.clone();
-        single.fans = FanTopology::Single;
-        denied.push(single);
+        let mut running_only = s.clone();
+        running_only.gpu = running_only.prefs.running_gpu;
+        running_only.switching = GpuSwitch {
+            epoch: 1,
+            status: GpuStatus::RunningOnly,
+            ..Default::default()
+        };
+        assert!(running_only.valid());
+        denied.push(running_only);
         let mut unknown = s.clone();
         unknown.switching.status = GpuStatus::Unconfirmed;
         unknown.switching.epoch = 1;
@@ -667,6 +732,7 @@ fn explicit_unlock_only_and_exact_receipt() {
             assert_eq!(send(&mut adapter, &mut bad, cmd.clone()).outcome, Rejected);
         }
         assert!(log.borrow().writes.is_empty());
+        assert!(cmd.candidate_for(&s));
         let mut core = openme_core_domain::Core::new(KEY, s.clone(), adapter).unwrap();
         let mut ui = Session::attach(
             &core.attached(Target::Full, WakeSequence(1)).unwrap(),
@@ -698,6 +764,7 @@ fn explicit_unlock_only_and_exact_receipt() {
             .unwrap();
         assert_eq!(ui.snapshot().switching.grants(), GpuSwitch::soft(ok, true));
         assert_eq!(ui.snapshot().switching.epoch, u64::from(ok));
+        assert_eq!(ui.snapshot().fans, fans);
         assert_eq!(log.borrow().writes, ["unlock"]);
     }
 }
@@ -710,6 +777,134 @@ fn request(s: &Snapshot, command: Command) -> Request {
 }
 fn send(a: &mut HardwareAdapter, s: &mut Snapshot, c: Command) -> Receipt {
     a.execute_at(request(s, c), s, Instant::now()).unwrap()
+}
+
+#[test]
+fn r28_turbo_selection_is_one_lease_and_never_replays_a_late_result() {
+    use openme_model::TurboSubmode::*;
+    let (mut a, mut s, log) = fixture(0, "verified");
+    a.session.as_mut().unwrap().candidate = true;
+    let select = |s: &Snapshot, target| Command::TurboSubmode {
+        target,
+        expected: s.revision,
+    };
+    let first = select(&s, Silent);
+    assert_eq!(send(&mut a, &mut s, first.clone()).outcome, Rejected);
+    assert!(log.borrow().writes.is_empty());
+    s.turbo_submode.supported = true;
+    let before = s.clone();
+    assert_eq!(
+        send(&mut a, &mut s, first.clone()).outcome,
+        ReadbackConfirmed
+    );
+    assert_eq!(
+        (s.mode, s.turbo_submode.active, s.turbo_submode.saved),
+        (2, Some(Silent), Some(Silent))
+    );
+    assert_eq!(
+        log.borrow().writes.iter().filter(|&&op| op == "ec").count(),
+        1
+    );
+    assert_eq!(
+        log.borrow()
+            .writes
+            .iter()
+            .filter(|&&op| op == "turbo")
+            .count(),
+        1
+    );
+    assert!(before.verify_turbo(&first, &s, ReadbackConfirmed).is_ok());
+    let mut forged = s.clone();
+    forged.brightness = if s.brightness == 50 { 60 } else { 50 };
+    assert!(before
+        .verify_turbo(&first, &forged, ReadbackConfirmed)
+        .is_err());
+    log.borrow_mut().writes.clear();
+    assert_eq!(send(&mut a, &mut s, first).outcome, Rejected);
+    assert!(log.borrow().writes.is_empty());
+    log.borrow_mut().turbo_save_failed = true;
+    let second = select(&s, High);
+    let done = send(&mut a, &mut s, second);
+    assert_eq!(done.outcome, ReadbackConfirmed);
+    assert!(done.message.unwrap().contains("未保存"));
+    assert_eq!(s.turbo_submode.active, Some(High));
+    assert_eq!(s.turbo_submode.saved, Some(Silent));
+    assert_eq!(log.borrow().writes, ["turbo"]);
+}
+
+#[test]
+fn r28_different_tables_revoke_tuning_but_keep_manual_turbo_selection() {
+    let (mut a, mut s, _) = fixture(0, "verified");
+    a.session.as_mut().unwrap().candidate = true;
+    s.turbo_submode.supported = true;
+    s.turbo_submode.variant_changed = true;
+    assert!(!Command::PrepareCustomTurbo.candidate_for(&s));
+    assert!(Command::Mode(3).apply(&s).is_err());
+    assert!(Command::ApplyTuning(Tuning::default()).apply(&s).is_err());
+    assert_eq!(
+        send(&mut a, &mut s, Command::Mode(2)).outcome,
+        ReadbackConfirmed
+    );
+    let pick = Command::TurboSubmode {
+        target: openme_model::TurboSubmode::Silent,
+        expected: s.revision,
+    };
+    assert_eq!(send(&mut a, &mut s, pick).outcome, ReadbackConfirmed);
+    assert!(s.turbo_submode.supported && s.turbo_submode.variant_changed);
+    assert_eq!(
+        s.turbo_submode.active,
+        Some(openme_model::TurboSubmode::Silent)
+    );
+}
+
+#[test]
+fn r28_partial_turbo_commit_keeps_main_mode_and_never_confirms_preference() {
+    use openme_model::TurboSubmode::*;
+    let (mut a, mut s, log) = fixture(0, "verified");
+    a.session.as_mut().unwrap().candidate = true;
+    s.turbo_submode.supported = true;
+    s.turbo_submode.saved = Some(High);
+    log.borrow_mut().turbo_timeout = true;
+    let before = s.clone();
+    let cmd = Command::TurboSubmode {
+        target: Silent,
+        expected: s.revision,
+    };
+    assert_eq!(send(&mut a, &mut s, cmd.clone()).outcome, Unknown);
+    assert_eq!(s.mode, 2);
+    assert!(s.turbo_submode.pending && s.turbo_submode.active.is_none());
+    assert_eq!(s.turbo_submode.saved, Some(High));
+    assert!(!log.borrow().writes.contains(&"save"));
+    assert!(before.verify_turbo(&cmd, &s, Unknown).is_ok());
+    assert!(before.verify_turbo(&cmd, &s, ReadbackConfirmed).is_err());
+    let retry = Command::TurboSubmode {
+        target: Silent,
+        expected: s.revision,
+    };
+    assert!(!retry.candidate_for(&s));
+    assert_eq!(
+        send(&mut a, &mut s, Command::Mode(1)).outcome,
+        ReadbackConfirmed
+    );
+    assert_eq!(s.mode, 1);
+}
+
+#[test]
+fn r28_preparation_reads_firmware_but_normal_entry_applies_explicit_preference() {
+    use openme_model::TurboSubmode::*;
+    for (cmd, active, event) in [
+        (Command::PrepareCustomTurbo, High, "sample"),
+        (Command::Mode(2), Silent, "turbo"),
+    ] {
+        let (mut a, mut s, log) = fixture(0, "verified");
+        a.session.as_mut().unwrap().candidate = true;
+        s.turbo_submode.supported = true;
+        s.turbo_submode.saved = Some(Silent);
+        assert_eq!(send(&mut a, &mut s, cmd).outcome, ReadbackConfirmed);
+        assert!(log.borrow().writes.contains(&event));
+        assert_eq!(s.turbo_submode.active, Some(active));
+        assert_eq!(s.turbo_submode.saved, Some(Silent));
+    }
 }
 
 #[test]
@@ -1352,6 +1547,7 @@ fn q69_charge_receipts_survive_real_observations_and_follow_up_commands() {
         for (n, phase, gate_active, reached, override_owned) in [
             (80, ChargePhase::Observed, On, On, Off),
             (60, ChargePhase::Observing, Off, Off, On),
+            (100, ChargePhase::Unknown, On, Off, Off),
             (100, ChargePhase::Unknown, Off, Off, Off),
             (80, ChargePhase::Observed, Off, On, Off),
         ] {
@@ -1390,7 +1586,7 @@ fn q69_charge_receipts_survive_real_observations_and_follow_up_commands() {
             panel.book = panel.book.selection();
             assert_eq!(client.snapshot(), &panel);
         }
-        assert_eq!(log.borrow().writes, ["battery", "save"].repeat(4));
+        assert_eq!(log.borrow().writes, ["battery", "save"].repeat(5));
     }
 }
 #[test]
@@ -1630,6 +1826,7 @@ fn projection_preserves_unknowns_and_real_bounds() {
         battery: Battery::Unsupported,
         charge: Some(100),
         fans: Some(FanTopology::Single),
+        panel_only: false,
         selected: Some(Route::Discrete),
         running: Some(Route::Hybrid),
         hot_paths: Some(0),
@@ -1670,8 +1867,66 @@ fn projection_preserves_unknowns_and_real_bounds() {
         }
     )
     .is_err());
-    assert!(projection::project(&s, projection::Facts { writable: 7, ..f }).is_err());
-    assert!(projection::project(&s, projection::Facts { fans: None, ..f }).is_err());
+    // A confirmed cold route does not establish (or require) a second fan.
+    let mut no_slot = s.clone();
+    no_slot.native_modes = true;
+    no_slot.book.turbo = None;
+    assert!(projection::project(
+        &no_slot,
+        projection::Facts {
+            fans: Some(FanTopology::Dual),
+            ..f
+        }
+    )
+    .is_ok());
+    for fans in [Some(FanTopology::Single), None] {
+        let cold = projection::Facts {
+            writable: 7,
+            fans,
+            ..f
+        };
+        let projected = projection::project(&s, cold).unwrap();
+        assert_eq!(projected.fans, fans.unwrap_or(FanTopology::Unknown));
+        assert_eq!((projected.gpu, projected.prefs.running_gpu), (2, 1));
+        assert_eq!(projected.switching.paths, 0);
+        assert!(projected.select_gpu(1).candidate_for(&projected));
+        let running_only = projection::project(
+            &s,
+            projection::Facts {
+                selected: None,
+                fans,
+                ..f
+            },
+        )
+        .unwrap();
+        assert_eq!(running_only.switching.status, GpuStatus::RunningOnly);
+        assert!(!running_only.select_gpu(2).candidate_for(&running_only));
+        assert!(projection::project(&no_slot, projection::Facts { fans, ..f }).is_ok());
+        for invalid in [
+            projection::Facts {
+                writable: 8,
+                ..cold
+            },
+            projection::Facts {
+                writable: 1,
+                ..cold
+            },
+            projection::Facts {
+                selected: None,
+                ..cold
+            },
+            projection::Facts {
+                running: None,
+                ..cold
+            },
+            projection::Facts {
+                igpu_lock: IgpuLock::Hard,
+                ..cold
+            },
+        ] {
+            assert!(projection::project(&s, invalid).is_err());
+        }
+    }
     assert!(projection::project(
         &s,
         projection::Facts {
@@ -2612,7 +2867,7 @@ fn candidate_tuning_page_and_receipts_reject_foreign_changes() {
 }
 #[test]
 fn q47_saved_offsets_survive_a_new_core_and_apply_only_on_click() {
-    saved_offsets_reopen(false);
+    saved_offsets_reopen(false, false);
 }
 #[test]
 fn q61_prepared_custom_requires_exact_record_and_a_second_fresh_grant() {
@@ -2620,9 +2875,7 @@ fn q61_prepared_custom_requires_exact_record_and_a_second_fresh_grant() {
     a.session.as_mut().unwrap().candidate = true;
     s.options.restore_mode = true;
     s.custom.choice = Choice::Selected(s.book.active.clone());
-    let mut baseline = send(&mut a, &mut s, Command::ReadTuning).tuning.unwrap();
-    baseline.id = 1;
-    baseline.sample.as_mut().unwrap().classic_turbo = false;
+    let _ = send(&mut a, &mut s, Command::ReadTuning);
     let row = crate::storage::CustomRestore {
         id: s.book.active.clone(),
         running: s.prefs.running_gpu,
@@ -2632,12 +2885,6 @@ fn q61_prepared_custom_requires_exact_record_and_a_second_fresh_grant() {
         curve: false,
         owner: None,
     };
-    s.mode = openme_model::MODE_UNKNOWN;
-    s.mode_pending = true;
-    assert!(row.permits_preparation(&s, baseline));
-    let mut wrong = row.clone();
-    wrong.tuning.values[0] += 1;
-    assert!(!wrong.permits_preparation(&s, baseline));
     s.mode = 2;
     s.mode_pending = false;
     log.borrow_mut().retained = true;
@@ -2703,9 +2950,13 @@ fn q60_unknown_does_not_replace_the_last_confirmed_restore_target() {
 }
 #[test]
 fn q48_restart_restores_exact_profile_on_battery_only_when_allowed() {
-    saved_offsets_reopen(true);
+    saved_offsets_reopen(true, false);
 }
-fn saved_offsets_reopen(restore: bool) {
+#[test]
+fn r31_legacy_fixed_restore_still_requires_the_exact_fresh_envelope() {
+    saved_offsets_reopen(true, true);
+}
+fn saved_offsets_reopen(restore: bool, legacy: bool) {
     use crate::storage::{tests::exercise, Store};
     use openme_protocol::Choice;
     exercise(|root, data| {
@@ -2764,7 +3015,7 @@ fn saved_offsets_reopen(restore: bool) {
             thermal: CpuThermal::Keep,
             fans: CpuFans::KeepFactory,
             offsets: t.offsets(),
-            gpu_power: GpuPower::Super,
+            gpu_power: GpuPower::Super.as_ranged(),
             ramp_smooth: t.smooth,
             ramp_ms: t.values[8] as u16,
         };
@@ -2787,7 +3038,11 @@ fn saved_offsets_reopen(restore: bool) {
             let (pin, mode, row) = disk.factory_mode(&"a".repeat(64), [11, 0, 1, 2]).unwrap();
             assert_eq!(mode, 3);
             drop(pin);
-            let record = row.unwrap();
+            let mut record = row.unwrap();
+            assert_eq!(record.gpu, GpuPower::Super.as_ranged());
+            if legacy {
+                record.gpu = GpuPower::Super;
+            }
             let (mut a, mut s, log) = disk_fixture(0, "q40-clock-dc", Some(disk));
             a.session.as_mut().unwrap().candidate = true;
             s.custom = Default::default();
@@ -3232,6 +3487,54 @@ fn candidate_gpu_refresh_is_exact_recoverable_and_never_writes() {
 }
 
 #[test]
+fn r31_gpu_switch_is_independent_of_unknown_performance_mode() {
+    for (fault, target, hot) in [("hot-ok", 0, true), ("stage-ok", 2, false)] {
+        let (mut adapter, mut s, log) = fixture(0, fault);
+        adapter.session.as_mut().unwrap().candidate = true;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        s.native_modes = true;
+        s.toggle_caps[6] = false;
+        s.book.project_turbo(None, None);
+        s.switching.writable = if hot { 7 } else { 6 };
+        s.switching.igpu_lock = if hot { IgpuLock::None } else { IgpuLock::Hard };
+        s.switching.paths = if hot { GpuSwitch::HYBRID } else { 0 };
+        s.fans = FanTopology::Dual;
+        assert!(s.valid());
+        let mut exit = s.clone();
+        assert!(exit.select_gpu(target).candidate_for(&exit));
+        exit.switching = GpuSwitch::soft(false, true);
+        assert!(Command::SetIgpuUnlock(true).apply(&exit).is_ok());
+        let mut core = openme_core_domain::Core::new(KEY, s.clone(), adapter).unwrap();
+        let mut ui = Session::attach(
+            &core.attached(Target::Full, WakeSequence(1)).unwrap(),
+            KEY,
+            SessionGeneration(0),
+        )
+        .unwrap();
+        let req =
+            Frame::<Request>::decode(&ui.request(s.select_gpu(target)).unwrap(), KEY, 1 << 20)
+                .unwrap()
+                .payload;
+        let pending = core.begin_display(KEY, req).unwrap();
+        let receipt = core.complete_display(pending).unwrap();
+        assert_eq!(receipt.outcome, ReadbackConfirmed);
+        ui.settle(&Frame::new(KEY, receipt).encode().unwrap())
+            .unwrap();
+        let next = ui.snapshot();
+        assert!(next.mode_unknown() && next.mode_pending && next.tuning_read_only());
+        assert_eq!(
+            (next.gpu, next.prefs.running_gpu),
+            (target, if hot { 0 } else { 1 })
+        );
+        let summary = openme_protocol::diagnostics::Summary::capture(&"a".repeat(32), next);
+        assert_eq!(summary.gpu_switch_mask, s.switching.writable);
+        assert_eq!(summary.mode, None);
+        assert!(log.borrow().writes.is_empty());
+    }
+}
+
+#[test]
 fn cold_stage_grants_are_authenticated_and_receipts_single_use() {
     for fault in ["stage-ok", "stage-failed"] {
         let (mut adapter, mut s, log) = fixture(0, fault);
@@ -3602,15 +3905,11 @@ fn q40_wire_settlements_bind_read_and_reject_replay() {
             pl4: saved.values[2] as u8,
             thermal: CpuThermal::Keep,
             fans: CpuFans::KeepFactory,
-            offsets: if fault == "q40-gpu" {
-                Some([0, 0])
-            } else {
-                saved.offsets()
-            },
+            offsets: saved.offsets(),
             gpu_power: if fault.starts_with("q40-clock") {
-                GpuPower::Super
+                GpuPower::Super.as_ranged()
             } else if fault == "q40-gpu" {
-                GpuPower::Dynamic(10)
+                GpuPower::Dynamic(10).as_ranged()
             } else {
                 GpuPower::Keep
             },
@@ -3619,9 +3918,9 @@ fn q40_wire_settlements_bind_read_and_reject_replay() {
         };
         assert!(
             cmd.candidate_for(ui.snapshot()),
-            "first request {fault}, mode={}, power={:?}",
+            "first request {fault}, mode={}, base/boost={:?}",
             ui.snapshot().mode,
-            GpuPower::from_tuning(&saved)
+            &saved.values[4..=5]
         );
         let r = request(&mut ui, cmd.clone());
         let reply = if outcome == Busy {
@@ -3707,8 +4006,8 @@ fn q40_wire_settlements_bind_read_and_reject_replay() {
             }
         }
         if fault == "q40-gpu" || fault.starts_with("q40-clock") {
-            // A powered request can only originate at Turbo. After success the
-            // client already rejects a replay. Also test a forged direct frame.
+            // An in-place edit needs a fresh read. Both the client and the
+            // owning queue reject replay of the previous powered request.
             assert_eq!(ui.snapshot().mode, 3);
             assert!(ui.request(cmd.clone()).is_err());
             let r = Request {
@@ -3763,7 +4062,7 @@ fn q41_igpu_requires_confirmed_balance_and_valid_original_grant() {
 }
 
 #[test]
-fn q40_review_cpu_only_requires_confirmed_gpu_and_preserves_recovery() {
+fn v71_cpu_only_requires_a_slot_and_blocks_failed_balance() {
     let (_, s, _) = fixture(0, "");
     let mut s = Command::ApplyTuning(s.book.saved).apply(&s).unwrap();
     assert!(s.custom.needs_discrete());
@@ -3806,11 +4105,18 @@ fn q40_review_cpu_only_requires_confirmed_gpu_and_preserves_recovery() {
         };
         blocked.switching.status = status;
         assert!(blocked.valid());
-        assert!(!cmd.candidate_for(&blocked));
-        assert!(matches!(
-            cmd.apply_request(&blocked),
-            Err(DomainError::Peer("GPU readback required"))
-        ));
+        assert_eq!(
+            cmd.candidate_for(&blocked),
+            status == GpuStatus::Unconfirmed
+        );
+        if status == GpuStatus::BalanceFailed {
+            assert!(matches!(
+                cmd.apply_request(&blocked),
+                Err(DomainError::Peer("GPU readback required"))
+            ));
+        } else {
+            assert!(cmd.apply(&blocked).is_ok());
+        }
         assert!(Command::Manage {
             active: blocked.book.active.clone(),
             edit: TuneEdit::Save(blocked.book.saved)
@@ -3822,7 +4128,12 @@ fn q40_review_cpu_only_requires_confirmed_gpu_and_preserves_recovery() {
 
 #[test]
 fn pending_clock_after_asleep_mode_change_rechecks_before_applying() {
-    for blocked in [false, true] {
+    for (blocked, cooling) in [
+        (false, None),
+        (true, None),
+        (false, Some(true)),
+        (false, Some(false)),
+    ] {
         let (mut a, mut s, log) = fixture(
             0,
             if blocked {
@@ -3858,12 +4169,28 @@ fn pending_clock_after_asleep_mode_change_rechecks_before_applying() {
             thermal: CpuThermal::Keep,
             fans: CpuFans::KeepFactory,
             offsets: t.offsets(),
-            gpu_power: GpuPower::Super,
+            gpu_power: GpuPower::Super.as_ranged(),
             ramp_smooth: t.smooth,
             ramp_ms: t.values[8] as u16,
         };
+        log.borrow_mut().refused_cooling = cooling;
         let reply = send(&mut a, &mut s, cmd.clone());
-        if blocked {
+        let facts = reply
+            .result_facts
+            .as_ref()
+            .unwrap()
+            .tuning
+            .as_ref()
+            .unwrap();
+        if let Some(ok) = cooling {
+            assert_eq!(reply.outcome, Rejected);
+            assert_eq!(facts.prior_clocks_restored, Some(true));
+            assert_eq!(facts.recovery, if ok { 1 } else { 2 });
+            assert!(!facts.attempted && facts.failed_stage.is_none());
+            assert_eq!(log.borrow().writes, ["restore"]);
+            assert_eq!(s.mode, 2);
+        } else if blocked {
+            assert_eq!(facts.prior_clocks_restored, Some(false));
             assert_eq!(reply.outcome, Rejected);
             let e = a.session.as_ref().unwrap();
             assert!(e.editor.is_some(), "rejection lost editing permissions");
@@ -3942,6 +4269,7 @@ fn q72_handoff_filter_preflight_and_failed_recheck() {
             assert!(q.command(s).is_err());
             if !active {
                 assert!(s.released() && !s.prefs.filter);
+                assert_eq!(log.borrow().key_returns, 1);
                 if fault == "filter" {
                     assert_eq!(calls, &["color", "save", "relinquish"]);
                     assert!(s.options.restore_filter);
@@ -4011,6 +4339,7 @@ fn q72_active_recheck_rejects_filter_and_withdraws_on_identity_loss() {
             expected: s.revision,
         };
         let outcome = send(&mut a, &mut s, cmd).outcome;
+        assert_eq!(log.borrow().key_returns, usize::from(fault == "identity"));
         match fault {
             "filter" => {
                 assert_eq!(outcome, Rejected);
@@ -4048,6 +4377,9 @@ fn q72_local_edits_after_release_never_reissue_write_authority() {
         .outcome,
         ReadbackConfirmed
     );
+    let dc = Command::Preference(Preference::BatteryPerformance);
+    assert!(!dc.candidate_for(&s));
+    assert_eq!(send(&mut a, &mut s, dc).outcome, Rejected);
     let mut draft = openme_model::TuningAccess::creation_seed(s.prefs.tuning);
     draft.values[..3].copy_from_slice(&[130, 130, 200]);
     for edit in [
@@ -4085,6 +4417,50 @@ fn q72_local_edits_after_release_never_reissue_write_authority() {
 }
 
 #[test]
+fn dc_power_native_persistence_requires_policy_and_atomic_config_success() {
+    use crate::storage::{tests::exercise, DcChange, Store};
+    use std::{fs, io, path::Path};
+    thread_local! { static EVENTS: RefCell<Vec<(bool,bool)>> = const { RefCell::new(Vec::new()) }; }
+    fn fake(_: &Path, enabled: bool) -> io::Result<DcChange> {
+        Ok(DcChange::new(
+            enabled.then_some("仅电池子项"),
+            move |committed| {
+                EVENTS.with(|v| v.borrow_mut().push((enabled, committed)));
+            },
+        ))
+    }
+    exercise(|root, data| {
+        fs::remove_dir(data.join("profiles")).unwrap();
+        let mut store = Store::open(root).unwrap();
+        assert!(store.initialize_clean().unwrap());
+        store.bind_dc_policy(fake);
+        let mut s = fixture(0, "").1;
+        s.options.battery_performance = false;
+        store.start_dc_policy(&s);
+        let cmd = Command::Preference(Preference::BatteryPerformance);
+        let next = cmd.apply(&s).unwrap();
+        assert_eq!(s.low, next.low);
+        let pending = data.join("openme-config.pending");
+        fs::write(&pending, b"busy").unwrap();
+        assert_eq!(store.persist(&cmd, &next), Save::Failed);
+        assert!(!store.committed().unwrap().options.battery_performance);
+        fs::remove_file(pending).unwrap();
+        assert_eq!(store.persist(&cmd, &next), Save::Saved);
+        assert_eq!(store.dc_notice, Some("仅电池子项"));
+        store.start_dc_policy(&next);
+        assert!(store.committed().unwrap().options.battery_performance);
+        store.bind_dc_policy(|_, _| Err(io::Error::other("rollback required")));
+        assert_eq!(store.persist(&cmd, &s), Save::Failed);
+        assert!(store.committed().unwrap().options.battery_performance);
+        EVENTS.with(|v| {
+            assert_eq!(
+                *v.borrow(),
+                [(false, true), (true, false), (true, true), (true, true)]
+            )
+        });
+    });
+}
+#[test]
 fn q74_panel_full_protocol_and_separate_channels() {
     use crate::{
         board::PanelChannel,
@@ -4094,6 +4470,10 @@ fn q74_panel_full_protocol_and_separate_channels() {
     #[derive(Default)]
     struct Trace {
         mode: Cell<Option<usize>>,
+        other_device: Cell<bool>,
+        no_supply: Cell<bool>,
+        drift: Cell<bool>,
+        camera: Cell<Option<bool>>,
         ac: Cell<bool>,
         writes: Cell<u8>,
         timeout: Cell<bool>,
@@ -4109,6 +4489,26 @@ fn q74_panel_full_protocol_and_separate_channels() {
     }
     struct Fake(PanelRoute, Rc<Trace>);
     impl PanelChannel for Fake {
+        fn inspect_camera(&mut self) -> Result<bool, openme_protocol::CameraProbe> {
+            self.1
+                .camera
+                .get()
+                .ok_or(openme_protocol::CameraProbe::NoCamera)
+        }
+        fn set_camera(&self, old: bool) -> Result<(), &'static str> {
+            if self.1.camera.get() != Some(old) || self.1.timeout.get() {
+                return Err("camera unavailable");
+            }
+            self.1.camera.set(Some(!old));
+            Ok(())
+        }
+        fn prepare(&mut self) -> openme_protocol::PanelRead {
+            let mut read = openme_protocol::PanelRead::default();
+            if self.0 == PanelRoute::External && self.1.ac.get() {
+                read.display = openme_protocol::DisplayTopology::Integrated;
+            }
+            read
+        }
         fn mux(&self) -> PanelMux {
             PanelMux {
                 selected_discrete: (!self.1.missing.get()).then(|| self.1.mux.get()),
@@ -4131,8 +4531,21 @@ fn q74_panel_full_protocol_and_separate_channels() {
         fn valid(&self) -> bool {
             !self.1.changed.get()
         }
+        fn t140_restore_key(&self) -> Option<String> {
+            (self.0 == PanelRoute::T140 && self.valid()).then(|| {
+                if self.1.other_device.get() {
+                    "b".repeat(64)
+                } else {
+                    "a".repeat(64)
+                }
+            })
+        }
         fn live_mode(&self) -> Option<usize> {
-            self.1.mode.get()
+            let mode = self.1.mode.get();
+            if self.1.drift.replace(false) {
+                self.1.mode.set(Some(1));
+            }
+            mode
         }
         fn select_mode(&self, n: usize) -> bool {
             self.1.writes.set(self.1.writes.get() + 1);
@@ -4143,7 +4556,7 @@ fn q74_panel_full_protocol_and_separate_channels() {
             true
         }
         fn online(&self) -> Option<bool> {
-            Some(self.1.ac.get())
+            (!self.1.no_supply.get()).then(|| self.1.ac.get())
         }
         fn state(&self, i: usize) -> Option<bool> {
             match i {
@@ -4306,6 +4719,12 @@ fn q74_panel_full_protocol_and_separate_channels() {
             std::fs::remove_dir(data.join("profiles")).unwrap();
             let mut store = Store::open(root).unwrap();
             store.initialize_clean().unwrap();
+            store.bind_dc_policy(|_, on| {
+                Ok(crate::storage::DcChange::new(
+                    on.then_some("电池电源模式未接管"),
+                    |_| {},
+                ))
+            });
             let log = Rc::new(Trace::default());
             log.mode.set(Some(1));
             let mut s = fixture(2, "").1;
@@ -4328,6 +4747,7 @@ fn q74_panel_full_protocol_and_separate_channels() {
                 owner: ownership::simulated(),
                 session: None,
             };
+            let base = s.clone();
             let actor = HardwareCore::assemble_channels(
                 KEY,
                 owner,
@@ -4355,6 +4775,8 @@ fn q74_panel_full_protocol_and_separate_channels() {
             assert_eq!(s.profile == 2, r.integrated());
             assert_eq!(s.charge.route, battery);
             assert_eq!(s.mode_unknown(), !r.wmi());
+            let restore = Command::Preference(Preference::RestoreMode);
+            assert_eq!(restore.candidate_for(s), r == PanelRoute::T140);
             for i in [1, 4, 5, 7, 8] {
                 assert!(Command::Toggle(i).candidate_for(s));
             }
@@ -4377,6 +4799,56 @@ fn q74_panel_full_protocol_and_separate_channels() {
             );
             assert_eq!(grant.fields.has(Demand::GPU_FIELDS), r.integrated());
             assert_eq!(grant.fields.has(Demand::CPU_FAN), r.rpm());
+            if r == PanelRoute::External {
+                let mut v = s.clone();
+                v.panel_read = openme_protocol::PanelRead {
+                    display: openme_protocol::DisplayTopology::Integrated,
+                    vendor: openme_protocol::VendorProtocol::T140Read,
+                    mode: Some(2),
+                    white: Some(3),
+                    fn_lock: Some(false),
+                    mux: None,
+                };
+                assert!(
+                    v.valid() && v.profile == 0 && v.switching.writable == 0 && v.mode_unknown()
+                );
+                for cmd in [
+                    Command::Toggle(0),
+                    Command::Toggle(2),
+                    Command::White(1),
+                    Command::Mode(1),
+                    Command::Preference(openme_protocol::Preference::RestoreMode),
+                    Command::Preference(openme_protocol::Preference::BatteryPerformance),
+                ] {
+                    assert!(!cmd.candidate_for(&v));
+                }
+                let a = v.permission(Target::Full, Demand(Demand::ALL), 1);
+                assert!(
+                    a.allow_gpu
+                        && !a.sample_gpu
+                        && a.fields.has(Demand::SECOND_FAN)
+                        && a.fields.has(Demand::GPU_FIELDS)
+                );
+                let mut report = diagnostics::SupportReport {
+                    summary: diagnostics::Summary::capture(&"a".repeat(32), &v),
+                    machine: Default::default(),
+                    audit: vec![],
+                    debug: vec![],
+                    dropped: 0,
+                };
+                assert!(diagnostics::SupportReport::jsonl(
+                    report.page().unwrap(),
+                    report.summary.full
+                )
+                .is_ok());
+                report.summary.integrated_telemetry = false;
+                assert!(report.page().is_err());
+                v.panel_read.mux = Some(false);
+                assert!(!v.valid());
+                v.panel_read.mux = None;
+                v.panel_read.display = openme_protocol::DisplayTopology::Nvidia;
+                assert!(!v.valid());
+            }
             assert!(!grant.fields.has(Demand::FACTORY));
             let report = diagnostics::SupportReport {
                 summary: diagnostics::Summary::capture(&"a".repeat(32), s),
@@ -4399,7 +4871,17 @@ fn q74_panel_full_protocol_and_separate_channels() {
                     let request = Frame::<Request>::decode(&bytes, KEY, 1 << 20)
                         .unwrap()
                         .payload;
+                    let is_dc = matches!(
+                        request.command,
+                        Command::Preference(Preference::BatteryPerformance)
+                    );
                     let receipt = core.execute(core.enqueue(KEY, request).unwrap()).unwrap();
+                    if is_dc
+                        && receipt.outcome == ConfigurationSaved
+                        && !ui.snapshot().options.battery_performance
+                    {
+                        assert_eq!(receipt.message.as_deref(), Some("电池电源模式未接管"));
+                    }
                     ui.settle(&Frame::new(KEY, receipt).encode().unwrap())
                         .unwrap()
                         .outcome
@@ -4414,6 +4896,43 @@ fn q74_panel_full_protocol_and_separate_channels() {
                     })
                 }};
             }
+            assert_eq!(
+                ui.snapshot().windows_camera,
+                openme_protocol::CameraProbe::NoCamera
+            );
+            log.camera.set(Some(true));
+            assert_eq!(own!(true), ReadbackConfirmed);
+            assert!(ui.snapshot().toggle_caps[3] && ui.snapshot().toggles[3]);
+            let mut forged = ui.snapshot().clone();
+            forged.windows_camera = openme_protocol::CameraProbe::Ambiguous;
+            assert!(!forged.valid());
+            let mut cam_report = diagnostics::SupportReport {
+                summary: diagnostics::Summary::capture(&"b".repeat(32), ui.snapshot()),
+                machine: Default::default(),
+                audit: vec![],
+                debug: vec![],
+                dropped: 0,
+            };
+            assert_eq!(cam_report.summary.camera_enabled, Some(true));
+            assert!(cam_report.page().is_ok());
+            cam_report.summary.camera_control = diagnostics::CameraControl::NativeEc;
+            assert!(cam_report.page().is_err());
+            assert_eq!(own!(false), ReadbackConfirmed);
+            assert!(!Command::Toggle(3).candidate_for(ui.snapshot()));
+            assert_eq!(own!(true), ReadbackConfirmed);
+            log.timeout.set(true);
+            assert_eq!(issue!(Command::Toggle(3)), Unknown);
+            assert!(ui.snapshot().toggles[3]);
+            log.timeout.set(false);
+            assert_eq!(issue!(Command::Toggle(3)), Applied);
+            assert!(!ui.snapshot().toggles[3]);
+            assert_eq!(issue!(Command::Toggle(3)), Applied);
+            assert_eq!(log.camera.get(), Some(true));
+            assert_eq!(log.writes.get(), 0);
+            assert_eq!(log.attempts.get(), 0);
+            log.camera.set(None);
+            assert_eq!(own!(true), ReadbackConfirmed);
+            assert!(!Command::Toggle(3).candidate_for(ui.snapshot()));
             assert_eq!(issue!(Command::Brightness(55)), ReadbackConfirmed);
             assert_eq!(ui.snapshot().brightness, 55);
             assert_eq!(issue!(Command::LowRefresh(true)), Applied);
@@ -4547,7 +5066,16 @@ fn q74_panel_full_protocol_and_separate_channels() {
                 (Some(82), Some(true))
             );
             core.drain_sampling(KEY, Some((KEY.generation, 1))).unwrap();
+            if r == PanelRoute::External {
+                log.ac.set(true);
+            }
             assert_eq!(own!(true), ReadbackConfirmed);
+            if r == PanelRoute::External {
+                assert!(ui.snapshot().panel_read.integrated());
+                log.ac.set(false);
+                assert_eq!(own!(true), ReadbackConfirmed);
+                assert!(!ui.snapshot().panel_read.integrated());
+            }
             if !r.wmi() {
                 assert!(!Command::Mode(0).candidate_for(ui.snapshot()));
                 return;
@@ -4558,6 +5086,16 @@ fn q74_panel_full_protocol_and_separate_channels() {
                     ConfigurationSaved
                 );
                 assert_eq!(ui.snapshot().options.battery_performance, enabled);
+            }
+            if r == PanelRoute::T140 {
+                assert!(!ui.snapshot().options.restore_mode);
+                assert_eq!(issue!(restore.clone()), ConfigurationSaved);
+                assert!(ui.snapshot().options.restore_mode);
+                assert_eq!(own!(false), ReadbackConfirmed);
+                assert_eq!(issue!(restore.clone()), ConfigurationSaved);
+                assert!(!restore.candidate_for(ui.snapshot()));
+                assert_eq!(own!(true), ReadbackConfirmed);
+                assert_eq!(issue!(restore.clone()), ConfigurationSaved);
             }
             assert_eq!(issue!(Command::Mode(2)), Rejected);
             assert_eq!(log.writes.get(), 0);
@@ -4587,6 +5125,57 @@ fn q74_panel_full_protocol_and_separate_channels() {
             log.changed.set(true);
             assert_eq!(own!(true), Unknown);
             assert!(ui.snapshot().released());
+            if r != PanelRoute::T140 {
+                return;
+            }
+            drop(core);
+            log.changed.set(false);
+            log.timeout.set(false);
+            // Only the confirmed manual choice (2) survives DC protection, reacquire and a failed write.
+            let boot = |ac: bool, start: Option<usize>, writes: u8| {
+                log.ac.set(ac);
+                log.mode.set(start);
+                log.writes.set(0);
+                let owner = HardwareAdapter {
+                    owner: ownership::simulated(),
+                    session: None,
+                };
+                let actor = HardwareCore::assemble_channels(
+                    KEY,
+                    owner,
+                    base.clone(),
+                    Store::open(root).unwrap(),
+                    None,
+                    None,
+                    Some(Box::new(Fake(r, log.clone()))),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(log.writes.get(), writes);
+                actor.current().clone()
+            };
+            assert_eq!(boot(true, Some(0), 1).mode, 2);
+            assert_eq!(boot(true, Some(2), 0).mode, 2);
+            assert_eq!(boot(false, Some(0), 1).mode, 1);
+            let unknown = boot(true, None, 0);
+            assert!(unknown.mode_unknown() && unknown.options.restore_mode);
+            assert!(restore.candidate_for(&unknown));
+            log.other_device.set(true);
+            assert!(!boot(true, Some(0), 0).options.restore_mode);
+            log.other_device.set(false);
+            log.no_supply.set(true);
+            assert_eq!(boot(true, Some(0), 0).mode, 0);
+            log.no_supply.set(false);
+            log.drift.set(true);
+            assert!(boot(true, Some(0), 0).mode_unknown());
+            log.timeout.set(true);
+            assert!(boot(true, Some(0), 1).mode_unknown());
+            log.timeout.set(false);
+            let path = data.join("t140-mode.json");
+            std::fs::write(&path, b"{}").unwrap();
+            assert!(!boot(true, Some(0), 0).options.restore_mode);
+            std::fs::remove_file(path).unwrap();
+            assert!(!boot(true, Some(0), 0).options.restore_mode);
         });
     }
 }
@@ -4596,7 +5185,8 @@ fn q74c_family_can_apply_cpu_only_without_gpu_or_fan_reading() {
     use openme_protocol::wire::Wire;
     let (mut adapter, mut s, log) = fixture(0, "q40-ok");
     adapter.session.as_mut().unwrap().candidate = true;
-    s.family_presets = true;
+    s.native_modes = true;
+    s.custom_slot = true;
     s.fans = FanTopology::Unknown;
     s.gpu = 0;
     s.prefs.running_gpu = 0;
@@ -4721,4 +5311,345 @@ fn q74d_list_only_notification_revises_and_supersedes_a_pending_trial_request() 
         Busy
     );
     assert!(client.trial().is_none() && log.borrow().writes.is_empty());
+}
+
+#[test]
+fn v71_slot_does_not_authorize_unknown_or_released_writes() {
+    let (_, mut s, _) = fixture(0, "");
+    s.native_modes = true;
+    s.custom_slot = false;
+    assert!(!Command::PrepareCustomTurbo.candidate_for(&s));
+    s.mode = openme_model::MODE_UNKNOWN;
+    s.mode_pending = true;
+    for n in 0..=3 {
+        assert!(!Command::Mode(n).candidate_for(&s));
+    }
+    s.hardware = openme_protocol::HardwareControl::Released;
+    assert!(!Command::Mode(0).candidate_for(&s));
+    s.native_modes = false;
+    s.custom_slot = true;
+    assert!(!s.valid());
+}
+
+#[test]
+fn r27_reacquire_refreshes_loaded_and_projected_catalogues() {
+    use openme_protocol::wire::Wire;
+    for loaded in [false, true] {
+        let (mut a, mut s, _) = fixture(0, "r27");
+        a.session.as_mut().unwrap().candidate = true;
+        s.native_modes = true;
+        s.book.project_turbo(None, None);
+        let mut core = openme_core_domain::Core::new(KEY, s, a).unwrap();
+        let seq = WakeSequence(1);
+        let mut ui = Session::attach(
+            &core.attached(Target::Full, seq).unwrap(),
+            KEY,
+            SessionGeneration(0),
+        )
+        .unwrap();
+        if loaded {
+            let req = ui.request_page(PageKind::Tuning, 0).unwrap();
+            let Wire::PageData(d) = core.dispatch(KEY, seq, Wire::PageRequest(req)).unwrap() else {
+                panic!()
+            };
+            ui.receive_page(KEY, d).unwrap();
+        }
+        let items = ui.snapshot().book.items.clone();
+        let cmd = Command::Hardware {
+            active: true,
+            expected: ui.snapshot().revision,
+        };
+        let req = Frame::<Request>::decode(&ui.request(cmd).unwrap(), KEY, 1 << 20)
+            .unwrap()
+            .payload;
+        let Wire::Receipt(r) = core.dispatch(KEY, seq, Wire::Request(req)).unwrap() else {
+            panic!()
+        };
+        ui.settle(&Frame::new(KEY, r).encode().unwrap()).unwrap();
+        assert_eq!(ui.snapshot().book.items, items);
+        assert_eq!(ui.snapshot().book.turbo, Some([75, 85, 145]));
+        assert!(ui.snapshot().native_modes && ui.snapshot().custom_slot);
+        assert_eq!(ui.snapshot().switching.writable, 0);
+    }
+}
+
+#[test]
+fn r27_legacy_release_and_reacquire_preserves_monitoring_only() {
+    let (mut a, mut s, log) = fixture(0, "r27-legacy");
+    a.session.as_mut().unwrap().candidate = true;
+    s.charge = ChargeState::for_route(ChargeRoute::LegacyBlocked);
+    s.percent = None;
+    s.native_modes = false;
+    s.custom_slot = false;
+    s.book.project_turbo(None, None);
+    assert!(s.valid());
+    for active in [false, true] {
+        let expected = s.revision;
+        let r = send(&mut a, &mut s, Command::Hardware { active, expected });
+        assert_eq!(r.outcome, ReadbackConfirmed, "{:?}", r.message);
+        assert_eq!(s.released(), !active);
+        assert!(!s.native_modes);
+        assert!(s.book.turbo.is_none());
+        assert_eq!(s.switching.writable, 0);
+        assert_eq!(s.charge.route, ChargeRoute::LegacyBlocked);
+    }
+    assert_eq!(log.borrow().writes, ["relinquish", "relinquish", "observe"]);
+}
+
+#[test]
+fn r29_running_only_attachment_and_refresh_without_fan_evidence() {
+    let (mut a, mut s, log) = fixture(0, "running-only");
+    a.session.as_mut().unwrap().candidate = true;
+    s.fans = FanTopology::Unknown;
+    s.native_modes = true;
+    s.gpu = s.prefs.running_gpu;
+    s.switching = GpuSwitch {
+        epoch: 1,
+        status: GpuStatus::RunningOnly,
+        ..Default::default()
+    };
+    let mut core = openme_core_domain::Core::new(KEY, s.clone(), a).unwrap();
+    let mut ui = Session::attach(
+        &core.attached(Target::Full, WakeSequence(1)).unwrap(),
+        KEY,
+        SessionGeneration(0),
+    )
+    .unwrap();
+    let req = Frame::<Request>::decode(&ui.request(Command::ReadGpu).unwrap(), KEY, 1 << 20)
+        .unwrap()
+        .payload;
+    let pending = core.begin_display(KEY, req).unwrap();
+    let receipt = core.complete_display(pending).unwrap();
+    ui.settle(&Frame::new(KEY, receipt).encode().unwrap())
+        .unwrap();
+    let next = ui.snapshot();
+    assert_eq!(next.switching.status, GpuStatus::RunningOnly);
+    assert_eq!(next.switching.epoch, 2);
+    assert_eq!(next.prefs.running_gpu, 1);
+    for i in 0..3 {
+        assert!(!next.select_gpu(i).candidate_for(next));
+    }
+    assert!(log.borrow().writes.is_empty());
+}
+
+#[test]
+fn r30_panel_telemetry_cannot_survive_release_and_reacquire() {
+    let (mut a, mut s, _) = fixture(0, "r27");
+    a.session.as_mut().unwrap().candidate = true;
+    s.gpu = 0;
+    s.prefs.running_gpu = 0;
+    s.switching = GpuSwitch {
+        epoch: 1,
+        status: GpuStatus::PanelOnly,
+        ..Default::default()
+    };
+    for active in [false, true] {
+        let expected = s.revision;
+        let r = send(&mut a, &mut s, Command::Hardware { active, expected });
+        assert_eq!(r.outcome, ReadbackConfirmed, "{:?}", r.message);
+        assert_eq!(s.released(), !active);
+        assert!(!s.discrete_telemetry());
+        assert_eq!(s.switching.status, GpuStatus::Unconfirmed);
+        assert_eq!(s.switching.writable, 0);
+    }
+}
+
+#[test]
+fn r30_panel_only_read_and_revocation_cross_authenticated_session() {
+    let (mut a, mut s, log) = fixture(0, "panel-only");
+    a.session.as_mut().unwrap().candidate = true;
+    s.native_modes = true;
+    let mut core = openme_core_domain::Core::new(KEY, s, a).unwrap();
+    let mut ui = Session::attach(
+        &core.attached(Target::Full, WakeSequence(1)).unwrap(),
+        KEY,
+        SessionGeneration(0),
+    )
+    .unwrap();
+    let req = Frame::<Request>::decode(&ui.request(Command::ReadGpu).unwrap(), KEY, 1 << 20)
+        .unwrap()
+        .payload;
+    let pending = core.begin_display(KEY, req).unwrap();
+    let receipt = core.complete_display(pending).unwrap();
+    ui.settle(&Frame::new(KEY, receipt).encode().unwrap())
+        .unwrap();
+    let s = ui.snapshot();
+    assert_eq!(s.switching.status, GpuStatus::PanelOnly);
+    let epoch = s.switching.epoch;
+    assert!(!s.can_set_igpu_unlock(true) && !s.tuning_access().discrete);
+    for i in 0..3 {
+        assert!(!s.select_gpu(i).candidate_for(s));
+    }
+    let mut bad = s.clone();
+    bad.switching.writable = 7;
+    assert!(!bad.valid());
+    bad = s.clone();
+    bad.prefs.running_gpu = 2;
+    assert!(!bad.valid());
+    let old = openme_protocol::SamplingPlan {
+        target: Target::Full,
+        profile: s.profile,
+        id: 1,
+        previous: None,
+        revision: s.revision,
+        fields: openme_protocol::Demand(openme_protocol::Demand::GPU_FIELDS),
+    };
+    assert!(core.revoke_gpu_grant().unwrap());
+    assert!(!core.revoke_gpu_grant().unwrap());
+    let mut bad = old;
+    bad.revision = core.current().revision;
+    assert!(core.plan_board(KEY, bad).is_err());
+    bad = old;
+    bad.fields.0 |= openme_protocol::Demand::FACTORY;
+    assert!(core.plan_board(KEY, bad).is_err());
+    let closed = core.plan_board(KEY, old).unwrap();
+    assert!(
+        matches!(closed, openme_protocol::wire::Wire::PlanAck(a) if a.id == 1 && a.fields.0 == 0 && !a.sample_gpu)
+    );
+    assert_eq!(core.sampling(), None);
+    assert!(core.plan_board(KEY, old).is_err());
+    ui.adopt(&Frame::new(KEY, core.current().clone()).encode().unwrap())
+        .unwrap();
+    assert_eq!(ui.snapshot().switching.status, GpuStatus::Unconfirmed);
+    assert_eq!(ui.snapshot().switching.epoch, epoch + 1);
+    assert!(!core.renew_panel(epoch).unwrap());
+    assert!(core.renew_panel(epoch + 1).unwrap());
+    let mut forged = core.current().clone();
+    forged.switching.writable = 7;
+    assert!(!ui.display_update(&forged));
+    ui.adopt(&Frame::new(KEY, core.current().clone()).encode().unwrap())
+        .unwrap();
+    assert_eq!(ui.snapshot().switching.epoch, epoch + 2);
+    assert!(ui.snapshot().discrete_telemetry() && !ui.snapshot().tuning_access().discrete);
+    assert!(!core.renew_panel(epoch + 1).unwrap());
+    assert!(log.borrow().writes.is_empty());
+}
+
+#[test]
+fn r30_unknown_custom_flags_allow_reads_but_no_editor_or_gpu_wake_on_auto() {
+    use openme_protocol::wire::Wire;
+    let (mut a, mut s, log) = fixture(0, "q40-clock");
+    a.session.as_mut().unwrap().candidate = true;
+    s.mode = openme_model::MODE_UNKNOWN;
+    s.mode_pending = true;
+    s.toggle_caps[6] = false;
+    s.native_modes = true;
+    s.book.project_turbo(None, None);
+    assert!(s.tuning_access().discrete && s.switching.status.confirmed());
+    let mut core = openme_core_domain::Core::new(KEY, s, a).unwrap();
+    let seq = WakeSequence(1);
+    let mut ui = Session::attach(
+        &core.attached(Target::Full, seq).unwrap(),
+        KEY,
+        SessionGeneration(0),
+    )
+    .unwrap();
+    let page = ui.request_page(PageKind::Tuning, 0).unwrap();
+    let Wire::PageData(data) = core.dispatch(KEY, seq, Wire::PageRequest(page)).unwrap() else {
+        panic!()
+    };
+    ui.receive_page(KEY, data).unwrap();
+    for cmd in [Command::ReadTuningAuto, Command::ReadTuning] {
+        let req = Frame::<Request>::decode(&ui.request(cmd).unwrap(), KEY, 1 << 20)
+            .unwrap()
+            .payload;
+        let receipt = core.execute(core.enqueue(KEY, req).unwrap()).unwrap();
+        assert_eq!(receipt.outcome, Applied);
+        let read = receipt.tuning.unwrap();
+        let o = read.sample.unwrap();
+        assert!(!o.standard && !o.table_ready && !o.gpu_power_ready && read.clock_khz.is_none());
+        let bytes = Frame::new(KEY, receipt).encode().unwrap();
+        let mut bad = Frame::<Receipt>::decode(&bytes, KEY, 1 << 20)
+            .unwrap()
+            .payload;
+        bad.tuning
+            .as_mut()
+            .unwrap()
+            .sample
+            .as_mut()
+            .unwrap()
+            .standard = true;
+        assert!(ui.settle(&Frame::new(KEY, bad).encode().unwrap()).is_err());
+        ui.settle(&bytes).unwrap();
+        assert!(ui.snapshot().mode_unknown() && ui.snapshot().book.turbo.is_none());
+        assert!(!Command::Mode(2).candidate_for(ui.snapshot()));
+    }
+    assert_eq!(log.borrow().discrete_reads, vec![false, true]);
+    assert!(log.borrow().writes.is_empty());
+}
+
+#[test]
+fn r33_chain_owned_custom_edit_uses_fresh_grant_without_factory_transition() {
+    let (mut a, mut s, log) = fixture(0, "q40-gpu");
+    a.session.as_mut().unwrap().candidate = true;
+    s.mode = 3;
+    s.book.saved.values[4..8].copy_from_slice(&[115, 10, 0, 0]);
+    s.book.saved.turbo = false;
+    s.book.saved.boost = true;
+    s.book.saved.custom_fans = false;
+    s.book.project_turbo(None, None);
+    log.borrow_mut().retained = true;
+    for _ in 0..2 {
+        let read = send(&mut a, &mut s, Command::ReadTuning).tuning.unwrap();
+        assert!(read.sample.unwrap().direct_custom(3, false));
+        let t = s.book.saved;
+        let cmd = Command::ApplyCpuFans {
+            active: s.book.active.clone(),
+            baseline_id: read.id,
+            pl1: t.values[0] as u8,
+            pl2: t.values[1] as u8,
+            pl4: t.values[2] as u8,
+            thermal: CpuThermal::Keep,
+            fans: CpuFans::KeepFactory,
+            offsets: None,
+            gpu_power: GpuPower::Dynamic(10).as_ranged(),
+            ramp_smooth: t.smooth,
+            ramp_ms: t.values[8] as u16,
+        };
+        let reply = send(&mut a, &mut s, cmd.clone());
+        assert_eq!(reply.outcome, ReadbackConfirmed, "{:?}", reply.message);
+        assert_eq!(send(&mut a, &mut s, cmd).outcome, Rejected);
+    }
+    assert_eq!(log.borrow().writes, ["cpu-fans", "cpu-fans"]);
+}
+
+#[test]
+fn r33_chain_unowned_custom_gpu_requires_one_factory_read_before_restore() {
+    let (mut a, mut s, log) = fixture(0, "q40-gpu");
+    a.session.as_mut().unwrap().candidate = true;
+    s.mode = 3;
+    s.options.restore_mode = true;
+    s.book.saved.values[4..8].copy_from_slice(&[115, 10, 0, 0]);
+    s.book.saved.turbo = false;
+    s.book.saved.boost = true;
+    s.book.saved.custom_fans = false;
+    s.book.project_turbo(None, None);
+    s.custom.choice = Choice::Selected(s.book.active.clone());
+    log.borrow_mut().unowned_custom = true;
+    let first = send(&mut a, &mut s, Command::ReadTuning).tuning.unwrap();
+    let obs = first.sample.unwrap();
+    assert!(obs.gpu_needs_turbo && first.valid());
+    assert!(obs.needs_turbo(false) && !obs.direct_custom(3, false));
+    let row = crate::storage::CustomRestore {
+        id: s.book.active.clone(),
+        running: s.prefs.running_gpu,
+        tuning: s.book.saved,
+        gpu: GpuPower::Dynamic(10).as_ranged(),
+        thermal: CpuThermal::Keep,
+        curve: false,
+        owner: None,
+    };
+    assert!(log.borrow().writes.is_empty());
+    a.restore_custom(&mut s, &row, false).unwrap();
+    assert_eq!(s.mode, 3);
+    let log = log.borrow();
+    assert_eq!(log.discrete_reads, [true, true, true]);
+    assert_eq!(
+        log.writes
+            .iter()
+            .copied()
+            .filter(|&w| w == "ec" || w == "cpu-fans")
+            .collect::<Vec<_>>(),
+        ["ec", "cpu-fans"]
+    );
 }

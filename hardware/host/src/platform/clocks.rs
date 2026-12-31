@@ -18,7 +18,7 @@ use windows::{
 type Handle = *mut c_void;
 type Init = unsafe extern "C" fn() -> i32;
 type Count = unsafe extern "C" fn(*mut u32) -> i32;
-type Lookup = unsafe extern "C" fn(*const u8, *mut Handle) -> i32;
+type Lookup = unsafe extern "C" fn(u32, *mut Handle) -> i32;
 type Info = unsafe extern "C" fn(Handle, *mut Pci) -> i32;
 type Clock = unsafe extern "C" fn(Handle, *mut Offset) -> i32;
 type Enumerate = unsafe extern "C" fn(*mut Handle, *mut u32) -> i32;
@@ -26,8 +26,6 @@ type Pstates = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 type Address = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 type Id = unsafe extern "C" fn(Handle, *mut u32, *mut u32, *mut u32, *mut u32) -> i32;
 type Query = unsafe extern "C" fn(u32) -> Handle;
-const BDF: &[u8] = b"00000000:01:00.0\0";
-const PCI: [u32; 5] = [0, 1, 0, 0x282010de, 0x13991d05];
 const P0_V1: u32 = (1 << 16) | 7316;
 const OFFSET_V1: u32 = (1 << 24) | 24;
 static RELEASE_FAILED: AtomicBool = AtomicBool::new(false);
@@ -62,6 +60,97 @@ impl Offset {
     }
 }
 
+fn driver_matches(text: &[u8], v: u32) -> bool {
+    // NVML reports e.g. "581.08" and NVAPI reports 58108.
+    (10000..=99999).contains(&v)
+        && text.starts_with(format!("{}.{:02}\0", v / 100, v % 100).as_bytes())
+}
+
+// Match the unique awake Windows display to both vendor APIs. Only retain
+// PCI model/subsystem fields, never the Windows instance identifier.
+fn display_ids(instance: &str) -> Option<[u32; 2]> {
+    let rest = instance.strip_prefix(r"PCI\VEN_10DE&DEV_")?;
+    let (dev, rest) = rest.split_once("&SUBSYS_")?;
+    let sub = rest.split(['&', '\\']).next()?;
+    if dev.len() != 4
+        || sub.len() != 8
+        || !dev
+            .bytes()
+            .chain(sub.bytes())
+            .all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let dev = u32::from_str_radix(dev, 16).ok()?;
+    let sub = u32::from_str_radix(sub, 16).ok()?;
+    (dev != 0 && dev != 0xffff && sub != 0 && sub != u32::MAX)
+        .then_some([(dev << 16) | 0x10de, sub])
+}
+
+fn pci_matches(pci: &Pci, display: [u32; 2], [bus, slot, dev, sub]: [u32; 4]) -> bool {
+    (1..=255).contains(&bus)
+        && slot < 32
+        && [dev, sub] == display
+        && pci.ids == [0, bus, slot, dev, sub]
+        && pci
+            .address
+            .starts_with(format!("00000000:{bus:02X}:{slot:02X}.0\0").as_bytes())
+}
+
+#[test]
+fn r31_clock_requires_one_consistent_pci_identity() {
+    for (bus, slot, dev, sub) in [
+        (1, 0, 0x282010de, 0x13991d05),
+        (10, 3, 0x2d5810de, 0x12341d05),
+    ] {
+        let id = format!(
+            r"PCI\VEN_10DE&DEV_{:04X}&SUBSYS_{sub:08X}&REV_A1\TEST",
+            dev >> 16
+        );
+        let ids = display_ids(&id).unwrap();
+        let mut pci = Pci {
+            ids: [0, bus, slot, dev, sub],
+            ..Default::default()
+        };
+        let addr = format!("00000000:{bus:02X}:{slot:02X}.0\0");
+        pci.address[..addr.len()].copy_from_slice(addr.as_bytes());
+        let api = [bus, slot, dev, sub];
+        assert!(pci_matches(&pci, ids, api));
+        for i in 0..4 {
+            let mut changed = api;
+            changed[i] ^= 1;
+            assert!(!pci_matches(&pci, ids, changed));
+        }
+        assert!(!pci_matches(&pci, [dev, sub ^ 1], api));
+        pci.address[15] = b'1';
+        assert!(!pci_matches(&pci, ids, api));
+    }
+    for bad in [
+        r"PCI\VEN_8086&DEV_2820&SUBSYS_13991D05",
+        r"PCI\VEN_10DE&DEV_1234",
+        r"PCI\VEN_10DE&DEV_0000&SUBSYS_12345678",
+        r"PCI\VEN_10DE&DEV_1234&SUBSYS_FFFFFFFF",
+    ] {
+        assert!(display_ids(bad).is_none());
+    }
+}
+
+#[test]
+fn r31_clock_driver_matches_observed_versions() {
+    assert!(driver_matches(b"621.47\0", 62147));
+    assert!(driver_matches(b"581.08\0", 58108));
+    for bad in [
+        b"581.08".as_slice(),
+        b"581.8\0",
+        b"581.08x\0",
+        b"+81.08\0",
+        b"000.00\0",
+    ] {
+        assert!(!driver_matches(bad, 58108));
+    }
+    assert!(!driver_matches(b"581.08\0", 58109));
+}
+
 struct Library(HMODULE, Option<Init>);
 impl Library {
     fn load(name: PCWSTR) -> Option<Self> {
@@ -86,7 +175,24 @@ impl Drop for Library {
         }
     }
 }
+use openme_protocol::diagnostics::{ClockFailure as Failure, NativeReport};
+// A failure code is diagnostic only. Neither a successful recovery read nor
+// an unavailable report buffer may alter the outcome of a driver operation.
+#[derive(Clone)]
+struct Diagnostic(std::rc::Rc<std::cell::RefCell<NativeReport>>);
+impl Diagnostic {
+    fn record(&self, value: Option<Failure>) {
+        if let Ok(mut report) = self.0.try_borrow_mut() {
+            report.tuning.clock_failure = value;
+        }
+    }
+    fn failed<T>(&self, stage: Failure) -> Option<T> {
+        self.record(Some(stage));
+        None
+    }
+}
 struct Session {
+    diagnostic: Diagnostic,
     id: u64,
     _api: Library,
     _ml: Library,
@@ -96,17 +202,36 @@ struct Session {
     get: Clock,
     set: Clock,
     enumerate: Enumerate,
+    display: [u32; 2],
+    pci_id: Id,
+    bus: Address,
+    slot: Address,
+    bound_pci: Option<[u32; 5]>,
     states: Pstates,
     gpu: Handle,
     nv: Handle,
 }
 
-pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
+pub(super) fn open(
+    id: u64,
+    report: std::rc::Rc<std::cell::RefCell<NativeReport>>,
+) -> Option<Box<dyn Device>> {
+    let diagnostic = Diagnostic(report);
+    let mut stage = Failure::Device;
+    let result = open_checked(id, &diagnostic, &mut stage);
+    diagnostic.record(result.is_none().then_some(stage));
+    result
+}
+fn open_checked(id: u64, diagnostic: &Diagnostic, stage: &mut Failure) -> Option<Box<dyn Device>> {
     if RELEASE_FAILED.load(Ordering::Acquire) || openme_ipc::discrete_state() != Some((id, true)) {
         return None;
     }
+    *stage = Failure::Display;
+    let display = display_ids(&super::gpu::clock_instance()?)?;
+    *stage = Failure::Library;
     let mut ml = Library::load(w!("nvml.dll"))?;
     let mut api = Library::load(w!("nvapi64.dll"))?;
+    *stage = Failure::Api;
     // SAFETY: signatures match nvml.h and NVAPI x64. Resolve before use,
     // retain both modules, and pass only aligned buffers of the indicated sizes.
     unsafe {
@@ -130,6 +255,7 @@ pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
         }
         let shutdown = export!(ml, "nvmlShutdown", Init);
         let unload = getter!(0xd22bdd7e, Init);
+        *stage = Failure::Init;
         if export!(ml, "nvmlInit_v2", Init)() != 0 {
             return None;
         }
@@ -138,6 +264,7 @@ pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
             return None;
         }
         api.1 = Some(unload);
+        *stage = Failure::Driver;
         let version = export!(
             ml,
             "nvmlSystemGetDriverVersion",
@@ -147,19 +274,25 @@ pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
         let mut text = [0u8; 128];
         let mut v = 0;
         if version(text.as_mut_ptr(), 128) != 0
-            || !text.starts_with(b"621.47\0")
-            || driver(&mut v, text.as_mut_ptr()) != 0
-            || v != 62147
+            || driver(&mut v, [0u8; 128].as_mut_ptr()) != 0
+            || !driver_matches(&text, v)
         {
             return None;
         }
+        *stage = Failure::Api;
         let mut session = Session {
+            diagnostic: diagnostic.clone(),
             id,
             count: export!(ml, "nvmlDeviceGetCount_v2", Count),
-            lookup: export!(ml, "nvmlDeviceGetHandleByPciBusId_v2", Lookup),
+            lookup: export!(ml, "nvmlDeviceGetHandleByIndex_v2", Lookup),
             info: export!(ml, "nvmlDeviceGetPciInfo_v3", Info),
             get: export!(ml, "nvmlDeviceGetClockOffsets", Clock),
             set: export!(ml, "nvmlDeviceSetClockOffsets", Clock),
+            display,
+            pci_id: getter!(0x2ddfb66e, Id),
+            bus: getter!(0x1be0b8e5, Address),
+            slot: getter!(0x2a0a350f, Address),
+            bound_pci: None,
             enumerate: getter!(0xe5ac921f, Enumerate),
             states: getter!(0x6ff81213, Pstates),
             gpu: null_mut(),
@@ -167,15 +300,9 @@ pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
             _api: api,
             _ml: ml,
         };
-        let (gpu, nv) = session.handles()?;
-        let (mut dev, mut sub, mut rev, mut ext, mut bus, mut slot) = (0, 0, 0, 0, 0, 0);
-        if getter!(0x2ddfb66e, Id)(nv, &mut dev, &mut sub, &mut rev, &mut ext) != 0
-            || getter!(0x1be0b8e5, Address)(nv, &mut bus) != 0
-            || getter!(0x2a0a350f, Address)(nv, &mut slot) != 0
-            || [0, bus, slot, dev, sub] != PCI
-        {
-            return None;
-        }
+        *stage = Failure::Pci;
+        let (gpu, nv, pci) = session.identify()?;
+        session.bound_pci = Some(pci);
         session.gpu = gpu;
         session.nv = nv;
         Some(Box::new(session))
@@ -183,6 +310,11 @@ pub(super) fn open(id: u64) -> Option<Box<dyn Device>> {
 }
 impl Session {
     fn handles(&self) -> Option<(Handle, Handle)> {
+        let (gpu, nv, pci) = self.identify()?;
+        (self.bound_pci == Some(pci)).then_some((gpu, nv))
+    }
+
+    fn identify(&self) -> Option<(Handle, Handle, [u32; 5])> {
         if openme_ipc::discrete_state() != Some((self.id, true)) {
             return None;
         }
@@ -194,19 +326,25 @@ impl Session {
         unsafe {
             if (self.count)(&mut n) != 0
                 || n != 1
-                || (self.lookup)(BDF.as_ptr(), &mut gpu) != 0
+                || (self.lookup)(0, &mut gpu) != 0
                 || gpu.is_null()
                 || (self.info)(gpu, &mut pci) != 0
-                || pci.ids != PCI
-                || !pci.address.starts_with(BDF)
                 || (self.enumerate)(gpus.as_mut_ptr(), &mut n) != 0
                 || n != 1
                 || gpus[0].is_null()
             {
                 return None;
             }
+            let (mut dev, mut sub, mut rev, mut ext, mut bus, mut slot) = (0, 0, 0, 0, 0, 0);
+            if (self.pci_id)(gpus[0], &mut dev, &mut sub, &mut rev, &mut ext) != 0
+                || (self.bus)(gpus[0], &mut bus) != 0
+                || (self.slot)(gpus[0], &mut slot) != 0
+                || !pci_matches(&pci, self.display, [bus, slot, dev, sub])
+            {
+                return None;
+            }
         }
-        Some((gpu, gpus[0]))
+        Some((gpu, gpus[0], pci.ids))
     }
 }
 
@@ -284,8 +422,8 @@ fn p0_requires_unique_domains_exact_units_and_valid_layout() {
 
 impl Device for Session {
     fn read(&self, observed: &mut Reading) -> Option<[Domain; 2]> {
-        if self.handles()? != (self.gpu, self.nv) {
-            return None;
+        if self.handles() != Some((self.gpu, self.nv)) {
+            return self.diagnostic.failed(Failure::Pci);
         }
         let mut ml = [Offset::new(0, 0), Offset::new(1, 0)];
         let mut w = [0u32; 1829];
@@ -294,18 +432,19 @@ impl Device for Session {
         unsafe {
             for d in &mut ml {
                 if (self.get)(self.gpu, d) != 0 {
-                    return None;
+                    return self.diagnostic.failed(Failure::NvmlRead);
                 }
             }
             observed.nvml_mhz = Some([ml[0].value, ml[1].value]);
             if (self.states)(self.nv, w.as_mut_ptr()) != 0 {
-                return None;
+                return self.diagnostic.failed(Failure::P0Read);
             }
         }
-        paired(&w, ml, observed)
+        paired(&w, ml, observed).or_else(|| self.diagnostic.failed(Failure::P0Layout))
     }
     fn set(&self, i: usize, value: i32) -> bool {
         if i >= 2 || self.handles() != Some((self.gpu, self.nv)) {
+            self.diagnostic.record(Some(Failure::Pci));
             return false;
         }
         // SAFETY: only the owner supplies a checked single-domain P0 value.
@@ -313,6 +452,27 @@ impl Device for Session {
         // The calibration used this settle interval. A failed call can also
         // have changed P0, so wait before the compensating read in either case.
         std::thread::sleep(std::time::Duration::from_millis(80));
+        if !accepted {
+            self.diagnostic.record(Some(Failure::Set));
+        }
         accepted
+    }
+}
+
+#[test]
+fn r33_chain_clock_failure_diagnostics_are_passive() {
+    let report = std::rc::Rc::new(std::cell::RefCell::new(NativeReport::default()));
+    let diag = Diagnostic(report.clone());
+    for reason in [
+        Failure::Device,
+        Failure::Driver,
+        Failure::Pci,
+        Failure::P0Layout,
+        Failure::Set,
+    ] {
+        assert_eq!(diag.failed::<u8>(reason), None);
+        let locked = report.borrow();
+        diag.record(None);
+        assert_eq!(locked.tuning.clock_failure, Some(reason));
     }
 }

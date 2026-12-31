@@ -38,19 +38,34 @@ impl Native {
             None,
             CLSCTX_INPROC_SERVER,
         )?;
-        let (name, pattern, ext) = match kind {
-            Kind::Report => (w!("脱敏诊断报告"), w!("*.jsonl"), w!("jsonl")),
-            Kind::Icc => (w!("显示器颜色配置"), w!("*.icc;*.icm"), w!("icc")),
-            _ => (w!("调校方案"), w!("*.json"), w!("json")),
-        };
-        dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+        let filter = |name, pattern| Common::COMDLG_FILTERSPEC {
             pszName: name,
             pszSpec: pattern,
-        }])?;
+        };
+        let ext = match kind {
+            Kind::Report => {
+                dlg.SetFileTypes(&[
+                    filter(w!("JSON 诊断报告 (*.json)"), w!("*.json")),
+                    filter(w!("纯文本 (*.txt)"), w!("*.txt")),
+                    filter(w!("Markdown (*.md)"), w!("*.md")),
+                    filter(w!("逐行 JSON (*.jsonl)"), w!("*.jsonl")),
+                ])?;
+                dlg.SetFileTypeIndex(1)?;
+                w!("json")
+            }
+            Kind::Icc => {
+                dlg.SetFileTypes(&[filter(w!("显示器颜色配置"), w!("*.icc;*.icm"))])?;
+                w!("icc")
+            }
+            _ => {
+                dlg.SetFileTypes(&[filter(w!("调校方案"), w!("*.json"))])?;
+                w!("json")
+            }
+        };
         dlg.SetDefaultExtension(ext)?;
         if save {
             dlg.SetFileName(if matches!(kind, Kind::Report) {
-                w!("OpenMe-report.jsonl")
+                w!("OpenMe-report.json")
             } else {
                 w!("OpenMe-preset.json")
             })?

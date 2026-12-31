@@ -7,10 +7,13 @@ pub struct Flyout {
     pub rows: Vec<(String, Option<u32>)>,
     pub selected: Option<usize>,
     pub cursor: Option<usize>,
+    pub pressed_row: Option<usize>,
     disabled: Vec<usize>,
     page: usize,
     rate_slots: usize,
+    pub(crate) plan_label_width: f32,
 }
+const ROW_INSET: f32 = 5.;
 const PLAN_PAGE: usize = 10;
 const RATE_PAGE: usize = 8;
 fn selected_page(owner: Action, index: usize) -> usize {
@@ -21,6 +24,7 @@ fn selected_page(owner: Action, index: usize) -> usize {
     }
 }
 impl Flyout {
+    pub(crate) const LABEL_PAD: f32 = 30.;
     // Reserve one stable footer for pointer and screen-reader paging. Its
     // indices never identify a rate or go through the command path.
     pub fn fit_rates(&mut self, height: f32) {
@@ -102,6 +106,7 @@ impl Flyout {
             owner,
             disabled: Vec::new(),
             rate_slots: RATE_PAGE,
+            plan_label_width: 0.,
             page: if owner == Action::ChangeRate {
                 selected / RATE_PAGE * RATE_PAGE
             } else {
@@ -110,6 +115,7 @@ impl Flyout {
             rows: labels.iter().map(|s| (s.to_string(), None)).collect(),
             selected: Some(selected),
             cursor: Some(selected),
+            pressed_row: None,
         }
     }
     pub fn colors(selected: Option<usize>) -> Self {
@@ -118,12 +124,14 @@ impl Flyout {
             disabled: Vec::new(),
             page: 0,
             rate_slots: RATE_PAGE,
+            plan_label_width: 0.,
             rows: SWATCHES
                 .iter()
                 .map(|&(name, c)| (name.to_owned(), Some(c)))
                 .collect(),
             selected,
             cursor: Some(selected.unwrap_or(0)),
+            pressed_row: None,
         }
     }
     pub fn enabled(&self, i: usize) -> bool {
@@ -162,8 +170,13 @@ impl Flyout {
         }
     }
     pub fn bounds(&self, l: &Layout) -> Box2 {
-        let r = l.area(self.owner);
-        let width: f32 = if matches!(self.owner, Action::PowerPlans | Action::IccPreset) {
+        let turbo = self.owner == Action::TurboMenu;
+        let r = l.area(if turbo { Action::Mode(2) } else { self.owner });
+        let width: f32 = if turbo {
+            144.
+        } else if self.owner == Action::PowerPlans {
+            r.w.max(self.plan_label_width + Self::LABEL_PAD + 2. * ROW_INSET)
+        } else if self.owner == Action::IccPreset {
             320.
         } else if matches!(self.owner, Action::Tuning(_)) {
             if self.disabled.is_empty() {
@@ -191,7 +204,12 @@ impl Flyout {
         }
         let i = i - self.page;
         let h = self.row_height(r);
-        Box2::new(r.x + 5., r.y + 5. + i as f32 * h, (r.w - 10.).max(0.), h)
+        Box2::new(
+            r.x + ROW_INSET,
+            r.y + 5. + i as f32 * h,
+            (r.w - 2. * ROW_INSET).max(0.),
+            h,
+        )
     }
     pub fn at(&self, l: &Layout, x: f32, y: f32) -> Option<usize> {
         (self.page..(self.page + self.visible()).min(self.rows.len()))

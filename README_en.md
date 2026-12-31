@@ -14,19 +14,19 @@
 
 **Open-Me** is a free, open-source third-party control center for MECHREVO and compatible Tongfang laptops on Windows x64 (evolved from an architectural rewrite of Open-Revo). It is designed for low resource overhead, a restrained native interface, transparent behavior, and safe hardware control.
 
-**Getting the installer:** Open the [latest release](https://github.com/csucm/Open-Me/releases/latest) and download the file ending in `Setup-x64.exe` under **Assets** (for example, `Open-Me-0.7.5-Setup-x64.exe`). Downloads are free and you do not need the source archive.
+**Getting the installer:** Open the [latest release](https://github.com/csucm/Open-Me/releases/latest) and download the file ending in `Setup-x64.exe` under **Assets** (for example, `Open-Me-0.7.7-Setup-x64.exe`). Downloads are free and you do not need the source archive.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/previews/open-me-0.7.5/night.png">
   <img src="docs/previews/open-me-0.7.5/overview.png" alt="Open-Me overview dashboard with 60-second CPU, GPU, VRAM and dual-fan trends, performance modes, battery limit and quick toggles">
 </picture>
 
-*Previews show the Chinese UI of Open-Me 0.7.5 with sample data and adapt automatically to GitHub’s light/dark theme. Available options vary by hardware model, firmware, and driver.*
+*Previews show the Chinese UI with sample data (captured on 0.7.5) and adapt automatically to GitHub’s light/dark theme. Available options vary by hardware model, firmware, and driver.*
 
 ## Architecture & Design
 
 - **Pure native implementation, low footprint**
-  Written in Rust on top of Win32 and Direct3D 11 / Direct2D / DirectComposition, with no WebView2 or bundled browser runtime. The installer is around 8 MB. Closing the window immediately exits the UI process and releases graphics resources, leaving only a lightweight tray service using a few megabytes of RAM. The UI renders on the integrated GPU by preference and avoids waking a sleeping discrete GPU during routine status checks.
+  The UI, resident hardware core, and standalone updater are all written in Rust on top of Win32 and Direct3D 11 / Direct2D / DirectComposition, with no WebView2 or bundled browser runtime. The installer is around 5 MB. Closing the window immediately exits the UI process and releases graphics resources, leaving only a lightweight tray service using a few megabytes of RAM. The UI renders on the integrated GPU by preference and avoids waking a sleeping discrete GPU during routine status checks.
 - **Restrained native UI & dual-panel workflow**
   Follows Windows native design conventions with light, dark, system-follow, and high-contrast themes, Windows 11 Mica backdrop, and per-monitor DPI scaling—without ads or intrusive popups. Open-Me offers both a **Full dashboard** and a compact **Mini overlay** invoked from the system tray with optional auto-hide on focus loss and remembered window position.
 - **Smooth, configurable transitions**
@@ -55,12 +55,12 @@
 
 Every hardware control is gated by actual probed device capabilities. Unsupported or unverified items stay read-only or clearly labeled rather than issuing speculative register writes:
 
-- **Real-time monitoring**: 60-second continuous trend charts for CPU, GPU, VRAM usage, and dual fan speeds that persist seamlessly across Full/Mini switches and page navigation.
-- **Performance & graphics**: Switch between Office, Balance, and Turbo modes with AC/battery protection and optional startup profile restore; supports Hybrid, Discrete, and iGPU modes where hardware allows. On verified models, multi-profile custom tuning lets you adjust CPU power limits (PL1 / PL2 / PL4), thermal limit, fan curves, fan ramp smoothing, and GPU power/clock offsets.
+- **Real-time monitoring**: 60-second continuous trend charts for CPU (with physical core/thread counts), GPU, VRAM usage, and dual fan speeds (including 0 RPM idle) with independent per-metric polling that persists seamlessly across Full/Mini switches and page navigation.
+- **Performance, 50-series Turbo submodes & graphics**: Generic modern Tongfang hardware capability probing without per-model whitelists; supports Office, Balance, and Turbo modes plus factory Performance / Silent Turbo submodes on supported 50-series models, AC/battery protection, startup profile restore, and shutdown write-freeze protection. Automatically adapts between tri-mode (Hybrid / Discrete / iGPU) and dual-mode (Hybrid / Discrete) cold switching. Custom tuning supports in-place re-application for CPU power limits (PL1 / PL2 / PL4), thermal limit, dual-fan curves, ramp smoothing, and RTX 30 / 40 / 50 GPU power and clock offsets (falling back to read-only parameter preview when write preconditions are unmet).
 - **Display & color management**: Internal panel brightness control and refresh-rate switching across all panel-reported rates (with a 15-second confirmation guard and automatic low-refresh on battery); built-in global color filter (color temperature, saturation, contrast, gamma, RGB gain with JSON import/export), internal ICC profile switching, and Windows 11 Auto Color Management (ACM) toggle.
-- **Keyboard lighting & quick toggles**: Supports 4-zone RGB, single-zone RGB (with custom color picker), or multi-level white backlight according to hardware capability, alongside quick toggles for fan boost, Fn lock, Win lock, touchpad, camera, microphone, keep-awake, and display off.
-- **Power & battery protection**: 60% / 80% / 100% battery charge limits, power-off USB charging, and AC power recovery on supported protocols, plus Windows power plan switching and smart sleep guard.
-- **Hardware takeover & maintenance**: Toggle hardware takeover on or off directly from the system tray when switching between Open-Me and OEM software; includes local configuration backup/restore and redacted diagnostic report export.
+- **Keyboard lighting & quick toggles**: Supports 4-zone RGB, single-zone RGB (with custom color picker), or multi-level white backlight according to hardware capability, alongside quick toggles for fan boost, Fn lock, Win lock, touchpad, built-in camera, microphone, keep-awake, and display off; hardware mode keys remain responsive while panels are open.
+- **Power & battery protection**: 60% / 80% / 100% battery charge limits with clear status feedback and AC reconnect sync, power-off USB charging, and AC power recovery on supported protocols, plus Windows power plan switching, smart sleep guard, and a Battery High Performance toggle that tunes and cleanly restores Windows battery power policies.
+- **Native updater, hardware takeover & diagnostics**: Built-in scrollable native update dialog with mirror acceleration and automatic GitHub fallback, progress bar, and version skip; one-click tray hardware takeover toggle for alternating with OEM software; local configuration backup/restore and redacted diagnostic export (`.json` by default for direct GitHub Issue upload, plus `.txt` / `.md` / `.jsonl`).
 
 ## Interface Tour
 

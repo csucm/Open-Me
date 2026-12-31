@@ -50,24 +50,7 @@ pub(super) fn plans(os: &dyn Switches, op: &PowerCommand, link: bool) -> Checked
     }
 }
 
-pub(super) fn supply_ok(
-    n: usize,
-    allow_battery: bool,
-    ac: Option<bool>,
-    power: Option<u8>,
-) -> bool {
-    n < 2
-        || (matches!(n, 2 | 3)
-            && power.is_some_and(|p| {
-                p != 255
-                    && match ac {
-                        Some(true) => p & 62 == 0 || p & 1 != 0,
-                        Some(false) => allow_battery,
-                        None => false,
-                    }
-            }))
-}
-
+pub(super) use super::supply::permits_mode as supply_ok;
 pub(super) fn startup_target(n: usize, ac: Option<bool>, allow: bool) -> usize {
     if n != 0 && ac == Some(false) && !allow {
         1
@@ -230,20 +213,23 @@ impl Physical {
             .ok_or("开关状态变化或回读未确认，请检查设备")
     }
     pub(super) fn restore_supply(&self, n: usize) -> bool {
-        n < 2
-            || supply_ok(
-                n,
-                self.battery_performance,
-                (self.platform.ac_online)(),
-                self.read(0x07cc),
-            )
+        supply_ok(
+            n,
+            self.battery_performance,
+            (self.platform.ac_online)(),
+            self.read(0x07cc),
+        )
     }
     pub(super) fn temporary_office(
         &mut self,
         s: &Snapshot,
         row: Option<&crate::storage::CustomRestore>,
     ) -> Checked<()> {
-        if !self.platform.standard_modes || !self.native_switch() || self.owns_clocks() {
+        if !self.automatic_factory()
+            || !self.platform.native_modes
+            || !self.native_switch()
+            || self.owns_clocks()
+        {
             return Err("sleep transition unavailable");
         }
         let current = (self.platform.current_mode)().ok_or("sleep mode unavailable")?;
@@ -256,14 +242,12 @@ impl Physical {
         // Leave the Windows power overlay and saved mode alone. No wake-only
         // relaxation of device ownership applies before the system suspends.
         self.restoring = Some(0);
-        let result = crate::boundary(std::panic::AssertUnwindSafe(|| {
-            self.control(0, None, false)
-        }));
+        let result = crate::boundary(std::panic::AssertUnwindSafe(|| self.control(0, false)));
         self.restoring = None;
         result?;
         if !self.native_switch()
             || !(self.platform.current_mode)()
-                .is_some_and(|m| m.classify(true) == super::mode::Mode::Latched(0))
+                .is_some_and(|m| m.classify(true) == super::mode::Mode::Factory(0))
         {
             return Err("sleep office unconfirmed");
         }
@@ -276,30 +260,35 @@ impl Physical {
     ) -> Checked<crate::driver::WakeCheck> {
         use super::mode::Mode;
         use crate::driver::WakeCheck;
+        if !self.automatic_factory() {
+            // An observed variant can invalidate automatic table restoration
+            // without invalidating a main mode the firmware already retained.
+            // This branch is read-only and never seeds or replays a mode.
+            if s.turbo_submode.supported
+                && !s.turbo_submode.pending
+                && !s.mode_pending
+                && s.mode <= 2
+                && !self.platform.turbo.selection_blocked()
+                && !self.owns_clocks()
+                && self.native_switch()
+                && self.restore_supply(s.mode)
+                && (self.platform.capture)(&self.platform, None)
+                    .is_some_and(|image| image.mode.classify(true) == Mode::Factory(s.mode))
+                && self.native_switch()
+            {
+                return Ok(WakeCheck::Standard(s.mode));
+            }
+            return Err("wake target needs complete factory history");
+        }
         let ac = (self.platform.ac_online)().ok_or("wake supply unknown")?;
         let n = startup_target(s.mode, Some(ac), self.battery_performance);
         let current = (self.platform.current_mode)().ok_or("wake mode unavailable")?;
-        if current.reset_image() {
-            if s.mode_pending || s.mode > 3 {
-                return Err("no confirmed sleep target");
-            }
-            let permit = self
-                .permit_reset(true, Some(n), Some(current), Some(ac))
-                .map_err(|_| "wake reset not eligible")?;
-            self.apply_reset(s, permit, row, s.power.supply[2].enabled == Some(true))?;
-            return Ok(if n == 3 {
-                WakeCheck::PreparedCustom
-            } else {
-                WakeCheck::Standard(n)
-            });
-        }
-        if !self.platform.standard_modes
+        if !self.platform.native_modes
             || !self.native_switch()
             || !self.restore_supply(n)
             || (self.platform.ac_online)() != Some(ac)
             || (self.platform.current_mode)().map(ModeEvidence::masks) != Some(current.masks())
-            || (current.startup(true).is_none()
-                && !(gm6(&self.platform.identity, self.platform.control) && current.mixed_custom()))
+            || current.startup(true).is_none()
         {
             return Err("wake device or mode unconfirmed");
         }
@@ -323,17 +312,16 @@ impl Physical {
                 && self.live_targets(s, Some(row), Some(current)).1;
             return Ok(WakeCheck::Custom { matched });
         }
-        if current.classify(true) != Mode::Latched(n) || self.owned_gpu.get().is_some() {
+        if current.classify(true) != Mode::Factory(n) || self.owned_gpu.get().is_some() {
             let link = s.power.supply[2].enabled == Some(true);
             self.restoring = Some(n);
-            let write =
-                crate::boundary(std::panic::AssertUnwindSafe(|| self.control(n, None, link)));
+            let write = crate::boundary(std::panic::AssertUnwindSafe(|| self.control(n, link)));
             self.restoring = None;
             write?;
             if !self.native_switch()
                 || !self.restore_supply(n)
                 || !(self.platform.current_mode)()
-                    .is_some_and(|m| m.classify(true) == Mode::Latched(n))
+                    .is_some_and(|m| m.classify(true) == Mode::Factory(n))
             {
                 return Err("wake readback mismatch");
             }
@@ -342,6 +330,13 @@ impl Physical {
             self.release_clocks(false)?;
         }
         Ok(WakeCheck::Standard(n))
+    }
+    pub(super) fn initial_custom_live(&self) -> bool {
+        let p = &self.platform;
+        p.native_modes
+            && p.initial_mode.and_then(|mode| mode.startup(true)) == Some(3)
+            && self.native_switch()
+            && (p.current_mode)() == p.initial_mode
     }
     pub(super) fn initialize(
         &mut self,
@@ -354,17 +349,27 @@ impl Physical {
         let local = self.store.committed();
         let link = local.as_ref().is_some_and(|v| v.performance_link);
         s.power = read_power(&*self.platform.switches, link);
-        let restored = self.restore_at_startup(s, link);
+        let live_custom = self
+            .platform
+            .initial_mode
+            .and_then(|mode| mode.startup(true))
+            == Some(3);
+        if self.initial_custom_live() {
+            self.observe_owners(s, false);
+        }
+        let restored = if self.platform.native_modes && (self.automatic_factory() || live_custom) {
+            self.restore_at_startup(s, link)
+        } else {
+            (None, false, None)
+        };
         if !s.declarative {
             supply::refresh(self, &mut s.power);
         }
         if s.mode_unknown() {
-            self.platform.standard_modes = false;
-            self.platform.factory_probe = None;
-            self.platform.standard_tuning = false;
+            self.platform.native_modes = false;
         }
         // Local resident policy, independent of the current Windows scheme.
-        if self.platform.standard_modes && self.native_switch() {
+        if self.automatic_factory() && self.platform.native_modes && self.native_switch() {
             s.power.supply[3].supported = true;
             s.power.supply[3].enabled = Some(local.is_some_and(|v| v.sleep_office));
         }
@@ -377,6 +382,17 @@ impl Physical {
             let value = self.read_switch(i);
             s.toggle_caps[i] = value.is_some() && !(i == 6 && s.mode_unknown());
             s.toggles[i] = value.unwrap_or(false);
+        }
+        self.read_turbo(s);
+        if restored.1
+            && s.mode == 2
+            && s.options.restore_mode
+            && self.automatic_factory()
+            && self.platform.native_modes
+            && s.turbo_submode.saved.is_some()
+        {
+            let saved = s.turbo_submode.saved;
+            self.settle_turbo(s, saved, false);
         }
         restored
     }
@@ -492,7 +508,7 @@ mod tests {
                 (Some(false), Some(255)),
                 (Some(true), Some(6)),
             ] {
-                assert_eq!(supply_ok(n, true, ac, p), n < 2);
+                assert_eq!(supply_ok(n, true, ac, p), n < 2 && p == Some(6));
             }
         }
     }
@@ -504,7 +520,7 @@ mod tests {
                     enabled,
                     standard,
                     saved,
-                    super::super::mode::Mode::Latched(current),
+                    super::super::mode::Mode::Factory(current),
                     supply_ok(n, allow, ac, p),
                     true,
                 )
@@ -521,7 +537,7 @@ mod tests {
                 ok(true, true, 3, Some(n), false, Some(true), Some(6)),
                 n < 2
             );
-            assert_eq!(ok(true, true, 3, Some(n), true, None, None), n < 2);
+            assert!(!ok(true, true, 3, Some(n), true, None, None));
             for p in [0, 1, 63] {
                 assert!(ok(true, true, 3, Some(n), false, Some(true), Some(p)))
             }
@@ -531,7 +547,7 @@ mod tests {
                 true,
                 true,
                 x,
-                super::super::mode::Mode::Latched(0),
+                super::super::mode::Mode::Factory(0),
                 true,
                 true
             )

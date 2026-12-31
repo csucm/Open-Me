@@ -19,6 +19,63 @@ struct ClockReceipt {
     adapter: u64,
     native_mhz: [i32; 2],
 }
+mod factory;
+const OBSERVED_CURVES: &str = "observed-curves.json";
+const T140_MODE: &str = "t140-mode.json";
+const TURBO_PREF: &str = "turbo-submode.json";
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurboPreference {
+    key: String,
+    control: [u8; 4],
+    selected: openme_model::TurboSubmode,
+}
+impl Store {
+    pub(crate) fn turbo_preference(
+        &self,
+        key: &str,
+        control: [u8; 4],
+    ) -> Option<openme_model::TurboSubmode> {
+        if self.sealed || !valid_key(key) {
+            return None;
+        }
+        let (_pin, raw) = bounded_file(&self.data.join(TURBO_PREF)).ok()??;
+        if raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return None;
+        }
+        let row: TurboPreference = serde_json::from_slice(&raw).ok()?;
+        (row.key == key && row.control == control).then_some(row.selected)
+    }
+    pub(crate) fn save_turbo_preference(
+        &self,
+        key: &str,
+        control: [u8; 4],
+        selected: openme_model::TurboSubmode,
+    ) -> bool {
+        if self.sealed
+            || !valid_key(key)
+            || !matches!(self.state, Some(State::Loaded | State::Migrated))
+        {
+            return false;
+        }
+        let Ok(bytes) = serde_json::to_vec(&TurboPreference {
+            key: key.into(),
+            control,
+            selected,
+        }) else {
+            return false;
+        };
+        self.replace_small(TURBO_PREF, "turbo-submode.pending", &bytes)
+            == crate::driver::Save::Saved
+            && self.turbo_preference(key, control) == Some(selected)
+    }
+}
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct T140Mode {
+    key: String,
+    mode: usize,
+}
 const FACTORY_MODE: &str = "factory-mode.json";
 #[derive(serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +101,34 @@ pub struct CustomRestore {
     pub curve: bool,
     pub(crate) owner: Option<crate::control::tuning::OwnedGpu>,
 }
+// Old custom receipts contain points, not bytes. Scope only receipts whose
+// encoded GPU tail changed to the new layout, so neither version can replay
+// the other's curve with different bytes. Unchanged curves keep their key.
+fn mode_key(key: &str, row: Option<&CustomRestore>) -> String {
+    if let Some(row) = row.filter(|r| r.curve) {
+        let mut gpu = [0; 48];
+        if crate::session::curve(&crate::commands::curve(row.tuning.fans[1]), &mut gpu).is_err()
+            || gpu[45..] != [200; 3]
+        {
+            return plugins::hash(format!("OpenMe/dual-curve-200/{key}").as_bytes());
+        }
+    }
+    key.into()
+}
+
 impl CustomRestore {
+    // A CPU-only edit cannot grant a new GPU target. A previously settled
+    // receipt remains useful for release, still subject to live identity and
+    // exact EC readback. It never turns Keep into a replayable power plan.
+    pub(crate) fn releasable_gpu(&self) -> Option<crate::control::tuning::OwnedGpu> {
+        self.owner.filter(|o| {
+            if self.gpu == openme_protocol::GpuPower::Keep {
+                o.retained_for(&self.tuning) && self.tuning.offsets().is_none()
+            } else {
+                o.for_plan(self.gpu) && self.gpu.matches_tuning(&self.tuning)
+            }
+        })
+    }
     pub(crate) fn confirmed(
         c: &openme_protocol::Command,
         s: &openme_protocol::Snapshot,
@@ -65,6 +149,11 @@ impl CustomRestore {
             || active != &s.book.active
             || &s.custom.applied.as_ref()?.id != active
             || s.custom.blocked(&s.book, s.tuning_access()).is_some()
+        {
+            return None;
+        }
+        if *gpu_power == openme_protocol::GpuPower::Keep
+            && owner.is_some_and(|o| !o.retained_for(&s.book.saved))
         {
             return None;
         }
@@ -89,6 +178,40 @@ pub(crate) struct Limit {
     pub(crate) percent: u8,
     #[serde(default)]
     pub(crate) override_owned: bool,
+    #[serde(default)]
+    controller: Option<[u8; 2]>,
+    #[serde(default)]
+    storage_owned: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LimitStamp {
+    pub percent: u8,
+    pub gate: bool,
+    pub storage: bool,
+    pub controller: Option<[u8; 2]>,
+}
+impl Limit {
+    pub(crate) fn stamp(&self) -> LimitStamp {
+        LimitStamp {
+            percent: self.percent,
+            gate: self.override_owned,
+            storage: self.storage_owned,
+            controller: self.controller,
+        }
+    }
+}
+impl LimitStamp {
+    pub(crate) fn new(control: [u8; 4], percent: u8, gate: bool, storage: bool) -> Self {
+        Self {
+            percent,
+            gate: gate && percent != 100,
+            storage: storage && percent != 100,
+            controller: Some([control[0], control[1]]),
+        }
+    }
+    pub(crate) fn bound(self, control: [u8; 4]) -> bool {
+        self.controller == Some([control[0], control[1]])
+    }
 }
 const GPU_UNLOCK: &str = "gpu-unlock.json";
 #[derive(serde::Serialize, Deserialize)]
@@ -211,11 +334,83 @@ impl Store {
             Save::Saved
         }
     }
+    // Do not turn an imported or native EC preference into a WMI startup write.
+    // Hold both files open through the checked switch.
+    pub(crate) fn t140_target(&self, key: &str) -> Option<(File, File, usize)> {
+        if self.sealed || self.state != Some(State::Loaded) || !valid_key(key) {
+            return None;
+        }
+        let config = optional(&self.data.join(CURRENT), READ).ok()??;
+        if bytes(&config).ok()?.as_slice() != self.previous.as_deref()? {
+            return None;
+        }
+        let x = self.committed()?;
+        let (pin, raw) = bounded_file(&self.data.join(T140_MODE)).ok()??;
+        if raw.first() != Some(&b'{') {
+            return None;
+        }
+        let saved: T140Mode = serde_json::from_slice(&raw).ok()?;
+        (x.options.restore_mode && saved.key == key && saved.mode == x.mode && saved.mode <= 2)
+            .then_some((config, pin, saved.mode))
+    }
+    pub(crate) fn save_t140(&mut self, key: &str, mode: usize) -> crate::driver::Save {
+        use crate::driver::Save;
+        if self.sealed
+            || !matches!(self.state, Some(State::Loaded | State::Migrated))
+            || !valid_key(key)
+            || mode > 2
+        {
+            return Save::Blocked;
+        }
+        let Some(mut x) = self.committed() else {
+            return Save::Blocked;
+        };
+        // A legacy enabled flag with the same mode must not become effective
+        // merely by publishing a receipt if the final config commit fails.
+        if x.options.restore_mode && x.mode == mode {
+            if self.t140_target(key).is_some() {
+                return Save::Saved;
+            }
+            x.options.restore_mode = false;
+            if self.save(&x).is_err() {
+                return Save::Failed;
+            }
+        }
+        let Ok(raw) = serde_json::to_vec(&T140Mode {
+            key: key.into(),
+            mode,
+        }) else {
+            return Save::Blocked;
+        };
+        if self.replace_small(T140_MODE, "t140-mode.pending", &raw) != Save::Saved {
+            return Save::Failed;
+        }
+        let Ok(Some((_pin, check))) = bounded_file(&self.data.join(T140_MODE)) else {
+            return Save::Failed;
+        };
+        x.mode = mode;
+        x.options.restore_mode = true;
+        if raw == check && self.save(&x).is_ok() {
+            Save::Saved
+        } else {
+            Save::Failed
+        }
+    }
     pub(crate) fn factory_mode(
         &self,
         key: &str,
-        [project, platform, ..]: [u8; 4],
+        control: [u8; 4],
     ) -> Option<(File, usize, Option<CustomRestore>)> {
+        self.mode_record(key, control)
+            .map(|(pin, mode, row, _)| (pin, mode, row))
+    }
+
+    // The last flag separates observation / safe owner release from replay.
+    pub(crate) fn mode_record(
+        &self,
+        key: &str,
+        [project, platform, ..]: [u8; 4],
+    ) -> Option<(File, usize, Option<CustomRestore>, bool)> {
         if !valid_key(key) {
             return None;
         }
@@ -224,11 +419,12 @@ impl Store {
             return None;
         }
         let f: FactoryMode = serde_json::from_slice(&raw).ok()?;
-        (f.device_key == key
+        let exact = f.device_key == mode_key(key, f.custom.as_ref());
+        ((exact || f.device_key == key)
             && f.project == project
             && f.platform == platform
             && ((f.mode <= 2 && f.custom.is_none()) || (f.mode == 3 && f.custom.is_some())))
-        .then_some((pin, f.mode, f.custom))
+        .then_some((pin, f.mode, f.custom, exact))
     }
     pub(crate) fn save_factory(
         &self,
@@ -250,7 +446,7 @@ impl Store {
             return Save::Blocked;
         }
         let Ok(raw) = serde_json::to_vec(&FactoryMode {
-            device_key: key.into(),
+            device_key: mode_key(key, custom.as_ref()),
             project,
             platform,
             mode,
@@ -260,6 +456,7 @@ impl Store {
         };
         self.replace_small(FACTORY_MODE, "factory-mode.pending", &raw)
     }
+    #[cfg(test)]
     pub fn has_battery_limit(&self, key: &str, support: [u8; 2]) -> bool {
         self.battery_limit(key, support)
             .is_some_and(|(_, v)| matches!(v.percent, 60 | 80))
@@ -291,36 +488,42 @@ impl Store {
         percent: u8,
         owned: bool,
     ) -> crate::driver::Save {
-        self.write_limit(key, [support1, support2], percent, owned, None)
+        self.write_limit(
+            key,
+            [support1, support2],
+            LimitStamp {
+                percent,
+                gate: owned,
+                storage: false,
+                controller: None,
+            },
+            None,
+        )
     }
-    // Delayed ownership updates must never replace a different device or a newer target.
-    pub(crate) fn update_ownership(
-        &self,
-        key: &str,
-        support: [u8; 2],
-        percent: u8,
-        owned: bool,
-    ) -> crate::driver::Save {
-        self.write_limit(key, support, percent, owned, Some(Some((percent, !owned))))
-    }
+    // Delayed changes compare the complete receipt, including the independent
+    // mailbox ownership. Never overwrite another device or a newer selection.
     pub(crate) fn commit_limit(
         &self,
         key: &str,
         support: [u8; 2],
-        percent: u8,
-        owned: bool,
-        prior: Option<(u8, bool)>,
+        next: LimitStamp,
+        prior: Option<LimitStamp>,
     ) -> crate::driver::Save {
-        self.write_limit(key, support, percent, owned, Some(prior))
+        self.write_limit(key, support, next, Some(prior))
     }
     fn write_limit(
         &self,
         key: &str,
         [support1, support2]: [u8; 2],
-        percent: u8,
-        owned: bool,
-        expected: Option<Option<(u8, bool)>>,
+        next: LimitStamp,
+        expected: Option<Option<LimitStamp>>,
     ) -> crate::driver::Save {
+        let LimitStamp {
+            percent,
+            gate: owned,
+            storage,
+            controller,
+        } = next;
         use crate::driver::Save;
         if !valid_key(key) || !matches!(percent, 60 | 80 | 100) {
             return Save::Blocked;
@@ -331,12 +534,14 @@ impl Store {
             support2,
             percent,
             override_owned: owned && percent != 100,
+            storage_owned: storage && percent != 100,
+            controller,
         }) else {
             return Save::Blocked;
         };
         self.replace_small_if(BATTERY_LIMIT, "battery-limit.pending", &bytes, |prior| {
             let Some(old) = expected else { return true };
-            let Some((target, was_owned)) = old else {
+            let Some(stamp) = old else {
                 return prior.is_none();
             };
             prior
@@ -346,8 +551,7 @@ impl Store {
                     v.device_key == key
                         && v.support1 == support1
                         && v.support2 == support2
-                        && v.percent == target
-                        && v.override_owned == was_owned
+                        && v.stamp() == stamp
                 })
         })
     }
@@ -553,7 +757,32 @@ fn encode(s: &Settings) -> io::Result<Vec<u8>> {
     Ok(raw)
 }
 
+/// The host owns Win32 policy. Keep the undo and the exclusive snapshot
+/// handle alive until the matching configuration rename has committed.
+pub struct DcChange(Option<Box<dyn FnOnce(bool)>>, Option<&'static str>);
+impl DcChange {
+    pub fn new(note: Option<&'static str>, finish: impl FnOnce(bool) + 'static) -> Self {
+        Self(Some(Box::new(finish)), note)
+    }
+    pub fn commit(mut self) {
+        if let Some(finish) = self.0.take() {
+            finish(true);
+        }
+    }
+}
+impl Drop for DcChange {
+    fn drop(&mut self) {
+        if let Some(finish) = self.0.take() {
+            finish(false);
+        }
+    }
+}
+type DcBegin = fn(&Path, bool) -> io::Result<DcChange>;
+
 pub struct Store {
+    dc: Option<DcBegin>,
+    pub(crate) dc_notice: Option<&'static str>,
+    pub(crate) dc_released: bool,
     data: PathBuf,
     _pins: std::sync::Arc<Vec<File>>,
     _lock: File,
@@ -586,6 +815,9 @@ impl Store {
         dispose(&lock)?;
         Ok(Self {
             data,
+            dc: None,
+            dc_notice: None,
+            dc_released: false,
             _pins: pins.into(),
             _lock: lock,
             previous: None,
@@ -598,6 +830,35 @@ impl Store {
     /// Names only. Never copy raw hardware snapshots, path hints or credentials.
     pub fn unmapped_config_fields(&self) -> &[String] {
         &self.unmapped
+    }
+    pub fn bind_dc_policy(&mut self, begin: DcBegin) {
+        self.dc = Some(begin);
+    }
+    pub(crate) fn start_dc_policy(&mut self, s: &openme_protocol::Snapshot) {
+        if s.declarative && !s.panel_route.is_some_and(openme_protocol::PanelRoute::wmi) {
+            self.dc = None;
+            return;
+        }
+        self.dc_released = s.released();
+        // An unreadable or quarantined main file is not an explicit "off".
+        if let (Some(begin), false, Some(settings)) = (self.dc, self.dc_released, self.committed())
+        {
+            match begin(&self.data, settings.options.battery_performance) {
+                Ok(tx) => {
+                    if let Some(note) = tx.1 {
+                        eprintln!("{note}");
+                    }
+                    tx.commit();
+                }
+                Err(e) => eprintln!("Windows 电池策略启动同步未确认: {e}"),
+            }
+        }
+    }
+    fn dc_change(&self, enabled: bool) -> io::Result<Option<DcChange>> {
+        if self.dc_released {
+            return Err(invalid());
+        }
+        self.dc.map(|begin| begin(&self.data, enabled)).transpose()
     }
     fn import(&mut self) -> io::Result<Option<Settings>> {
         let mut bundle = json!({"source":"0.7.4","profiles":[]});
@@ -897,14 +1158,38 @@ impl Store {
                 x.color = s.prefs.color;
                 x.filter = s.prefs.filter;
             }
+            Preference(openme_protocol::Preference::RestoreMode) => {
+                x.options.restore_mode = s.options.restore_mode
+            }
             Preference(openme_protocol::Preference::RestoreFilter) => {
                 x.options.restore_filter = s.options.restore_filter
             }
             Preference(openme_protocol::Preference::Startup) => return Save::Blocked,
+            Preference(openme_protocol::Preference::BatteryPerformance) => {
+                self.dc_notice = None;
+                if s.released()
+                    || (s.declarative
+                        && !s.panel_route.is_some_and(openme_protocol::PanelRoute::wmi))
+                {
+                    return Save::Blocked;
+                }
+                x.options.battery_performance = s.options.battery_performance;
+                let Ok(Some(change)) = self.dc_change(x.options.battery_performance) else {
+                    return Save::Failed;
+                };
+                if self.save(&x).is_err() {
+                    return Save::Failed;
+                }
+                self.dc_notice = change.1;
+                change.commit();
+                return Save::Saved;
+            }
             Preference(_) => {
                 let old = x.options.startup;
+                let dc = x.options.battery_performance;
                 x.options = s.options;
                 x.options.startup = old;
+                x.options.battery_performance = dc;
             }
             Layout(order) if order == &s.tiles => x.tiles.clone_from(order),
             SaveMini { layout, .. } if layout == &s.mini.effective => {

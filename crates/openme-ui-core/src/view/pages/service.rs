@@ -1,7 +1,9 @@
 use super::*;
 use openme_model::service::{CommunityPhase as Phase, StartupAccess};
 mod dialog;
+mod update;
 pub use dialog::DataDialog;
+pub use update::{UpdateDialog, UpdateScroll};
 mod tray;
 use openme_model::service::{ConfigStatus, DataAction};
 use openme_model::service::{PanelPrefs, Preference, Stage, ThemeChoice, WakeMode};
@@ -26,6 +28,10 @@ pub enum ServiceAction {
     Alipay,
     Releases,
     Notes,
+    UpdateClose,
+    UpdateUp,
+    UpdateDown,
+    UpdateSkip,
     Check,
     Download,
     Stop,
@@ -201,6 +207,16 @@ impl ServiceAction {
             Alipay => "支付宝赞助码",
             Releases => "打开发布页",
             Notes => "查看说明",
+            UpdateClose if s.community.phase == Phase::Downloading => {
+                "后台下载，校验后自动退出并打开安装向导"
+            }
+            UpdateClose if s.community.busy() => "收起",
+            UpdateClose => "稍后",
+            UpdateSkip => "跳过此版本",
+            UpdateUp => "更新说明上一页",
+            UpdateDown => "更新说明下一页",
+            Stop if s.community.phase == Phase::Preparing => "取消安装",
+            Download if s.update_dialog.is_some() => "下载并安装",
             Download if s.candidate => "继续下载",
             Check => "检查更新",
             Download => "确认下载",
@@ -278,6 +294,12 @@ impl Details {
 
 const GAP: f32 = 16.;
 const ROW: f32 = 64.;
+const LINK_W: f32 = 72.;
+const CONTROL_W: f32 = 112.;
+const WIDE_CONTROL_W: f32 = 182.;
+const PAIR_GAP: f32 = 8.;
+const PAIR_W: f32 = 2. * CONTROL_W + PAIR_GAP;
+const SWITCH_W: f32 = 40.;
 const fn rows(n: usize) -> f32 {
     64. + ROW * n as f32
 }
@@ -407,27 +429,54 @@ impl Ui<'_> {
     }
     fn setting_menu(&mut self, card: Box2, i: usize, title: &str, note: &str, op: ServiceAction) {
         let (labels, idx) = op.choices(self.s).unwrap();
-        let r = self.setting(card, i, title, note, 144.);
+        let r = self.setting(card, i, title, note, CONTROL_W);
         self.setting_choice(A(op), r, labels[idx]);
     }
     fn setting_choice(&mut self, a: Action, r: Box2, text: &str) {
         self.button(a, r, false);
-        self.text(text, b(r.x + 12., r.y, r.w - 40., r.h), 1, self.c.text, 0);
+        // Keep short selections centered in the space before the chevron.
+        // User-defined power plan names keep their leading edge and ellipsis.
+        if a == Action::PowerPlans && text.chars().count() > 5 {
+            self.text(
+                text,
+                b(r.x + 12., r.y, r.w - 42., r.h),
+                OVERVIEW_PRESET,
+                self.c.text,
+                0,
+            );
+        } else {
+            self.text(text, b(r.x + 8., r.y, r.w - 38., r.h), 1, self.c.text, 1);
+        }
         self.chevron(r)
     }
     fn setting_switch(&mut self, card: Box2, i: usize, title: &str, note: &str, op: ServiceAction) {
-        if self.s.family_presets && matches!(op, Pref(Preference::RestoreMode)) {
+        if self.s.released() && matches!(op, Pref(Preference::BatteryPerformance)) {
             self.unavailable(
                 card,
                 i,
-                "FactoryStartup",
+                "BatteryPerformanceOwner",
                 title,
-                "支持手动切档，启动时保留设备当前档位。",
-                "暂不可用",
+                "重新接管硬件后，才能调整 Windows 电池电源策略。",
+                "未接管",
             );
             return;
         }
-        if self.s.declarative
+        if self.s.t140 && matches!(op, Pref(Preference::RestoreMode)) {
+            if !self.s.details.options.restore_mode
+                && (self.s.mode_pending
+                    || self.s.details.hardware != openme_model::service::HardwareControl::Active)
+            {
+                self.unavailable(
+                    card,
+                    i,
+                    "PanelPolicy",
+                    title,
+                    "请先重新读取并接管，确认当前性能档位。",
+                    "暂不可用",
+                );
+                return;
+            }
+        } else if self.s.declarative
             && !(self.s.panel_wmi && matches!(op, Pref(Preference::BatteryPerformance)))
             && matches!(
                 op,
@@ -448,11 +497,11 @@ impl Ui<'_> {
             );
             return;
         }
-        let r = self.setting(card, i, title, note, 40.);
+        let r = self.setting(card, i, title, note, SWITCH_W);
         self.toggle(A(op), r.x, r.y + 4., op.on(&self.s.details).unwrap());
     }
     fn jump(&mut self, card: Box2, i: usize, title: &str, note: &str, page: Page) {
-        let r = self.setting(card, i, title, note, 72.);
+        let r = self.setting(card, i, title, note, LINK_W);
         self.view_link(Action::Go(page), r);
     }
     fn unavailable(
@@ -464,13 +513,19 @@ impl Ui<'_> {
         note: &str,
         status: &str,
     ) {
-        let r = self.setting(card, i, title, note, 122.);
+        let r = self.setting(card, i, title, note, CONTROL_W);
         match key {
             "HardwareOwner" | "TrayLive" => {
-                self.text(status, b(r.x, r.y, r.w - 50., r.h), 0, self.c.muted, 2);
-                let x = r.x + r.w - 40.;
+                self.text(
+                    status,
+                    b(r.x, r.y, r.w - SWITCH_W - 8., r.h),
+                    0,
+                    self.c.muted,
+                    2,
+                );
+                let x = r.x + r.w - SWITCH_W;
                 self.panel(
-                    b(x, r.y + 4., 40., 23.),
+                    b(x, r.y + 4., SWITCH_W, 23.),
                     12.,
                     self.c.subtle,
                     Some(self.c.edge),
@@ -512,7 +567,7 @@ impl Ui<'_> {
             "风格、大小、位置与预览",
             Page::OsdSettings,
         );
-        let link = self.setting(r, 6, "托盘内容", "显示、隐藏和排列快捷操作", 74.);
+        let link = self.setting(r, 6, "托盘内容", "显示、隐藏和排列快捷操作", LINK_W);
         self.view_link(A(TrayOpen), link);
         self.jump(
             r,
@@ -557,7 +612,11 @@ impl Ui<'_> {
             r,
             1,
             "开机恢复性能档",
-            "恢复上次使用的档位，包括自定义。离电受限时保留办公，其余回均衡。",
+            if self.s.t140 {
+                "恢复上次确认的原厂档位。离电受限时，狂暴回到均衡。"
+            } else {
+                "恢复上次使用的档位，包括自定义。离电受限时保留办公，其余回均衡。"
+            },
             Pref(Preference::RestoreMode),
         );
         if self.s.candidate
@@ -607,7 +666,10 @@ impl Ui<'_> {
             r,
             4,
             "离电高性能",
-            "允许电池供电时使用狂暴和自定义，包括显卡超频，会增加耗电。",
+            self.s.wording(
+                "允许电池供电时使用狂暴和自定义，包括显卡超频，会增加耗电。",
+                "Windows 电池切至最佳性能，关闭复原。与拔电自动降刷独立，更耗电。",
+            ),
             Pref(Preference::BatteryPerformance),
         );
         self.setting_switch(
@@ -634,21 +696,21 @@ impl Ui<'_> {
             }
             return;
         }
-        let a = self.setting(
-            r,
-            0,
-            "当前方案",
-            if p.plans.len() > 10 {
-                "滚轮翻页，方向键选择。"
+        if self.s.repairing_plans || self.s.details.power_unconfirmed || p.plans.is_empty() {
+            let (note, status) = if self.s.repairing_plans {
+                ("修复完成后将重新读取电源方案。", "修复中")
             } else {
-                ""
-            },
-            182.,
-        );
-        if p.plans.len() > 1 {
-            self.setting_choice(Action::PowerPlans, a, p.active_name())
+                ("请刷新列表以确认当前电源方案。", "未确认")
+            };
+            self.unavailable(r, 0, "PlanUnavailable", "当前方案", note, status);
         } else {
-            self.log_line("OnlyPlan", a, format!("{} · 只读", p.active_name()))
+            let note = match p.plans.len() {
+                1 => "系统当前仅提供一个电源方案。",
+                2..=10 => "选择其他方案即可切换。",
+                _ => "滚轮翻页，方向键选择。",
+            };
+            let a = self.setting(r, 0, "当前方案", note, CONTROL_W);
+            self.setting_choice(Action::PowerPlans, a, p.active_name());
         }
         let refresh = self.setting(
             r,
@@ -656,7 +718,7 @@ impl Ui<'_> {
             "刷新列表",
             self.s
                 .wording("重新读取隔离电源方案。", "重新读取系统电源方案。"),
-            94.,
+            CONTROL_W,
         );
         self.pill(Action::RefreshPlans, refresh, "刷新列表", false);
         if self.s.windows_panel() {
@@ -680,7 +742,7 @@ impl Ui<'_> {
                     2,
                     "修复 / 重置计划",
                     "备份所有计划，重建内置计划并尝试恢复厂商调度。",
-                    94.,
+                    CONTROL_W,
                 );
                 self.pill(Action::RepairPlans, a, "修复计划", false);
             } else {
@@ -739,9 +801,14 @@ impl Ui<'_> {
         self.section(r, "OpenRevo", "关于");
         if self.s.candidate {
             let installed = self.s.startup_access != StartupAccess::NotInstalled;
-            let buttons = self.setting(r, 0, "版本与社区", "Open-Me 0.7.5", 232.);
+            let buttons = self.setting(r, 0, "版本与社区", "Open-Me 0.7.7", PAIR_W);
             for (i, op) in [Sponsor, ChatGroup].into_iter().enumerate() {
-                let rect = b(buttons.x + 120. * i as f32, buttons.y, 112., buttons.h);
+                let rect = b(
+                    buttons.x + (CONTROL_W + PAIR_GAP) * i as f32,
+                    buttons.y,
+                    CONTROL_W,
+                    buttons.h,
+                );
                 self.pill(A(op), rect, &op.label(self.s), false);
             }
             if !installed {
@@ -778,7 +845,7 @@ impl Ui<'_> {
                 2,
                 "软件更新",
                 "从 GitHub 检查更新，下载并校验安装包。",
-                112.,
+                CONTROL_W,
             );
             if !view.busy() {
                 self.pill(A(Check), check, "检查更新", false)
@@ -814,7 +881,7 @@ impl Ui<'_> {
                     row,
                     "版本更新说明",
                     "查看新版本的改动和安装提示。",
-                    112.,
+                    CONTROL_W,
                 );
                 self.pill(A(Notes), info, "查看说明", false);
                 row += 1;
@@ -828,7 +895,7 @@ impl Ui<'_> {
                     row,
                     "下载管理",
                     "中断后可继续，取消后清理本次下载。",
-                    112.,
+                    CONTROL_W,
                 );
                 match view.phase {
                     Phase::Retry => self.pill(A(Download), manage, "继续下载", false),
@@ -842,7 +909,7 @@ impl Ui<'_> {
                 row,
                 "版本发布",
                 "查看已发布版本、安装包和完整更新说明。",
-                112.,
+                CONTROL_W,
             );
             self.pill(A(Releases), releases, "打开发布页", false);
             self.license(lower, row + 1);
@@ -876,10 +943,16 @@ impl Ui<'_> {
         let w = r.w - 36.;
         let y = r.y + 52. + 2. * ROW;
         self.rule(x, y, w);
-        self.text("软件更新", b(x, y + 8., w - 230., 28.), 1, self.c.text, 0);
+        self.text(
+            "软件更新",
+            b(x, y + 8., w - PAIR_W - 14., 28.),
+            1,
+            self.c.text,
+            0,
+        );
         self.text(
             "双源镜像 · 隔离模拟",
-            b(x, y + 36., w - 230., 20.),
+            b(x, y + 36., w - PAIR_W - 14., 20.),
             0,
             self.c.muted,
             0,
@@ -887,7 +960,7 @@ impl Ui<'_> {
         let primary = if busy { Refresh } else { Check };
         self.pill(
             A(primary),
-            b(x + w - 104., y + 15., 104., 34.),
+            b(x + w - CONTROL_W, y + 16., CONTROL_W, 32.),
             primary.label(self.s).as_str(),
             true,
         );
@@ -895,7 +968,7 @@ impl Ui<'_> {
             let op = if available { Download } else { Stop };
             self.pill(
                 A(op),
-                b(x + w - 216., y + 15., 104., 34.),
+                b(x + w - PAIR_W, y + 16., CONTROL_W, 32.),
                 op.label(self.s).as_str(),
                 false,
             );
@@ -974,7 +1047,7 @@ impl Ui<'_> {
                 (name, note)
             }
         };
-        let r = self.setting(a, 0, status, note, 122.);
+        let r = self.setting(a, 0, status, note, CONTROL_W);
         self.pill(A(ReloadStorage), r, "刷新状态", false);
         if let Some(i) = info {
             let path = if i.root.chars().count() > 38 {
@@ -988,7 +1061,7 @@ impl Ui<'_> {
             } else {
                 i.root.clone()
             };
-            let r = self.setting(a, 1, "数据目录", &path, 122.);
+            let r = self.setting(a, 1, "数据目录", &path, CONTROL_W);
             self.pill(A(StoragePath), r, "查看路径", false);
         } else {
             self.unavailable(
@@ -1036,7 +1109,7 @@ impl Ui<'_> {
             ),
         ] {
             if info.is_some_and(|i| i.allows(action)) {
-                let r = self.setting(z, row, title, note, 122.);
+                let r = self.setting(z, row, title, note, CONTROL_W);
                 self.pill(A(Manage(action)), r, label, false);
             } else {
                 let reason = if info.is_some_and(|i| i.ticket != 0)
@@ -1080,17 +1153,27 @@ impl Ui<'_> {
                     1,
                     title,
                     "请再次确认，仅演示流程，不移动或删除文件。",
-                    250.,
+                    PAIR_W,
                 );
-                self.pill(A(Confirm(task)), b(r.x, r.y, 110., r.h), "确认操作", true);
-                self.pill(A(Cancel), b(r.x + 150., r.y, 100., r.h), "取消", false);
+                self.pill(
+                    A(Confirm(task)),
+                    b(r.x, r.y, CONTROL_W, r.h),
+                    "确认操作",
+                    true,
+                );
+                self.pill(
+                    A(Cancel),
+                    b(r.x + CONTROL_W + PAIR_GAP, r.y, CONTROL_W, r.h),
+                    "取消",
+                    false,
+                );
             } else {
                 let note = if d.maintenance == Some(task) {
                     "上次模拟已完成，文件未改动。"
                 } else {
                     "仅模拟，不移动或清除文件。"
                 };
-                let r = self.setting(card, 1, title, note, 100.);
+                let r = self.setting(card, 1, title, note, CONTROL_W);
                 self.pill(A(Request(task)), r, label, false);
             }
         }
@@ -1107,7 +1190,7 @@ impl Ui<'_> {
         };
         self.setting_menu(r, 0, "导出范围", scope, Scope);
         let status = d.export_status.unwrap_or("选择保存位置后才读取报告。");
-        let a = self.setting(r, 1, "导出诊断报告", status, 164.);
+        let a = self.setting(r, 1, "导出诊断报告", status, WIDE_CONTROL_W);
         self.pill(A(Report), a, "选择位置并导出", !self.s.candidate);
         self.l.descriptions.push((
             "ExportStatus",
@@ -1120,7 +1203,7 @@ impl Ui<'_> {
                 2,
                 "反馈问题",
                 "请说明复现步骤。报告由你检查后手动附上。",
-                164.,
+                WIDE_CONTROL_W,
             );
             self.pill(A(Feedback), feedback, "在 GitHub 提交 Bug", false);
         } else {
@@ -1186,7 +1269,7 @@ impl Ui<'_> {
             LogLevel,
         );
         self.setting_menu(extra, 1, "模块过滤", "", Module);
-        let off = self.setting(extra, 2, "调试日志", "", 136.);
+        let off = self.setting(extra, 2, "调试日志", "", CONTROL_W);
         self.pill(A(StopLog), off, "关闭调试日志", false);
         if self.s.candidate {
             return;
@@ -1209,7 +1292,7 @@ impl Ui<'_> {
                 "任务进行中",
             );
         } else {
-            let a = self.setting(samples, 1, "更新场景样例", d.scenario.name(), 100.);
+            let a = self.setting(samples, 1, "更新场景样例", d.scenario.name(), CONTROL_W);
             self.pill(A(Example), a, "切换样例", false);
         }
     }
@@ -1221,7 +1304,7 @@ impl Ui<'_> {
             0,
             "OSD 屏幕悬浮提示",
             "关闭面板后，托盘操作仍会显示提示。",
-            40.,
+            SWITCH_W,
         );
         self.toggle(Action::Toggle(5), t.x, t.y + 4., enabled);
         for (i, (name, op)) in [("风格", OsdStyle), ("大小", OsdSize), ("位置", OsdPosition)]
@@ -1234,7 +1317,12 @@ impl Ui<'_> {
         if enabled {
             self.pill(
                 A(TestOsd),
-                b(right.x + right.w - 108., right.y + 10., 90., 32.),
+                b(
+                    right.x + right.w - 18. - CONTROL_W,
+                    right.y + 10.,
+                    CONTROL_W,
+                    32.,
+                ),
                 "桌面试弹",
                 !self.s.candidate,
             );

@@ -4,9 +4,21 @@ use openme_model::mini::{Demand, MiniCard};
 /// Stable card identities determine size, actions and visible demand together.
 pub(super) struct MiniGeometry<'a>(pub &'a State);
 impl State {
+    pub(super) fn mini_second_fan(&self) -> bool {
+        self.candidate
+            && !self.declarative
+            && !self.integrated
+            && !self.released()
+            && self.details.fans == openme_model::FanTopology::Dual
+    }
     pub(super) fn mini_gpu_live(&self) -> bool {
         let running = self.details.prefs.running_gpu;
-        self.switching.status.confirmed() && self.tuning_access().discrete && self.gpu == running
+        self.switching.status == openme_model::GpuStatus::PanelOnly
+            || self.switching.status.confirmed()
+                && self.tuning_access().discrete
+                && ((self.candidate && !self.declarative && !self.released())
+                    || (self.switching.status != openme_model::GpuStatus::RunningOnly
+                        && self.gpu == running))
     }
 }
 impl<'a> MiniGeometry<'a> {
@@ -59,6 +71,7 @@ impl Layout {
                 MiniCard::Performance if s.panel_rpm => Demand::CPU_MINI,
                 MiniCard::Performance => Demand(Demand::CPU_MINI).for_fans(s.details.fans).0,
                 MiniCard::Gpu if s.mini_gpu_live() => Demand::mini_gpu(s.details.fans),
+                MiniCard::Gpu if s.mini_second_fan() => Demand::SECOND_FAN,
                 _ => 0,
             };
         }
@@ -93,6 +106,7 @@ pub struct Readings {
     pub gpu_display: GpuDisplay,
     pub models: [Option<std::sync::Arc<str>>; 2],
     pub cpu_temp_thermal_zone: bool,
+    pub cpu_topology: Option<(u16, u16)>,
     pub temp: [Option<u16>; 2],
     pub rpm: [Option<u16>; 2],
     pub mhz: [Option<u16>; 3],
@@ -100,6 +114,7 @@ pub struct Readings {
     pub watts: [Option<u16>; 2],
     pub memory: GpuMemory,
     pub battery: Option<u16>,
+    pub charge_trend: ChargeTrend,
     pub plugged: Option<bool>,
     pub factory: FactoryTargets,
 }
@@ -149,7 +164,7 @@ impl Readings {
         self.usage[1] = None;
         self.watts[1] = None;
         self.memory = Default::default();
-        self.factory = Default::default();
+        self.factory.tgp = None;
     }
     pub(super) fn thermal(&self, i: usize) -> String {
         format!(
@@ -166,6 +181,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r30_panel_only_mini_reads_without_a_switch_target() {
+        let mut s = State::default();
+        s.candidate = true;
+        s.core_connected = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.switching = openme_model::GpuSwitch {
+            status: openme_model::GpuStatus::PanelOnly,
+            epoch: 1,
+            ..Default::default()
+        };
+        s.gpu = 0;
+        s.details.prefs.running_gpu = 0;
+        assert!(s.mini_gpu_live() && !s.tuning_access().discrete);
+        for i in 0..3 {
+            assert!(!s.interactive(Action::Gpu(i)));
+        }
+        s.native_modes = true;
+        s.mode = openme_model::MODE_UNKNOWN;
+        s.mode_pending = true;
+        for i in 0..3 {
+            assert!(!s.interactive(Action::Mode(i)));
+        }
+        assert!(s.tuning_read_only());
+    }
+    #[test]
+    fn v71_native_modes_do_not_grant_custom_slot() {
+        let mut s = State::default();
+        s.candidate = true;
+        s.core_connected = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.native_modes = true;
+        for n in 0..3 {
+            s.mode = n;
+            assert_eq!(s.performance_name(), MODES[n]);
+            assert!(s.interactive(Action::Mode(n)));
+            assert!(!s.interactive(Action::Mode(3)));
+            assert!(!s.can_apply_tuning());
+        }
+        s.mode = openme_model::MODE_UNKNOWN;
+        assert_eq!(s.performance_name(), "档位未知");
+    }
+    #[test]
     fn q54_unconfirmed_mini_cannot_select_a_route_or_issue_mode_changes() {
         let mut s = State::default();
         s.candidate = true;
@@ -179,8 +236,59 @@ mod tests {
         s.details.fans = openme_model::FanTopology::Unknown;
         assert!(!s.interactive(Action::Mode(1)));
         s.details.fans = openme_model::FanTopology::Dual;
+        assert!(!s.interactive(Action::Mode(1)));
+        s.native_modes = true;
         assert!(s.interactive(Action::Mode(1)));
     }
+    #[test]
+    fn r30_secondary_fan_is_independent_of_discrete_temperature() {
+        let mut s = State::default();
+        s.candidate = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.switching.status = openme_model::GpuStatus::Unconfirmed;
+        s.details.fans = openme_model::FanTopology::Dual;
+        s.mini.effective.top = vec![openme_model::mini::MiniCard::Gpu];
+        s.readings.rpm[1] = Some(0);
+        s.readings.factory = FactoryTargets {
+            pl1: Some(35),
+            tgp: Some(80),
+        };
+        s.readings.clear_gpu();
+        assert_eq!(
+            (s.readings.factory.pl1, s.readings.factory.tgp),
+            (Some(35), None)
+        );
+        let l = Layout::new(false, 360., 760., &s);
+        assert!(l.demand.has(Demand::SECOND_FAN));
+        assert!(!l.demand.has(Demand::GPU_FIELDS));
+        assert!(l
+            .spoken()
+            .any(|(_, f)| f.name(&s.readings, s.factory_discrete()).contains("0 RPM")));
+        s.details.fans = openme_model::FanTopology::Single;
+        assert!(!Layout::new(false, 360., 760., &s)
+            .demand
+            .has(Demand::SECOND_FAN));
+    }
+
+    #[test]
+    fn r30_mini_uses_the_running_adapter_while_a_target_is_staged() {
+        let mut s = State::default();
+        s.candidate = true;
+        s.details.hardware = openme_model::service::HardwareControl::Active;
+        s.details.prefs.running_gpu = 1;
+        s.mini.effective.top = vec![MiniCard::Gpu];
+        for (status, selected) in [
+            (openme_model::GpuStatus::Ready, 2),
+            (openme_model::GpuStatus::RunningOnly, 1),
+        ] {
+            s.switching.status = status;
+            s.gpu = selected;
+            assert!(Layout::new(false, 360., 760., &s)
+                .demand
+                .has(Demand::GPU_TEMP));
+        }
+    }
+
     #[test]
     fn q54_unknown_fans_show_temperatures_without_rpm() {
         let mut s = State::default();
@@ -191,7 +299,7 @@ mod tests {
         assert!(!l.demand.has(Demand::CPU_FAN | Demand::SECOND_FAN));
         assert!(l
             .spoken()
-            .any(|(_, field)| field.name(&s.readings) == "CPU 温度 45°C"));
+            .any(|(_, field)| field.name(&s.readings, s.factory_discrete()) == "CPU 温度 45°C"));
         let full = Layout::new(true, 920., 950., &s);
         assert!(!full.demand.has(Demand::CPU_FAN | Demand::SECOND_FAN));
     }
@@ -208,7 +316,10 @@ mod tests {
             .spoken()
             .find(|(_, field)| field.key() == "live/mini/1")
             .unwrap();
-        assert_eq!(slot.name(&s.readings), "GPU 温度 55°C");
+        assert_eq!(
+            slot.name(&s.readings, s.factory_discrete()),
+            "GPU 温度 55°C"
+        );
         s.details.prefs.running_gpu = 0;
         let l = Layout::at_dpi(false, MINI.0, MINI.1, &s, 144);
         assert!(!l.demand.has(Demand::GPU_FIELDS | Demand::SECOND_FAN));
@@ -220,9 +331,14 @@ mod tests {
         s.candidate = true;
         s.mode = openme_model::MODE_UNKNOWN;
         s.mode_pending = true;
+        s.switching = openme_model::GpuSwitch {
+            writable: 7,
+            paths: openme_model::GpuSwitch::HYBRID,
+            ..Default::default()
+        };
         for i in 0..=3 {
             assert!(!s.interactive(Action::Mode(i)));
-            assert!(!s.interactive(Action::Gpu(i)));
+            assert_eq!(s.interactive(Action::Gpu(i)), i < 3);
         }
         assert!(!s.can_apply_tuning() && !s.interactive(Action::Apply));
         let l = Layout::at_dpi(false, MINI.0, MINI.1, &s, 144);

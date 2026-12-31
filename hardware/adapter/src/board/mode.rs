@@ -6,8 +6,7 @@ pub struct ModeEvidence(pub [u8; 11]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    Latched(usize),
-    UnlatchedDefault,
+    Factory(usize),
     Custom,
     Ambiguous,
 }
@@ -33,7 +32,7 @@ impl ModeEvidence {
             c & 0xf0,
             i & 0x1e,
             r,
-            t & 0x6f,
+            t & 0x28,
             s,
             u,
             f,
@@ -42,99 +41,51 @@ impl ModeEvidence {
             y & 0x40,
         ]
     }
-    pub(crate) fn classify(self, standard: bool) -> Mode {
-        let [a, c, i, r, t, s, u, f, l, x, y] = self.masks();
-        if u & 1 != 0 || x | y != 0 {
-            return Mode::Custom;
-        }
-        if f & !8 != 0 || !matches!(l, 0 | 4) || u != 64 {
+    pub fn custom_slot(self) -> bool {
+        self.0[6] != 0xff
+    }
+    pub(crate) fn classify(self, native: bool) -> Mode {
+        let [ap, clamp, index, ramp, trigger, _, slot, flags, latch, white, camera] = self.0;
+        if !native || [ap, clamp, index, trigger, flags, latch].contains(&255) {
             return Mode::Ambiguous;
         }
-        if standard
-            && f == 0
-            && l == 0
-            && a == 0
-            && c == 0
-            && r == 0
-            && t == 0
-            && u == 0x40
-            && s == 0
-            && matches!(i, 0 | 16)
+        if slot == 0x41
+            && (flags & 128 != 0
+                || (ap & ramp & 128 != 0)
+                || (white != 255 && white & 128 != 0)
+                || (camera != 255 && camera & 64 != 0))
         {
-            return Mode::UnlatchedDefault;
+            return Mode::Custom;
         }
-        match (a & 1, c & 0xb0, i, r, s, t) {
-            (1, 0xa0, 0, 0x83, 0 | 1, 0 | 8 | 0x20 | 0x28) => Mode::Latched(0),
-            (1, 0, 0, 0x83, 0, 0 | 0x20) => Mode::Latched(1),
-            (1, 0x10, 0x10, 0x81, 0, 0 | 0x20) | (1, 0x10, 0x10, 0x83, 0, 0 | 0x20) => {
-                Mode::Latched(2)
-            }
+        match clamp & 0xb0 {
+            0xa0 => Mode::Factory(0),
+            0 => Mode::Factory(1),
+            0x10 => Mode::Factory(2),
             _ => Mode::Ambiguous,
         }
     }
-    // Startup can present an unlatched device without granting restore or seed.
-    // A live custom flag identifies the hardware mode, never a saved preset.
-    pub fn startup(self, standard: bool) -> Option<usize> {
-        let [a, c, i, r, t, s, u, f, l, _, _] = self.masks();
-        if standard
-            && u == 65
-            && a == 129
-            && i == 16
-            && s == 0
-            && r & 128 != 0
-            && matches!(l, 0 | 4)
-            && (f & 128 == 0 || l == 4)
-        {
-            return Some(3);
+    pub fn startup(self, native: bool) -> Option<usize> {
+        match self.classify(native) {
+            Mode::Factory(n) => Some(n),
+            Mode::Custom => Some(3),
+            Mode::Ambiguous => None,
         }
-        if standard
-            && matches!(a, 0 | 128)
-            && c == 0
-            && matches!(i, 0 | 16)
-            && r == 0
-            && t == 0
-            && s == 0
-            && u == 64
-            && f & !8 == 0
-            && l == 0
-        {
-            return Some(1);
-        }
-        // An indicator can lag a successful exit. Never use this projection to seed.
-        let mut primary = self;
-        primary.0[9] &= !128;
-        primary.0[10] &= !64;
-        primary.projected(standard)
     }
-    // A repeated GM6 image with custom indicators but no active OEM latch
-    // or ramp is display-only. Keep startup(), classify() and seed gates strict.
-    pub fn mixed_custom(self) -> bool {
-        self.masks() == [0, 0xa0, 16, 0, 0, 0, 65, 0, 0, 128, 64]
+    pub fn table_index(self) -> Option<usize> {
+        self.startup(true)
+            .filter(|&n| n < 3 && self.0[7] & 128 == 0)
     }
-    pub fn factory_index(self) -> Option<usize> {
-        match self.classify(true) {
-            Mode::Latched(n) if self.0[7] == 0 && self.0[8] == 0 => Some(n),
-            _ => None,
-        }
+    /// A preimage is stable only if a pre-existing pulse self-cleared.
+    // ownership and all other controls must remain byte-for-byte stable.
+    pub fn follows(self, previous: Self) -> bool {
+        Self::KEYS
+            .into_iter()
+            .zip(previous.0)
+            .zip(self.0)
+            .all(|((key, old), new)| crate::control::observed(key, old, new))
     }
     pub fn classic_turbo(self) -> bool {
-        self.classify(true) == Mode::Latched(2)
-    }
-    // A consistent factory clamp/index with the OEM latch and ramp clear.
-    // Do not mask away boost, isolation, table or custom ownership flags.
-    pub(crate) fn reset_image(self) -> bool {
-        matches!(
-            self.0,
-            [0 | 128, 0x10, 16, 0, 0, 0, 64, 0, 0, 0, 0]
-                | [0 | 128, 0xa0, 0, 0, 0, 0, 64, 0, 0, 0, 0]
-        )
-    }
-    pub fn projected(self, standard: bool) -> Option<usize> {
-        match self.classify(standard) {
-            Mode::Latched(n) => Some(n),
-            Mode::UnlatchedDefault => Some(1),
-            Mode::Custom | Mode::Ambiguous => None,
-        }
+        self.table_index() == Some(2)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,213 +143,159 @@ pub(super) fn decide(
         Mode::Custom => Err(RestoreResult::Custom),
         Mode::Ambiguous => Err(RestoreResult::Ambiguous),
         _ if !stable => Err(RestoreResult::Drift),
-        Mode::Latched(m) if n == m => Err(RestoreResult::AlreadyMatched),
+        Mode::Factory(m) if n == m => Err(RestoreResult::AlreadyMatched),
         _ if !supply => Err(RestoreResult::DcSkip),
         _ => Ok(n),
     }
 }
-// Private to the resident. Never infer the target from a reset signature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ResetPermit {
-    pub image: ModeEvidence,
-    pub target: usize,
-    pub ac: bool,
-    pub power: u8,
-}
-impl ResetPermit {
-    pub(super) fn issue(
-        enabled: bool,
-        standard: bool,
-        target: Option<usize>,
-        before: Option<ModeEvidence>,
-        second: Option<ModeEvidence>,
-        supply: (Option<bool>, Option<u8>),
-        battery_performance: bool,
-    ) -> Result<Self, RestoreResult> {
-        use RestoreResult::*;
-        if !enabled {
-            return Err(Disabled);
-        }
-        if !standard {
-            return Err(Unsupported);
-        }
-        let target = target.filter(|n| *n <= 3).ok_or(NoValidRecord)?;
-        let image = before.filter(|e| e.reset_image()).ok_or(Ambiguous)?;
-        if second != before {
-            return Err(Drift);
-        }
-        let (Some(ac), Some(power @ 0..=254)) = supply else {
-            return Err(DcSkip);
-        };
-        if (ac && power & 62 != 0 && power & 1 == 0) || (!ac && target >= 2 && !battery_performance)
-        {
-            return Err(DcSkip);
-        }
-        Ok(Self {
-            image,
-            target,
-            ac,
-            power,
-        })
-    }
-}
 pub(super) fn settled(ok: bool, after: Mode, n: usize) -> RestoreResult {
-    if ok && after == Mode::Latched(n) {
+    if ok && after == Mode::Factory(n) {
         RestoreResult::Confirmed
     } else {
         RestoreResult::Unconfirmed
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const BOOT: ModeEvidence = ModeEvidence([0, 0, 16, 0, 0, 0, 64, 0, 0, 0, 32]);
-    const RESET: ModeEvidence = ModeEvidence([0, 16, 16, 0, 0, 0, 64, 0, 0, 0, 0]);
-    #[test]
-    fn q61_unknown_name_does_not_discard_a_safe_saved_target() {
-        assert_eq!(RESET.startup(true), None);
-        let permit = |enabled, standard, target, before, second, supply| {
-            ResetPermit::issue(enabled, standard, target, before, second, supply, false)
-        };
-        let raw = Some(RESET);
-        let ac = (Some(true), Some(1));
-        for raw in [
-            [0, 0xa0, 0, 0, 0, 0, 64, 0, 0, 0, 0],
-            [128, 0x10, 16, 0, 0, 0, 64, 0, 0, 0, 0],
-        ] {
-            let image = Some(ModeEvidence(raw));
-            assert!(permit(true, true, Some(1), image, image, ac).is_ok());
-        }
-        for (index, value) in [
-            (1, 0xa0),
-            (1, 0x50),
-            (3, 0x81),
-            (7, 128),
-            (8, 4),
-            (9, 128),
-            (10, 64),
-        ] {
-            let mut conflict = RESET;
-            conflict.0[index] = value;
-            assert!(!conflict.reset_image());
-        }
-        assert!(
-            ResetPermit::issue(true, true, Some(3), raw, raw, (Some(false), Some(0)), true).is_ok()
-        );
-        for n in 0..=3 {
-            assert_eq!(
-                permit(true, true, Some(n), raw, raw, ac).map(|p| p.target),
-                Ok(n)
-            );
-        }
-        assert!(permit(false, true, Some(2), raw, raw, ac).is_err());
-        assert!(permit(true, false, Some(2), raw, raw, ac).is_err());
-        assert!(permit(true, true, None, raw, raw, ac).is_err());
-        assert!(permit(true, true, Some(2), None, None, ac).is_err());
-        for supply in [
-            (None, Some(1)),
-            (Some(true), None),
-            (Some(true), Some(255)),
-            (Some(true), Some(2)),
-            (Some(false), Some(0)),
-        ] {
-            assert!(permit(true, true, Some(2), raw, raw, supply).is_err());
-        }
-        for k in 0..11 {
-            let mut bad = RESET;
-            bad.0[k] ^= 1;
-            assert!(permit(true, true, Some(2), raw, Some(bad), ac).is_err());
-            assert!(permit(true, true, Some(2), Some(bad), Some(bad), ac).is_err());
+#[test]
+fn v71_sample_modes_are_independent_of_slot_and_indicator_latches() {
+    for (raw, n) in [
+        ([4, 0, 0, 0, 0, 0, 64, 0, 0, 8, 128], 1),      // S006
+        ([4, 16, 16, 0, 0, 0, 64, 0, 0, 0, 128], 2),    // S007
+        ([1, 16, 1, 0, 128, 0, 64, 0, 4, 0, 128], 2),   // S008
+        ([1, 16, 0, 0, 0, 0, 255, 32, 4, 0, 136], 2),   // S009
+        ([1, 0, 0, 0, 0, 0, 65, 0, 4, 0, 8], 1),        // S010
+        ([0, 0, 0, 0, 128, 0, 64, 0, 0, 0, 0], 1),      // S011
+        ([0, 16, 0, 0, 0, 0, 64, 0, 0, 8, 128], 2),     // S012
+        ([0, 0, 16, 0, 0, 0, 64, 0, 0, 0, 40], 1),      // S013
+        ([0, 0, 0, 0, 128, 0, 64, 0, 0, 0, 0], 1),      // S014
+        ([129, 16, 16, 131, 0, 0, 64, 0, 0, 0, 40], 2), // S015
+        ([0, 0, 0, 0, 128, 0, 64, 0, 0, 0, 0], 1),      // S016
+    ] {
+        let m = ModeEvidence(raw);
+        assert_eq!(m.startup(true), Some(n));
+        assert_eq!(m.startup(false), None);
+        assert_eq!(m.custom_slot(), raw[6] != 255);
+        let mut boosted = m;
+        boosted.0[1] |= 64;
+        assert_eq!(boosted.startup(true), Some(n));
+        for i in [0, 1, 2, 4, 7, 8] {
+            let mut bad = m;
+            bad.0[i] = 255;
+            assert_eq!(bad.startup(true), None);
         }
     }
-    #[test]
-    fn stable_samples_and_reset_guards() {
-        assert_eq!(BOOT.classify(true), Mode::UnlatchedDefault);
-        assert_eq!(BOOT.projected(true), Some(1));
-        assert_eq!(BOOT.classify(false), Mode::Ambiguous);
-        for (k, v) in [
-            (0, 128),
-            (1, 64),
-            (2, 2),
-            (3, 1),
-            (4, 32),
-            (5, 1),
-            (6, 0),
-            (6, 65),
-            (7, 1),
-            (8, 1),
-            (9, 128),
-            (10, 64),
-        ] {
-            let mut b = BOOT;
-            b.0[k] = v;
-            assert!(matches!(b.classify(true), Mode::Ambiguous | Mode::Custom));
-        }
-        for (n, c, i, r) in [(0, 160, 0, 131), (1, 0, 0, 131), (2, 16, 16, 129)] {
-            for t in [0, 8, 32, 40] {
-                for s in [0, 1] {
-                    let mut b = ModeEvidence([1, c, i, r, t, s, 64, 0, 0, 0, 32]);
-                    for boost in [0, 64] {
-                        b.0[1] = c | boost;
-                        if n == 0 || (s == 0 && t & 8 == 0) {
-                            assert_eq!(b.classify(true), Mode::Latched(n));
-                            assert_eq!(b.projected(true), Some(n));
-                        } else {
-                            assert_eq!(b.classify(true), Mode::Ambiguous)
-                        }
-                    }
-                }
-            }
-        }
+    for (i, mask) in [(7, 128), (9, 128), (10, 64), (3, 128)] {
+        let mut m = ModeEvidence([128, 0xa0, 0, 0, 0, 0, 65, 0, 4, 0, 0]);
+        assert_eq!(m.startup(true), Some(0));
+        m.0[i] = mask;
+        assert_eq!(m.startup(true), Some(3));
     }
-    #[test]
-    fn reasons_do_not_infer_success_from_projection() {
-        assert!(RestoreResult::AlreadyMatched.verified());
-        assert!(RestoreResult::Confirmed.verified());
-        assert!(!RestoreResult::CustomPending.verified());
-        assert!(!RestoreResult::Unconfirmed.verified());
-        use Mode::*;
-        let b = UnlatchedDefault;
+}
+#[test]
+fn v71_restore_requires_known_stable_powered_mode() {
+    for n in 0..3 {
+        assert_eq!(settled(true, Mode::Factory(n), n), RestoreResult::Confirmed);
         assert_eq!(
-            decide(false, true, Some(2), b, true, true),
-            Err(RestoreResult::Disabled)
+            settled(false, Mode::Factory(n), n),
+            RestoreResult::Unconfirmed
         );
-        assert_eq!(
-            decide(true, false, Some(2), b, true, true),
-            Err(RestoreResult::Unsupported)
-        );
-        assert_eq!(
-            decide(true, true, None, b, true, true),
-            Err(RestoreResult::NoValidRecord)
-        );
-        for (m, p, stable, reason) in [
-            (Custom, true, true, RestoreResult::Custom),
-            (Ambiguous, true, true, RestoreResult::Ambiguous),
-            (Latched(2), true, true, RestoreResult::AlreadyMatched),
-            (b, false, true, RestoreResult::DcSkip),
-            (b, true, false, RestoreResult::Drift),
+        for (mode, supply, stable) in [
+            (Mode::Custom, true, true),
+            (Mode::Ambiguous, true, true),
+            (Mode::Factory((n + 1) % 3), false, true),
+            (Mode::Factory((n + 1) % 3), true, false),
         ] {
-            assert_eq!(decide(true, true, Some(2), m, p, stable), Err(reason));
-        }
-        for n in 0..3 {
-            assert_eq!(decide(true, true, Some(n), b, true, true), Ok(n));
-            assert_eq!(settled(true, Latched(n), n), RestoreResult::Confirmed);
-            assert_eq!(settled(false, Latched(n), n), RestoreResult::Unconfirmed);
-            assert_eq!(settled(true, b, n), RestoreResult::Unconfirmed);
+            assert!(decide(true, true, Some(n), mode, supply, stable).is_err());
         }
     }
 }
 
+/// APExist belongs to this resident only after our own checked 0 -> 1 write.
+fn ap_transition(
+    take: bool,
+    owned: bool,
+    mut read: impl FnMut() -> Option<u8>,
+    mut cas: impl FnMut(u8, u8) -> bool,
+) -> Option<bool> {
+    if !take && !owned {
+        return Some(false);
+    }
+    let old = read().filter(|&v| v != 255)?;
+    let new = (old & !1) | u8::from(take);
+    if old == new {
+        return Some(take && owned);
+    }
+    if new == 255 || !cas(old, new) || read() != Some(new) {
+        return None;
+    }
+    Some(take)
+}
+impl super::Physical {
+    pub(super) fn record_ap(&self, owned: bool) {
+        self.ap_exist_owned.set(owned);
+        if let Ok(mut t) = self.platform.trace.try_borrow_mut() {
+            t.ap_exist_owned = owned;
+        }
+    }
+    pub(super) fn set_ap(&self, take: bool) {
+        use super::Bank;
+        let owned = self.ap_exist_owned.get();
+        if (!take && !owned) || (take && !self.platform.native_modes) {
+            return;
+        }
+        let key = ec::ADDR_AP_OEM_BYTE;
+        let valid = || {
+            self.native_switch()
+                && self.platform.charge_nvram.is_some_and(|n| {
+                    super::family::accepts_presets(
+                        &self.platform.identity,
+                        self.platform.control,
+                        n,
+                    )
+                })
+        };
+        let result = ap_transition(
+            take,
+            owned,
+            || valid().then(|| self.read(key)).flatten(),
+            |a, b| valid() && self.exchange(key, a, b),
+        );
+        if result.is_none() {
+            eprintln!("实体键接管标记未确认，目标={take}");
+        }
+        self.record_ap(result.unwrap_or(take && owned));
+    }
+}
 #[test]
-fn q40_startup_distinguishes_projection_from_seed() {
-    let mut e = ModeEvidence([128, 0, 16, 0, 0, 0, 64, 8, 0, 0, 0]);
-    assert_eq!(e.startup(true), Some(1));
-    assert!(!e.classic_turbo());
-    e = ModeEvidence([129, 16, 16, 131, 0, 0, 65, 8, 0, 128, 64]);
-    assert_eq!(e.startup(true), Some(3));
-    assert!(!e.classic_turbo());
-    e.0[6] = 64;
-    assert_eq!(e.startup(true), Some(2));
-    assert!(!e.classic_turbo());
+fn v71_ap_ownership_is_scoped_and_cas_checked() {
+    use std::cell::Cell;
+    let v = Cell::new(0x84);
+    let change = |take, owned| {
+        ap_transition(
+            take,
+            owned,
+            || Some(v.get()),
+            |a, b| {
+                assert_eq!(a, v.get());
+                assert_eq!(a ^ b, 1);
+                v.set(b);
+                true
+            },
+        )
+    };
+    assert_eq!(change(true, false), Some(true));
+    assert_eq!(change(true, true), Some(true));
+    v.set(0x25);
+    assert_eq!(change(false, true), Some(false));
+    assert_eq!(v.get(), 0x24);
+    v.set(5);
+    assert_eq!(change(true, false), Some(false));
+    assert_eq!(change(false, false), Some(false));
+    assert_eq!(v.get(), 5);
+    assert_eq!(ap_transition(false, true, || Some(5), |_, _| false), None);
+    assert_eq!(ap_transition(true, false, || Some(0), |_, _| true), None);
+    assert_eq!(
+        ap_transition(true, false, || Some(255), |_, _| panic!()),
+        None
+    );
 }

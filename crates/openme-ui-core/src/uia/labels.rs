@@ -24,6 +24,7 @@ fn tune(t: TuneAction) -> &'static str {
         SaveLocal => "保存到本地",
         Revert => "还原草稿",
         Read => "重新读取",
+        Reacquire => "重新读取并接管",
         Confirm => "确认",
         Cancel => "取消",
     }
@@ -75,6 +76,8 @@ pub(super) fn name(a: Action, s: &State, full: bool) -> String {
         Slider => "屏幕亮度 百分比",
         Light => "键盘背光等级",
         Toggle(5) if full && s.page == Page::OsdSettings => "OSD 屏幕悬浮提示",
+        Toggle(3) if s.declarative => "相机，Windows 设备启停",
+        Toggle(3) if s.candidate => "相机，硬件断电控制",
         Toggle(i) => KEYS[i],
         Rename => {
             return format!(
@@ -100,6 +103,15 @@ pub(super) fn name(a: Action, s: &State, full: bool) -> String {
         }
         ResolveCustom(go) => s.prompt_label(go),
         Mode(i) => MODES[i],
+        TurboMenu => {
+            if s.menu.as_ref().is_some_and(|m| m.owner == TurboMenu) {
+                "狂暴子模式，已展开"
+            } else if s.mode != 2 {
+                "狂暴子模式，已折叠，选择后将切入狂暴"
+            } else {
+                "狂暴子模式，已折叠"
+            }
+        }
         Gpu(i) => GPU[i],
         LowRefresh => "电池供电时降低刷新率",
         FinishRate(keep) => {
@@ -133,7 +145,7 @@ pub(super) fn name(a: Action, s: &State, full: bool) -> String {
         ResetTiles => "重置磁贴",
         Plan => "电源与电池",
         ChangeRate => return format!("刷新率 {}", s.rate_text()),
-        ChangeLimit => return format!("充电上限 {} {}", s.limit_label(), s.charge_status),
+        ChangeLimit => return s.charge_status.text(&s.readings),
         Go(p) => p.header().1,
         IgpuOpen => "解锁纯核显，查看风险",
         IgpuCancel => "取消解锁",
@@ -270,4 +282,16 @@ pub(super) fn name(a: Action, s: &State, full: bool) -> String {
         Apply => "应用",
     }
     .into()
+}
+
+#[test]
+fn camera_names_identify_the_control_in_both_layouts() {
+    let mut s = State::default();
+    s.candidate = true;
+    for full in [true, false] {
+        s.declarative = false;
+        assert!(name(Action::Toggle(3), &s, full).contains("硬件断电"));
+        s.declarative = true;
+        assert!(name(Action::Toggle(3), &s, full).contains("Windows"));
+    }
 }

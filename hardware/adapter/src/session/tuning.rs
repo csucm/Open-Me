@@ -79,6 +79,26 @@ impl Engine {
             Save::Blocked => reject(r, "配置已变化，未保存"),
         }
     }
+    fn reject_tuning(
+        &mut self,
+        r: &Request,
+        why: &'static str,
+        cooling: Option<bool>,
+        restored: Option<bool>,
+    ) -> Checked<Receipt> {
+        self.io.tuning_rejected(why, cooling, restored);
+        let mut facts = CpuFansFacts::requested(&r.command).ok_or("wrong tuning command")?;
+        facts.recovery = match cooling {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        facts.prior_clocks_restored = restored;
+        let mut done = Settlement::new(Outcome::Rejected);
+        done.message = Some(why);
+        done.tuning = Some(facts);
+        done.finish(r, None)
+    }
     pub(super) fn cpu_fans(&mut self, r: &Request, s: &Snapshot) -> Checked<Receipt> {
         let Command::ApplyCpuFans {
             baseline_id,
@@ -119,10 +139,16 @@ impl Engine {
             ) {
                 return Err(reason);
             }
-            if s.mode != 2 || !obs.classic_turbo || obs.isolated != Some(false) {
+            if s.mode_pending || !obs.direct_custom(s.mode, matches!(fans, CpuFans::Curve(_))) {
                 return Err("请先切换到原厂狂暴档，再重新读取");
             }
-            if obs.gpu_request(&s.book.saved) != Some(*gpu_power) {
+            let expected = obs.gpu_request(&s.book.saved);
+            // Legacy fixed records can only be replayed through validated restore.
+            // A live editor must submit the exact freshly enumerated plan.
+            let legacy = *gpu_power != gpu_power.as_ranged();
+            if expected != Some(gpu_power.as_ranged())
+                || (legacy && (!self.startup_restore || !grant.clock_observed))
+            {
                 return Err("显卡功耗基线已变化，请重新读取");
             }
             let next = r.command.apply(s)?;
@@ -147,11 +173,10 @@ impl Engine {
                 if s.tuning_access().fans != FanTopology::Dual {
                     return Err("双通道风扇未确认");
                 }
-                let mut table = [0; 96];
-                for (p, row) in points.iter().zip(table.chunks_exact_mut(48)) {
-                    curve(&commands::curve(*p), row)?;
-                }
-                Some(table)
+                Some(dual_curve(
+                    &commands::curve(points[0]),
+                    &commands::curve(points[1]),
+                )?)
             } else {
                 None
             };
@@ -161,15 +186,19 @@ impl Engine {
             Ok(v) => v,
             Err(reason) => {
                 self.io.discard_tuning();
-                return reject(r, reason);
+                return self.reject_tuning(r, reason, None, None);
             }
         };
         // A fresh foreground read can make the previous owner accessible
         // again. Consume the grant even on refusal, but keep local editing.
-        if self.io.owns_clocks() && self.io.restore_clocks(false).is_err() {
+        let restored = self
+            .io
+            .owns_clocks()
+            .then(|| self.io.restore_clocks(false).is_ok());
+        if restored == Some(false) {
             self.io.discard_tuning();
             self.editor = proof;
-            return reject(r, "频偏恢复未确认");
+            return self.reject_tuning(r, "频偏恢复未确认", None, restored);
         }
         let cpu = Cpu {
             pl: [*pl1, *pl2, *pl4].map(u16::from),
@@ -191,10 +220,14 @@ impl Engine {
             *gpu_power,
             *offsets,
         ) {
-            Err(TuningFailure::Rejected(why)) => return reject(r, why),
+            Err(TuningFailure::Rejected(why)) => return self.reject_tuning(r, why, None, restored),
+            Err(TuningFailure::Protected {
+                reason,
+                cooling_confirmed,
+            }) => return self.reject_tuning(r, reason, Some(cooling_confirmed), restored),
             Err(TuningFailure::ClockBlocked(why)) => {
                 self.editor = proof;
-                return reject(r, why);
+                return self.reject_tuning(r, why, None, restored);
             }
             Err(TuningFailure::Unknown {
                 cooling_confirmed,
@@ -232,7 +265,6 @@ impl Engine {
         &mut self,
         p: &CustomProfileConfig,
         access: TuningAccess,
-        link: bool,
     ) -> Checked<Option<&'static str>> {
         let cpu = Cpu {
             pl: [p.cpu_pl1_watts, p.cpu_pl2_watts, p.cpu_pl4_watts],
@@ -270,22 +302,11 @@ impl Engine {
         let dual = access.fans == FanTopology::Dual;
         let mut table = self.io.factory_table().ok_or("factory table unavailable")?;
         if p.fan_curve_enabled {
-            curve(&p.cpu_fan_curve, &mut table[..48])?;
             if dual {
-                curve(&p.gpu_fan_curve, &mut table[48..])?;
+                table = dual_curve(&p.cpu_fan_curve, &p.gpu_fan_curve)?;
+            } else {
+                curve(&p.cpu_fan_curve, &mut table[..48])?;
             }
-        }
-        if self.candidate {
-            return self.io.control(
-                3,
-                Some(crate::control::Tune {
-                    cpu,
-                    gpu,
-                    fans: &table,
-                    dual,
-                }),
-                link,
-            );
         }
         self.io.prepare(cpu, gpu, &table, dual)?;
         if self.io.cpu(cpu)? != cpu {
@@ -307,6 +328,21 @@ impl Engine {
         self.io.verify(cpu, gpu, &table)?;
         Ok(None)
     }
+}
+
+// Only newly generated dual custom curves have this layout. Factory tables
+// are independent, byte-exact images and never pass through this builder.
+pub(crate) fn dual_curve(
+    cpu: &[openrevo_core::system::config::FanCurvePoint],
+    gpu: &[openrevo_core::system::config::FanCurvePoint],
+) -> Checked<[u8; 96]> {
+    let mut table = [0; 96];
+    curve(cpu, &mut table[..48])?;
+    curve(gpu, &mut table[48..])?;
+    if table[47] != 200 || table[95] != 200 {
+        return Err("invalid fan maximum");
+    }
+    Ok(crate::board::fans::encode(table))
 }
 
 // Matches resident/tuning.rs tuning_fans. Each channel comprises sixteen

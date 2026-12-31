@@ -351,6 +351,13 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    pub unsafe fn fit_menu(&self, menu: &mut crate::controls::Flyout, height: f32) {
+        menu.fit_rates(height);
+        self.fonts.fit_plan_menu(menu);
+    }
+    pub unsafe fn measure_update(&self,s:&mut view::State,w:f32,dpi:u32)->Result<()> {
+        self.fonts.measure_update(s,w,dpi)
+    }
     pub unsafe fn measure_tuning(&self, d: &mut view::Details, dpi: u32) {
         self.fonts.measure_tuning(d, dpi);
     }

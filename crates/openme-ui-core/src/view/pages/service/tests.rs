@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn dc_power_is_disabled_after_release_for_native_and_wmi() {
+    for declarative in [false, true] {
+        let mut s = State {
+            candidate: true,
+            declarative,
+            panel_wmi: declarative,
+            page: Page::Settings,
+            ..Default::default()
+        };
+        s.details.hardware = openme_model::service::HardwareControl::Released;
+        let l = Layout::at_dpi(true, 1180., 850., &s, 96);
+        assert!(!shown(&l, Pref(Preference::BatteryPerformance)));
+        assert!(l
+            .descriptions
+            .iter()
+            .any(|(k, _, _)| *k == "BatteryPerformanceOwner"));
+    }
+}
+
+#[test]
 fn q64_declared_keyboard_has_only_confirmed_levels() {
     for maximum in [2, 3] {
         let s = State {
@@ -76,6 +96,7 @@ fn q74_main_and_mini_allow_three_presets_without_tuning_or_mux() {
     };
     s.details.hardware = openme_model::service::HardwareControl::Active;
     s.details.fans = openme_model::FanTopology::Unknown;
+    s.toggle_caps[3] = false;
     for dpi in [96, 144, 192] {
         for full in [false, true] {
             let l = Layout::at_dpi(full, 1180., 850., &s, dpi);
@@ -391,15 +412,16 @@ fn candidate_pages_and_live_slots_use_actual_sources() {
                     assert_eq!(s.readings.cpu_temp_thermal_zone, reference);
                     for cmd in &l.cmd {
                         if let Cmd::Text(_, t, ..) = cmd {
-                            assert!(!t.contains("系统热区"));
+                            assert!(!t.contains("系统热区") && !t.contains("温区"));
                         }
                     }
                     let label = value.map_or("—".to_owned(), |v| v.to_string());
                     let spoken = l
                         .spoken()
-                        .map(|(_, slot)| slot.name(&s.readings))
+                        .map(|(_, slot)| slot.name(&s.readings, s.factory_discrete()))
                         .collect::<Vec<_>>();
                     assert!(spoken.iter().all(|t| !t.contains("系统热区")));
+                    assert!(spoken.iter().all(|t| !t.contains("温区")));
                     assert!(spoken
                         .iter()
                         .any(|t| t.contains("CPU") && t.contains(&label)));
@@ -489,7 +511,7 @@ fn q45_installed_updates_and_caption() {
     assert!(!l.cmd.iter().any(|c| matches!(c, Cmd::Text(_, t, ..)
         if t.contains("国内镜像") || t.contains("Gitee"))));
     assert!(!shown(&l, Notes));
-    s.community.key = "0.7.6-sha".into();
+    s.community.key = "0.7.7-sha".into();
     for phase in [Phase::Available, Phase::Downloading, Phase::Retry] {
         s.community.phase = phase;
         let l = Layout::new(true, 920., 600., &s);
@@ -678,6 +700,35 @@ fn q65a_only_installed_failures_appear_in_update_log() {
 }
 
 #[test]
+fn r27_t140_restore_requires_confirmed_mode_except_when_disabling() {
+    let mut s = State {
+        candidate: true,
+        declarative: true,
+        panel_wmi: true,
+        page: Page::Settings,
+        ..Default::default()
+    };
+    let available = |s: &State| {
+        shown(
+            &Layout::new(true, 1180., 850., s),
+            Pref(Preference::RestoreMode),
+        )
+    };
+    s.details.hardware = openme_model::service::HardwareControl::Active;
+    s.mode_pending = false;
+    assert!(!available(&s));
+    s.t140 = true;
+    assert!(available(&s));
+    s.mode_pending = true;
+    assert!(!available(&s));
+    s.mode_pending = false;
+    s.details.hardware = openme_model::service::HardwareControl::Released;
+    assert!(!available(&s));
+    s.details.options.restore_mode = true;
+    assert!(available(&s));
+}
+
+#[test]
 fn q67_storage_path_layout_and_header() {
     let mut s = State {
         candidate: true,
@@ -697,6 +748,27 @@ fn q67_storage_path_layout_and_header() {
     let basic = Layout::new(true, 920., 600., &s);
     assert!(text(&basic, "基础面板"));
     assert!(text_rect(&normal, "数据存储管理").w > text_rect(&basic, "数据存储管理").w);
+    s.panel_wmi = true;
+    let wmi = Layout::new(true, 920., 600., &s);
+    assert_eq!(
+        text_rect(&normal, "数据存储管理").w,
+        text_rect(&wmi, "数据存储管理").w
+    );
+    for page in [
+        Page::Settings,
+        Page::Storage,
+        Page::Diagnostics,
+        Page::OsdSettings,
+    ] {
+        s.page = page;
+        let layout = Layout::new(true, 1180., 720., &s);
+        assert!(!layout
+            .cmd
+            .iter()
+            .any(|c| matches!(c, Cmd::Text(_, t, ..) if t.contains(concat!("设备", "控制")))));
+    }
+    s.page = Page::Storage;
+    s.panel_wmi = false;
     s.declarative = false;
     s.candidate = false;
     assert!(text(&Layout::new(true, 920., 600., &s), "隔离模拟"));
@@ -812,7 +884,7 @@ fn about_community_and_neutral_controls() {
         page: Page::Settings,
         ..Default::default()
     };
-    let project = "Open-Me 0.7.5";
+    let project = "Open-Me 0.7.7";
     let metrics = unsafe {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let fonts = Fonts::new(&factory).unwrap();
@@ -1131,6 +1203,52 @@ fn toggle_hover_and_keyboard_focus_are_distinct() {
 }
 
 #[test]
+fn power_plan_flyout_fits_the_control_or_the_widest_label() {
+    let factory: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+    let fonts = unsafe { Fonts::new(&factory).unwrap() };
+    let mut s = State {
+        page: Page::Settings,
+        candidate: true,
+        ..Default::default()
+    };
+    s.details.power = openme_model::power::PowerSnapshot::system(
+        vec![openme_model::power::PowerPlan {
+            id: "id0".into(),
+            name: "平衡".into(),
+        }],
+        "id0".into(),
+        false,
+    );
+    let fit = |labels: &[&str]| {
+        let mut menu = Flyout::new(Action::PowerPlans, labels, 0);
+        unsafe { fonts.fit_plan_menu(&mut menu) };
+        menu
+    };
+    for dpi in [96, 120, 144, 192] {
+        let l = Layout::at_dpi(true, 920., 850., &s, dpi);
+        let control = l.area(Action::PowerPlans);
+        assert_eq!(control.w, CONTROL_W);
+        for labels in [&["平衡"][..], &["节能", "高性能", "iiiiiiiiii"]] {
+            let r = fit(labels).bounds(&l);
+            assert_eq!((r.x, r.w), (control.x, control.w));
+        }
+        let mut labels = ["平衡"; 11];
+        labels[10] = "自定义高性能方案";
+        let mut menu = fit(&labels);
+        let r = menu.bounds(&l);
+        assert!(r.w > control.w && r.w < 320.);
+        assert_eq!(r.x + r.w, control.x + control.w);
+        menu.page_plans(true);
+        let row = menu.row(&l, 10);
+        assert_eq!(row.w - Flyout::LABEL_PAD, menu.plan_label_width);
+        assert_eq!(menu.at(&l, r.x + 6., row.y + 1.), Some(10));
+        let huge = fit(&[&"超长方案".repeat(80)]).bounds(&l);
+        assert_eq!((huge.x, huge.w), (8., l.width - 16.));
+    }
+}
+
+#[test]
 fn restore_and_system_plan_layout_follow_capabilities() {
     let mut s = State::default();
     s.page = Page::Settings;
@@ -1160,8 +1278,20 @@ fn restore_and_system_plan_layout_follow_capabilities() {
                 assert!(start.y + start.h <= restore.y && restore.y + restore.h <= device.y);
                 assert!(shown(&l, Pref(Preference::RestoreMode)));
                 assert!(shown(&l, Pref(Preference::BatteryPerformance)));
-                assert_eq!(l.area(Action::PowerPlans).w > 0., count > 1);
+                assert_eq!(l.area(Action::PowerPlans).w > 0., count > 0);
                 assert!(l.area(Action::RefreshPlans).w > 0.);
+                if count > 0 {
+                    let plan = l.area(Action::PowerPlans);
+                    let refresh = l.area(Action::RefreshPlans);
+                    assert_eq!((plan.x, plan.w, plan.h), (refresh.x, refresh.w, refresh.h));
+                    let name = text_rect(&l, s.details.power.active_name());
+                    assert!(name.x >= plan.x && name.x + name.w <= plan.x + plan.w - 24.);
+                } else {
+                    assert!(l
+                        .descriptions
+                        .iter()
+                        .any(|(k, _, _)| *k == "PlanUnavailable"));
+                }
                 if count == 64 {
                     let mut menu =
                         crate::controls::Flyout::new(Action::PowerPlans, &["plan"; 64], 63);
@@ -1284,7 +1414,7 @@ fn q74b_panel_controls_do_not_require_a_native_profile() {
 fn q74c_family_main_and_mini_switch_without_mux_or_fan_evidence() {
     let mut s = State {
         candidate: true,
-        family_presets: true,
+        native_modes: true,
         custom: false,
         mode: 1,
         ..Default::default()
@@ -1304,4 +1434,247 @@ fn q74c_family_main_and_mini_switch_without_mux_or_fan_evidence() {
     s.mode_pending = false;
     s.details.hardware = openme_model::service::HardwareControl::Released;
     assert!(!s.interactive(Action::Mode(1)));
+}
+
+#[test]
+fn camera_follows_device_capability_even_without_vendor_modes() {
+    use openme_model::service::HardwareControl;
+    let mut s = State {
+        candidate: true,
+        declarative: true,
+        mode: openme_model::MODE_UNKNOWN,
+        mode_pending: true,
+        ..Default::default()
+    };
+    for full in [true, false] {
+        for dpi in [96, 144, 192] {
+            s.details.hardware = HardwareControl::Active;
+            s.toggle_caps[3] = true;
+            let layout = Layout::at_dpi(full, 1180., 850., &s, dpi);
+            assert!(layout.area(Action::Toggle(3)).w > 0., "{full} {dpi}");
+            s.details.hardware = HardwareControl::Released;
+            assert!(!s.interactive(Action::Toggle(3)));
+            s.details.hardware = HardwareControl::Active;
+            s.toggle_caps[3] = false;
+            assert_eq!(
+                Layout::at_dpi(full, 1180., 850., &s, dpi)
+                    .area(Action::Toggle(3))
+                    .w,
+                0.
+            );
+        }
+    }
+}
+
+#[test]
+fn v71_missing_slot_has_three_presets_and_unknown_is_read_only() {
+    let mut s = State {
+        candidate: true,
+        native_modes: true,
+        custom_slot: false,
+        mode: 1,
+        ..Default::default()
+    };
+    s.details.hardware = openme_model::service::HardwareControl::Active;
+    for full in [false, true] {
+        let layout = Layout::at_dpi(full, 1180., 850., &s, 144);
+        for n in 0..3 {
+            assert!(layout.area(Action::Mode(n)).w > 0.);
+        }
+        assert!(!s.interactive(Action::Apply));
+    }
+    s.mode = openme_model::MODE_UNKNOWN;
+    s.mode_pending = true;
+    assert!(!s.interactive(Action::Mode(2)));
+    s.details.hardware = openme_model::service::HardwareControl::Released;
+    assert!(!s.interactive(Action::Mode(1)));
+}
+
+#[test]
+fn r27_settings_control_text_fits_at_fractional_dpi() {
+    let factory: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap() };
+    let fonts = unsafe { Fonts::new(&factory).unwrap() };
+    let measure = |label: &str, slot: usize| {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            factory
+                .CreateTextLayout(
+                    &label.encode_utf16().collect::<Vec<_>>(),
+                    &fonts.0[slot],
+                    1024.,
+                    64.,
+                )
+                .unwrap()
+                .GetMetrics(&mut m)
+                .unwrap();
+        }
+        m.widthIncludingTrailingWhitespace
+    };
+    let state = State::default();
+    let mut longest = 0f32;
+    for op in [
+        ThemeMode,
+        WakeTarget,
+        MotionSpeed,
+        SampleInterval,
+        Scope,
+        LogLevel,
+        Module,
+        OsdStyle,
+        OsdSize,
+        OsdPosition,
+    ] {
+        for label in op.choices(&state).unwrap().0 {
+            longest = longest.max(measure(label, 1));
+        }
+    }
+    let action = ["恢复手动备份", "恢复自动备份", "关闭调试日志", "打开发布页"]
+        .into_iter()
+        .map(|v| measure(v, 1))
+        .fold(0f32, f32::max);
+    let wide = measure("在 GitHub 提交 Bug", 1).max(measure("选择位置并导出", 1));
+    let status = measure("隔离不可用", 0);
+    eprintln!(
+        "settings DirectWrite DIP: choice={longest}, action={action}, wide={wide}, status={status}"
+    );
+    for scale in [1., 1.25, 1.5, 2.] {
+        let pixels = |n: f32| (n * scale).ceil();
+        assert!(pixels(longest) <= pixels(CONTROL_W - 38.));
+        assert!(pixels(action) + pixels(24.) <= pixels(CONTROL_W));
+        assert!(pixels(wide) + pixels(24.) <= pixels(WIDE_CONTROL_W));
+        assert!(pixels(status) <= pixels(CONTROL_W - SWITCH_W - 8.));
+    }
+}
+
+#[test]
+fn r27_settings_align_links_controls_badges_and_switches() {
+    let mut s = State {
+        candidate: true,
+        page: Page::Settings,
+        startup_access: StartupAccess::Unconfirmed,
+        ..Default::default()
+    };
+    s.toggles[5] = true;
+    s.details.storage = Some(openme_model::service::StorageInfo {
+        root: r"D:\OpenMe".into(),
+        status: ConfigStatus::Loaded,
+        manual: true,
+        before: true,
+        ticket: 1,
+    });
+    let end = |r: Box2| r.x + r.w;
+    for width in [920., 960., 961., 1180.] {
+        for dpi in [96, 120, 144, 192] {
+            for compact in [true, false] {
+                s.compact = Some(compact);
+                let draw = |s: &mut State, page| {
+                    s.page = page;
+                    Layout::at_dpi(true, width, 850., s, dpi)
+                };
+                let same = |l: &Layout, actions: &[Action], w: f32| {
+                    let first = l.area(actions[0]);
+                    for &op in actions {
+                        let r = l.area(op);
+                        assert_eq!((r.x, r.w), (first.x, w), "{op:?} at {width}/{dpi}");
+                        assert!(r.x >= l.body_x && end(r) <= width - 18.);
+                    }
+                };
+                let l = draw(&mut s, Page::Settings);
+                same(
+                    &l,
+                    &[A(ThemeMode), A(WakeTarget), A(MotionSpeed)],
+                    CONTROL_W,
+                );
+                same(
+                    &l,
+                    &[
+                        Action::Go(Page::OsdSettings),
+                        A(TrayOpen),
+                        Action::Go(Page::MiniLayout),
+                    ],
+                    LINK_W,
+                );
+                same(
+                    &l,
+                    &[Action::Go(Page::Storage), Action::Go(Page::Diagnostics)],
+                    LINK_W,
+                );
+                same(&l, &[Action::RefreshPlans, Action::RepairPlans], CONTROL_W);
+                same(&l, &[A(Check), A(Releases), A(ChatGroup)], CONTROL_W);
+                assert_eq!(end(l.area(A(Sponsor))) + PAIR_GAP, l.area(A(ChatGroup)).x);
+                assert_eq!(end(l.area(A(TrayOpen))), end(l.area(A(ThemeMode))));
+                let badge = text_rect(&l, "状态未知");
+                assert_eq!((badge.x, badge.w), (l.area(A(SampleInterval)).x, CONTROL_W));
+                let plan = l.area(Action::PowerPlans);
+                assert_eq!(plan.w, CONTROL_W);
+                assert_eq!(end(plan), end(l.area(Action::RefreshPlans)));
+                assert!(end(text_rect(&l, "当前方案")) <= plan.x);
+                let choice = l.area(A(ThemeMode));
+                let label = text_rect(
+                    &l,
+                    ThemeMode.choices(&s).unwrap().0[s.details.options.panel.theme as usize],
+                );
+                let arrow = l
+                    .cmd
+                    .iter()
+                    .find_map(|c| match c {
+                        Cmd::Icon(r, key)
+                            if key.starts_with("utility-chevron")
+                                && r.y >= choice.y
+                                && r.y < choice.y + choice.h
+                                && r.x >= choice.x
+                                && r.x < end(choice) =>
+                        {
+                            Some(*r)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    label.x >= choice.x + 8.
+                        && end(label) + 4. <= arrow.x
+                        && end(arrow) <= end(choice) - 8.
+                );
+                s.candidate = false;
+                let isolated = draw(&mut s, Page::Settings);
+                let hint = text_rect(&isolated, "隔离不可用");
+                assert_eq!(
+                    end(hint) + 8. + SWITCH_W,
+                    end(isolated.area(A(SampleInterval)))
+                );
+                assert_eq!(
+                    end(isolated.area(A(TrayLive))) - 2.,
+                    end(isolated.area(A(SampleInterval)))
+                );
+                s.candidate = true;
+                let l = draw(&mut s, Page::Diagnostics);
+                same(
+                    &l,
+                    &[A(Scope), A(LogLevel), A(Module), A(StopLog)],
+                    CONTROL_W,
+                );
+                same(&l, &[A(Report), A(Feedback)], WIDE_CONTROL_W);
+                let l = draw(&mut s, Page::Storage);
+                same(
+                    &l,
+                    &[
+                        A(ReloadStorage),
+                        A(StoragePath),
+                        A(Manage(DataAction::Backup)),
+                        A(Manage(DataAction::RestoreBefore)),
+                        A(Manage(DataAction::RestoreManual)),
+                        A(Manage(DataAction::Reset)),
+                    ],
+                    CONTROL_W,
+                );
+                let l = draw(&mut s, Page::OsdSettings);
+                same(&l, &[A(OsdStyle), A(OsdPosition), A(OsdSize)], CONTROL_W);
+                let preview = l.area(A(TestOsd));
+                assert_eq!(preview.w, CONTROL_W);
+                assert_eq!(end(preview), width - 24. - 18.);
+                assert!(text_rect(&l, "效果预览").x + 4. * 16. + 8. <= preview.x);
+            }
+        }
+    }
 }

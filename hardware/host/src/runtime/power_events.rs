@@ -51,6 +51,20 @@ impl<B: Backend, S: System> Runtime<B, S> {
         event: Option<PowerEvent>,
         posted: Option<u32>,
     ) -> PanelResult {
+        // The pump synchronizes the generation before dispatch. Do not adopt
+        // a newer, cancelled generation halfway through handling an old edge.
+        if self.writes_frozen() {
+            if matches!(event, Some(PowerEvent::Unplug))
+                && !self.released()
+                && !self.stopping
+                && (!self.current()?.options.battery_performance || self.core()?.tuning_uncertain())
+            {
+                self.protect_unplug();
+                self.restore_clocks(false);
+            }
+            self.record(Op::power(event), Status::Skipped);
+            return Ok(());
+        }
         if self.released() {
             self.clear_control_queue();
             match event {
@@ -76,8 +90,10 @@ impl<B: Backend, S: System> Runtime<B, S> {
         // Capture before releasing offsets. An unpaired or second resume has
         // no authority to write or invalidate a completed restore.
         let native = !self.current()?.declarative;
+        let resumed = self.sleeping && matches!(event, Some(PowerEvent::Resume));
         let first_sleep = native && matches!(event, Some(PowerEvent::Sleep)) && !self.sleeping;
         if first_sleep {
+            self.last_office = Some((false, false));
             self.wake_due = None;
             let s = self.current()?;
             self.sleep_mode = (s.switching.status.confirmed()
@@ -125,9 +141,10 @@ impl<B: Backend, S: System> Runtime<B, S> {
                     && self.rates_ready()
                     && posted
                         .is_none_or(|t| crate::platform::gpu::tick_ms().wrapping_sub(t) < 1000);
-                let confirmed = ready
-                    && (!self.idle() || self.prepare_idle().is_ok())
-                    && self.core()?.sleep_office().is_ok();
+                let attempted =
+                    ready && (!self.idle() || self.prepare_idle().is_ok()) && !self.writes_frozen();
+                let confirmed = attempted && self.core()?.sleep_office().is_ok();
+                self.last_office = Some((attempted, confirmed));
                 self.record(
                     Op::SleepOffice,
                     if confirmed {
@@ -144,6 +161,15 @@ impl<B: Backend, S: System> Runtime<B, S> {
         // Settle the interrupted LCD/GPU request on its reserved revision.
         // A failed delivery stops further sends, never resident invalidation.
         let mut result = self.handle_power(event);
+        if native
+            && !self.writes_frozen()
+            && (first_sleep || (resumed && self.wake_due.is_none()))
+            && self.core()?.refresh_turbo(resumed)?
+            && result.is_ok()
+            && self.phase == Phase::Panel
+        {
+            result = self.emit(Wire::Snapshot(self.current()?.clone()));
+        }
         if native
             && (restricted || matches!(event, Some(PowerEvent::Sleep)))
             && self.core()?.forget_clocks()?
@@ -171,7 +197,28 @@ impl<B: Backend, S: System> Runtime<B, S> {
     fn begin_power(&mut self, event: Option<PowerEvent>) -> Checked<()> {
         self.telemetry = Default::default();
         match event {
+            Some(PowerEvent::Unplug) => self.charge_plug_seen = false,
+            Some(PowerEvent::Plug) if !self.sleeping && !self.charge_plug_seen => {
+                // Windows can repeat a power-status notification without a
+                // supply transition. Consume at most one deferred sync per plug.
+                self.charge_plug_seen = true;
+                let s = self.current()?;
+                if self.display.is_some()
+                    && matches!(s.percent, Some(60 | 80))
+                    && s.charge.writable()
+                    && s.charge.override_owned == openme_protocol::Signal::Off
+                    && s.charge.gate_active == openme_protocol::Signal::Off
+                    && matches!(
+                        s.charge.phase,
+                        ChargePhase::Unknown | ChargePhase::RolledBack
+                    )
+                    && self.core()?.charge_deadline().is_none()
+                {
+                    self.schedule_charge_sync();
+                }
+            }
             Some(PowerEvent::Sleep) => {
+                self.charge_plug_seen = false;
                 self.sleeping = true;
                 self.power_stable_at = None;
                 self.core()?.cancel_charge_effect();
@@ -228,6 +275,19 @@ impl<B: Backend, S: System> Runtime<B, S> {
             }
             if changed && active_gpu {
                 self.withdraw_gpu()?;
+            } else if changed {
+                let panel =
+                    self.current()?.switching.status == openme_protocol::GpuStatus::PanelOnly;
+                if panel && self.core()?.revoke_gpu_grant()? {
+                    self.sys.event(Event::Tray(self.current()?.revision));
+                    if self.phase == Phase::Panel {
+                        self.emit(Wire::Snapshot(self.current()?.clone()))?;
+                    }
+                }
+                if let Some(gpu) = &self.gpu {
+                    gpu.borrow_mut()
+                        .defer_panel(self.current()?.switching.epoch);
+                }
             }
             return self.poll_display();
         }

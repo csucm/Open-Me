@@ -3,6 +3,45 @@ use super::{control, ec, Bank, Physical};
 use control::tuning::Indicator;
 use openme_protocol::{PolicyKey, PowerSnapshot};
 
+/// Windows provides the line state. A zero EC report carries no contradictory
+/// information. A USB-C source alone is not a high-power adapter grant.
+pub fn consistent(ac: bool, power: u8) -> bool {
+    power != 255 && (power & 0x3f == 0 || ac)
+}
+pub fn permits_mode(n: usize, battery: bool, ac: Option<bool>, power: Option<u8>) -> bool {
+    let (Some(ac), Some(power)) = (ac, power) else {
+        return false;
+    };
+    n <= 3
+        && consistent(ac, power)
+        && (n < 2
+            || if ac {
+                power & 0x3e == 0 || power & 1 != 0
+            } else {
+                battery
+            })
+}
+
+#[test]
+fn v71_line_state_is_not_a_performance_grant() {
+    for p in 0..=255 {
+        for ac in [true, false] {
+            let compatible = p != 255 && (p & 0x3f == 0 || ac);
+            assert_eq!(consistent(ac, p), compatible);
+            for n in 0..=3 {
+                for allow in [true, false] {
+                    assert_eq!(
+                        permits_mode(n, allow, Some(ac), Some(p)),
+                        compatible && (n < 2 || if ac { p & 62 == 0 || p & 1 != 0 } else { allow })
+                    );
+                    assert!(!permits_mode(n, allow, None, Some(p)));
+                    assert!(!permits_mode(n, allow, Some(ac), None));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Field {
     Usb,

@@ -431,3 +431,40 @@ fn q68_unknown_supply_audit_excludes_payload() {
         });
     }
 }
+
+#[test]
+fn r34_previous_exit_requires_adjacent_bounded_untorn_tail() {
+    fixture(|root, path| {
+        let trace = ExitTrace {
+            kind: openme_protocol::diagnostics::ExitKind::EndSession,
+            sleep_office_enabled: Some(true),
+            last_sleep_office_attempted: Some(false),
+            last_sleep_office_confirmed: None,
+            ap_owned_before: Some(false),
+            return_key_called: true,
+            shutdown_recorded: false,
+        };
+        let mut a = Audit::new(root);
+        assert!(a.previous_exit.is_none());
+        a.record(Op::Exit(trace), Status::Ok);
+        quiet(&a);
+        assert_eq!(Audit::new(root).previous_exit, Some(trace));
+        a.record(Op::Shutdown, Status::Ok);
+        quiet(&a);
+        assert_eq!(
+            Audit::new(root).previous_exit,
+            Some(ExitTrace {
+                shutdown_recorded: true,
+                ..trace
+            })
+        );
+        a.record(Op::Boot, Status::Ok);
+        quiet(&a);
+        assert!(Audit::new(root).previous_exit.is_none());
+        drop(a);
+        for raw in [b"{bad}\n".as_slice(), b"torn", &vec![b'x'; LINE_LIMIT + 1]] {
+            fs::write(path, raw).unwrap();
+            assert!(Audit::new(root).previous_exit.is_none());
+        }
+    });
+}

@@ -17,17 +17,19 @@ pub(super) struct Listener {
     pub signal: Handle,
     pub origin: Instant,
     stop: Arc<AtomicBool>,
-    queue: Receiver<Press>,
+    queue: Receiver<(usize, Press)>,
+    fence: tray::SessionFence,
     worker: Option<JoinHandle<()>>,
 }
 impl Listener {
-    pub fn start(generation: u64, origin: Instant) -> Result<Self> {
+    pub fn start(generation: u64, origin: Instant, fence: tray::SessionFence) -> Result<Self> {
         let signal = Handle(unsafe { CreateEventW(None, true, false, None)? });
         // The owner joins this worker before closing the event.
         let raw = signal.0 .0 as usize;
         let (tx, queue) = sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
+        let admission = fence.clone();
         let worker = thread::Builder::new()
             .name("mode-key".into())
             .spawn(move || {
@@ -40,7 +42,7 @@ impl Listener {
                             return false;
                         }
                         if let Some(e) = event {
-                            let _ = tx.try_send(e);
+                            let _ = tx.try_send((admission.stamp(), e));
                             notify();
                         }
                         true
@@ -54,6 +56,7 @@ impl Listener {
             origin,
             stop,
             queue,
+            fence,
             worker: Some(worker),
         })
     }
@@ -62,7 +65,8 @@ impl Listener {
         let mut v = vec![];
         loop {
             match self.queue.try_recv() {
-                Ok(e) => v.push(e),
+                Ok((stamp, e)) if self.fence.accepts(stamp) => v.push(e),
+                Ok(_) => continue,
                 Err(TryRecvError::Empty) => return Ok((v, false)),
                 Err(TryRecvError::Disconnected) => return Ok((v, true)),
             }

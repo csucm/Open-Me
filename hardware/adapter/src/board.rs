@@ -12,23 +12,28 @@ use openrevo_core::{
     hal::{BatteryHealthMode, MechrevoHALImpl},
     system::{hardware_probe::SystemInfoSnapshot, power_mode::FanTableData},
 };
-use std::hash::{Hash, Hasher};
 mod charge;
 pub mod clocks;
+mod cpu_temperature;
 mod factory;
 pub mod family;
 pub(crate) mod fans;
 mod mode;
 mod panel;
 mod takeover;
+pub mod turbo;
 pub use panel::{KeyboardChannel, KeyboardField, PanelChannel, WindowsPanel};
+#[cfg(test)]
+pub(crate) use takeover::project_legacy;
+pub use takeover::LegacyObservation;
 mod quick;
 mod recovery;
 mod sleep;
 mod startup;
-mod supply;
-pub use charge::charge_observation;
+pub mod supply;
+pub use charge::{charge_observation, missing_charge_reason, Thresholds};
 pub use control::tuning::{Evidence, FixedGpuState};
+pub use fans::{firmware_image, firmware_zero};
 pub use mode::ModeEvidence;
 pub use quick::Switches;
 fn restore_enabled(saved: bool, opt_in: bool) -> bool {
@@ -42,12 +47,60 @@ fn startup_requires_filter_and_explicit_restore() {
     assert!(restore_enabled(true, true));
 }
 pub type LoginTask = Box<dyn Fn(Option<bool>) -> Option<bool>>;
+pub type TuningReader =
+    Box<dyn Fn(u64, bool, u64, bool) -> (openme_protocol::TuningBaseline, Option<Evidence>)>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FactoryImage {
+    pub mode: ModeEvidence,
+    pub limits: [u8; 9],
+    pub table: [u8; 96],
+}
+pub fn factory_shape(table: &[u8; 96]) -> bool {
+    table.chunks_exact(48).all(|row| {
+        let (temps, duty) = row.split_at(32);
+        duty[0] == 0
+            && duty[15] > 0
+            && duty.iter().all(|&d| d <= 200)
+            && duty.windows(2).all(|p| p[0] <= p[1])
+            && temps.chunks_exact(16).all(|t| {
+                t.iter().any(|v| (1..=110).contains(v))
+                    && t.iter().all(|&v| v <= 110 || v == 255)
+                    && t.windows(2).all(|p| p[0] <= p[1])
+            })
+    })
+}
+
+pub struct FactoryRefresh {
+    /// Re-evaluated from the confirmed image on each takeover.
+    pub firmware_fans: bool,
+    pub image: Option<FactoryImage>,
+    pub mode: ModeEvidence,
+    pub power: Option<[u8; 9]>,
+    pub fans: openme_protocol::FanTopology,
+    pub modes: bool,
+    pub limits: crate::projection::Limits,
+    pub reader: TuningReader,
+}
 pub struct Platform {
-    pub observe_mode: fn(&SystemInfoSnapshot, [u8; 4], bool) -> Checked<(usize, bool)>,
+    pub firmware_fans: bool,
+    pub dual_fans: bool,
+    pub turbo: turbo::Channel,
+    pub independent_fans: bool,
+    pub unrecognized:
+        std::rc::Rc<std::cell::RefCell<Option<openme_protocol::diagnostics::UnrecognizedMode>>>,
+    pub diagnostic:
+        std::rc::Rc<std::cell::RefCell<Option<openme_protocol::diagnostics::FactoryReport>>>,
+    pub table_digest: fn(&[u8; 96]) -> String,
+    pub refresh_gpu_fans: Box<dyn Fn(&Store, openme_protocol::FanTopology)>,
+    pub refresh_factory: Option<fn(&Platform, &Store) -> Checked<FactoryRefresh>>,
+    pub observe_legacy: fn(&Platform) -> Checked<LegacyObservation>,
+    pub capture: fn(&Platform, Option<ModeEvidence>) -> Option<FactoryImage>,
+    pub remember_curve: fn(&Platform, &Store, FactoryImage),
     pub observe_brightness: Box<dyn Fn() -> Checked<i32>>,
     pub startup: Option<LoginTask>,
     pub switches: Box<dyn Switches>,
     pub initial_mode: Option<ModeEvidence>,
+    pub trace: std::rc::Rc<std::cell::RefCell<openme_protocol::diagnostics::NativeReport>>,
     pub current_mode: fn() -> Option<ModeEvidence>,
     pub nvram_bytes: usize,
     pub charge_nvram: Option<usize>,
@@ -56,22 +109,20 @@ pub struct Platform {
     pub hal: &'static MechrevoHALImpl,
     pub identity: SystemInfoSnapshot,
     pub control: [u8; 4],
-    pub family_presets: bool,
     pub device_state: fn() -> Option<(u64, bool)>,
     pub clock_report: Box<dyn Fn(clocks::Trace)>,
     pub wake_clocks: fn(),
-    pub open_clocks: fn(u64) -> Option<Box<dyn clocks::Device>>,
-    pub startup_4070: fn() -> bool,
-    pub factory_modes: Option<[FanTableData; 3]>,
-    pub factory_probe: Option<[u8; 3]>,
-    pub standard_modes: bool,
-    pub standard_tuning: bool,
+    pub open_clocks: fn(
+        u64,
+        std::rc::Rc<std::cell::RefCell<openme_protocol::diagnostics::NativeReport>>,
+    ) -> Option<Box<dyn clocks::Device>>,
+    pub native_modes: bool,
     pub single_zone: bool,
     pub no_ite: fn() -> bool,
     pub route: Option<Route>,
     pub selected: Option<Route>,
     pub unlock: Box<dyn Fn(&Store, GpuSwitch, bool) -> Save>,
-    pub read_gpu: Box<dyn Fn(&Store, &Command) -> Option<(Route, Route, GpuSwitch)>>,
+    pub read_gpu: Box<dyn Fn(&Store, &Command) -> Option<crate::commands::GpuRead>>,
     pub current_route: fn() -> Option<Route>,
     /// A stricter route proof used only immediately before tuning writes.
     /// The normal route reader may intentionally use a cheaper legacy path.
@@ -86,8 +137,7 @@ pub struct Platform {
     pub display_busy: Box<dyn Fn() -> bool>,
     pub ac_online: fn() -> Option<bool>,
     pub thermal: Option<Thermal>,
-    pub read_tuning:
-        Box<dyn Fn(u64, bool, u64, bool) -> (openme_protocol::TuningBaseline, Option<Evidence>)>,
+    pub read_tuning: TuningReader,
     /// The host owns the display-session colour engine. Keeping this callback
     /// here leaves the adapter free of Win32 colour APIs and keeps its unsafe
     /// boundary unchanged.
@@ -95,16 +145,18 @@ pub struct Platform {
     pub color: Box<dyn ColorControl>,
 }
 pub use crate::control::Thermal;
-use crate::control::{self, Bank, Graphics, Overlay, Plan, Tune};
+use crate::control::{self, Bank, Graphics, Overlay};
 struct Physical {
-    native_modes: bool,
-    native_tuning: bool,
+    cpu_probe: cpu_temperature::Probe,
+    pending_factory: Option<takeover::Pending>,
+    software_curve: std::cell::Cell<Option<[u8; 96]>>,
     evidence: std::cell::Cell<Option<Evidence>>,
+    variant: std::cell::Cell<Option<Option<openme_model::TurboSubmode>>>,
     clocks: std::cell::Cell<Option<clocks::Owner>>,
     clock_sample: std::cell::Cell<Option<(u64, [clocks::Domain; 2])>>,
     owned_gpu: std::cell::Cell<Option<control::tuning::OwnedGpu>>,
     restoring: Option<usize>,
-    reset: Option<mode::ResetPermit>,
+    ap_exist_owned: std::cell::Cell<bool>,
     battery_performance: bool,
     gate: charge::GateState,
     platform: Platform,
@@ -193,17 +245,19 @@ impl HardwareCore {
         // matching local limits only after the first full read.
         s.book.project_turbo(None, None);
         let mut board = Physical {
-            native_modes: platform.standard_modes,
-            native_tuning: platform.standard_tuning,
+            cpu_probe: Default::default(),
+            pending_factory: None,
+            software_curve: Default::default(),
             platform,
             store,
             gate: Default::default(),
             evidence: Default::default(),
+            variant: Default::default(),
             clocks: Default::default(),
             clock_sample: Default::default(),
             owned_gpu: Default::default(),
             restoring: None,
-            reset: None,
+            ap_exist_owned: Default::default(),
             battery_performance: s.options.battery_performance,
         };
         let was_unknown = s.mode_unknown();
@@ -214,14 +268,22 @@ impl HardwareCore {
                 (s.custom_targets, matched) =
                     board.live_targets(&s, observed_row.as_ref(), board.platform.initial_mode);
             }
-            if board.native_modes && !s.mode_unknown() && s.tuning_access().discrete && s.switching.status.confirmed() {
-                board.inspect_clocks(&mut s, true);
+            if board.platform.native_modes
+                && !s.mode_unknown()
+                && s.tuning_access().discrete
+                && s.switching.status.confirmed()
+            {
+                let startup = board.platform.native_modes;
+                board.inspect_clocks(&mut s, startup);
                 if standard_confirmed && board.owns_clocks() && board.release_clocks(false).is_ok()
                 {
                     s.startup_clock_warning = false;
                 }
             }
             let active = observed_row.filter(|r| matched && board.startup_offsets_match(r));
+            if !s.released() && !s.mode_unknown() {
+                board.set_ap(true);
+            }
             Ok((pending, matched, active))
         })?;
         if s.prefs.filter {
@@ -236,6 +298,10 @@ impl HardwareCore {
                 };
             }
         }
+        owner.while_owned(|| {
+            board.store.start_dc_policy(&s);
+            Ok(())
+        })?;
         let live = Live {
             hal: board.platform.hal,
             battery: facts.battery,
@@ -276,12 +342,6 @@ pub fn flatten(f: &FanTableData) -> [u8; 96] {
     }
     out
 }
-pub fn gm6(i: &SystemInfoSnapshot, control: [u8; 4]) -> bool {
-    control[..2] == [16, 0]
-        && i.board_model.eq_ignore_ascii_case("GM6IQ0C")
-        && i.system_product
-            .eq_ignore_ascii_case("JiguangX Series GM6IQ0C")
-}
 fn fan_observation(board: &Physical) -> Option<(u8, bool, [u8; 96])> {
     let latch = board.read(ec::ADDR_FAN_TABLE_LATCH)?;
     let mut table = [0; 96];
@@ -290,11 +350,6 @@ fn fan_observation(board: &Physical) -> Option<(u8, bool, [u8; 96])> {
     }
     let shape = table[32] == 0 && table[80] == 0 && table[47] != 0 && table[95] != 0;
     Some((latch, shape, table))
-}
-fn fan_digest(table: &[u8; 96]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    table.hash(&mut h);
-    h.finish()
 }
 pub fn rgb_supported(i: &SystemInfoSnapshot, control: [u8; 4]) -> bool {
     // The single-zone bit describes this controller, independent of the
@@ -316,16 +371,10 @@ pub fn rgb_supported(i: &SystemInfoSnapshot, control: [u8; 4]) -> bool {
 impl Physical {
     fn gpu_power_platform(&self) -> bool {
         let p = &self.platform;
-        // Power eligibility is independent of the compatible fan tables.
-        p.standard_modes
-            && p.nvram_bytes >= 80
-            && gm6(&p.identity, p.control)
-            && p.identity.bios_version.eq_ignore_ascii_case("N.1.04MRO11")
-            && matches!(p.control, [16, 0, 0xa1, 0x94 | 0xb4])
-            && p.identity
-                .cpu_name
-                .split_whitespace()
-                .any(|s| s.eq_ignore_ascii_case("i7-14650HX"))
+        p.native_modes
+            && p.charge_nvram.is_some_and(|n| n >= 80)
+            && p.charge_nvram
+                .is_some_and(|n| family::accepts_presets(&p.identity, p.control, n))
             && matches!(p.route, Some(Route::Hybrid | Route::Discrete))
     }
     fn same(&self) -> bool {
@@ -344,26 +393,37 @@ impl Physical {
     fn power(&self) -> bool {
         self.same()
             && (self.platform.ac_online)() == Some(true)
-            && observed([1996]).is_some_and(|[p]| p != 0xff && ((p & 0x3e) == 0 || p & 1 != 0))
+            && observed([1996])
+                .is_some_and(|[p]| supply::permits_mode(2, false, Some(true), Some(p)))
     }
     fn charge_authorized(&self) -> bool {
         let p = &self.platform;
         family::classify(&p.identity, p.control, p.charge_nvram, self.native_switch())
             == Battery::Confirmed
     }
-    fn charge_bytes(&self) -> Option<[u8; 3]> {
+    fn charge_bytes(&self) -> Option<Thresholds> {
         if !self.native_switch() {
             return None;
         }
         let [up, mode] = observed([ec::ADDR_BATTERY_LIMIT_UP, ec::ADDR_BATTERY_PROTECTION_MODE])?;
-        let down = observed([ec::ADDR_BATTERY_LIMIT_DOWN]).map_or(255, |[n]| n);
-        self.native_switch().then_some([up, down, mode])
+        let down = observed([ec::ADDR_BATTERY_LIMIT_DOWN]).map(|[n]| n);
+        self.native_switch()
+            .then_some(Thresholds { up, down, mode })
     }
 }
 #[test]
 fn q69_bank_allowlist() {
     for k in [
-        0x07c3, 0x087f, 0x0770, 0x0742, 0x07b9, 0x07d0, 0x07a6, ec::ADDR_AC_RECOVERY, 3936,
+        0x0735,
+        0x07c3,
+        0x087f,
+        0x0770,
+        0x0742,
+        0x07b9,
+        0x07d0,
+        0x07a6,
+        ec::ADDR_AC_RECOVERY,
+        3936,
     ] {
         assert!(!bank_writable(k));
     }
@@ -400,27 +460,19 @@ pub(crate) fn bank_writable(k: u16) -> bool {
 // Physical never escapes the actor. Its exclusive borrow lives strictly
 // inside owner.with_lease and the domain's generation-checked request.
 impl Bank for Physical {
-    fn expected_reset(&self) -> Option<ModeEvidence> {
-        self.reset.map(|p| p.image)
+    fn mark_factory_load(&self, table: &[u8; 96]) -> bool {
+        self.mark_table(*table)
     }
     fn gpu_ac(&self) -> bool {
-        self.restoring.is_none() && self.performance_power()
+        self.restoring.is_none() && self.power()
     }
-    fn ram_fan_compat(&self) -> bool {
-        self.compatible_fans()
+    fn firmware_fans(&self) -> bool {
+        self.firmware_fans()
     }
     fn authorized(&self) -> bool {
-        self.platform.standard_modes
-            && match self.restoring {
-                None => self.performance_power(),
-                Some(mode) => {
-                    self.same()
-                        && self.restore_supply(mode)
-                        && self
-                            .reset
-                            .is_none_or(|p| mode == p.target.min(2) && self.reset_supply(p))
-                }
-            }
+        self.platform.native_modes
+            && self.native_switch()
+            && self.restore_supply(self.restoring.unwrap_or(3))
     }
     fn gpu_device(&self, id: u64, restoring: bool) -> bool {
         self.gpu_power_platform()
@@ -434,7 +486,7 @@ impl Bank for Physical {
         self.owned_gpu.set(owner);
     }
     fn emergency_authorized(&self) -> bool {
-        self.platform.standard_modes && self.same()
+        self.platform.native_modes && self.native_switch()
     }
     fn read(&self, k: u16) -> Option<u8> {
         observed([k]).map(|v| v[0])
@@ -483,20 +535,56 @@ impl Bank for Keyboard<'_> {
             && matched
     }
 }
-fn permitted(modes: bool, tuning: bool, index: usize, custom: bool) -> bool {
-    modes
-        && match (index, custom) {
-            (0..=2, false) => true,
-            (3, true) => tuning,
-            _ => false,
-        }
-}
 impl Board for Physical {
+    fn diagnose_cpu_temperature(&mut self, s: &Snapshot, fields: openme_protocol::Demand) {
+        let p = &self.platform;
+        self.cpu_probe.sample(
+            s,
+            fields,
+            p.refresh_factory.is_some(),
+            &p.trace,
+            std::time::Instant::now,
+            |addr| observed([addr]).map(|[raw]| raw),
+        );
+    }
+    fn return_key(&mut self) {
+        self.set_ap(false);
+    }
+
+    fn turbo_busy(&self) -> bool {
+        self.platform.turbo.busy()
+    }
+    fn turbo(
+        &mut self,
+        s: &mut Snapshot,
+        target: Option<openme_model::TurboSubmode>,
+        manual: bool,
+    ) -> Option<&'static str> {
+        self.settle_turbo(s, target, manual)
+    }
+    fn refresh_turbo(&mut self, s: &mut Snapshot) {
+        if !s.released() && !self.platform.turbo.selection_blocked() {
+            self.platform.turbo.resume();
+            self.probe_turbo();
+            self.read_turbo(s);
+        } else {
+            s.turbo_submode = Default::default();
+        }
+    }
     fn control_ready(&self, active: bool) -> Checked<bool> {
         self.check_control(active)
     }
     fn relinquish(&mut self) {
+        self.store.dc_released = true;
         self.drop_control();
+    }
+    fn commit_control(&mut self, s: &Snapshot) -> Option<crate::projection::Limits> {
+        self.store.dc_released = false;
+        let limits = self.commit_factory(s);
+        if !s.mode_unknown() {
+            self.set_ap(true);
+        }
+        limits
     }
     fn observe_control(&mut self, s: &mut Snapshot) -> Checked<()> {
         self.reread_control(s)
@@ -529,11 +617,11 @@ impl Board for Physical {
         self.check_wake(s, row)
     }
     fn wake_curve_reset(&self) -> bool {
-        self.compatible_fans()
+        self.firmware_fans()
             && self
                 .evidence
                 .get()
-                .is_some_and(|e| e.mode.mixed_custom() && e.fans == [0; 96])
+                .is_some_and(|e| e.mode.startup(true) == Some(3) && e.fans == Some([0; 96]))
     }
     fn wake_clocks(&mut self, pair: [i32; 2]) -> Checked<()> {
         let evidence = self.evidence.take().ok_or("missing wake evidence")?;
@@ -558,6 +646,26 @@ impl Board for Physical {
     fn restore_clocks(&mut self, allow_wake: bool) -> Checked<()> {
         self.release_clocks(allow_wake)
     }
+    fn tuning_rejected(
+        &mut self,
+        reason: &'static str,
+        cooling: Option<bool>,
+        restored: Option<bool>,
+    ) {
+        use openme_protocol::diagnostics::{ApplyResult, TuningRejection};
+        let mut trace = self.platform.trace.borrow_mut();
+        let t = &mut trace.tuning;
+        let category = TuningRejection::classify(reason);
+        t.last_apply = if category == TuningRejection::Clocks {
+            ApplyResult::ClockBlocked
+        } else {
+            ApplyResult::Rejected
+        };
+        t.last_rejection = Some(category);
+        t.failed_stage = None;
+        t.refusal_cooling = cooling;
+        t.prior_clocks_restored = restored;
+    }
     fn discard_tuning(&mut self) {
         self.clock_sample.set(None);
         self.evidence.set(None);
@@ -565,7 +673,7 @@ impl Board for Physical {
     fn unplug_protect(&mut self) -> Checked<bool> {
         self.restoring = Some(1);
         let result = crate::boundary(std::panic::AssertUnwindSafe(|| {
-            self.control(1, None, false).map(|_| true)
+            self.control(1, false).map(|_| true)
         }));
         self.restoring = None;
         result
@@ -587,7 +695,7 @@ impl Board for Physical {
         control::rgb::white(&factory::White(self), expected, target)
     }
     fn quick(&mut self, i: usize, old: bool) -> Checked<()> {
-        if i != 6 || !old || !self.compatible_fans() {
+        if i != 6 || !old || !self.firmware_fans() {
             return self.change_switch(i, old);
         }
         // A forced fan must not be released onto a partial or changed RAM
@@ -645,7 +753,7 @@ impl Board for Physical {
         self.platform.rates.as_mut()
     }
     fn display_busy(&self) -> bool {
-        (self.platform.display_busy)()
+        self.platform.turbo.busy() || (self.platform.display_busy)()
     }
     fn stored_tuning(&self) -> Option<openme_core_domain::Settings> {
         self.store.committed()
@@ -658,51 +766,79 @@ impl Board for Physical {
         force: bool,
     ) -> openme_protocol::TuningBaseline {
         self.evidence.set(None);
+        let variant = self.tuning_variant();
+        self.variant.set(None);
         let (mut baseline, evidence) = (self.platform.read_tuning)(
             id,
-            discrete_allowed && !self.platform.family_presets,
+            discrete_allowed && self.gpu_power_platform(),
             epoch,
             force,
         );
         if let Ok(obs) = &mut baseline.sample {
-            obs.standard = evidence.is_some()
-                && (self.platform.standard_modes && self.same()
-                    || self.platform.family_presets && self.native_switch());
-            let gpu_state = evidence.and_then(|e| FixedGpuState::decode(e.gpu));
+            let bound = variant.filter(|v| self.tuning_variant() == Some(*v));
+            self.variant.set(bound);
+            obs.standard = bound.is_some()
+                && self.platform.native_modes
+                && !self.platform.turbo.restricted()
+                && evidence.is_some_and(|e| e.mode.custom_slot() && e.mode.startup(true).is_some())
+                && self.native_switch();
+            let gpu_state =
+                evidence
+                    .and_then(|e| e.gpu)
+                    .zip(obs.editor_gpu())
+                    .and_then(|(raw, g)| {
+                        FixedGpuState::ranged(raw, [g.floor, g.base_max, g.boost_max])
+                    });
             obs.gpu_power_ready &= obs.standard
-                && self.compatible_fans()
+                && self.gpu_power_platform()
+                && self.power()
                 && gpu_state.is_some()
                 && evidence
                     .and_then(|e| e.device)
                     .is_some_and(|id| self.gpu_device(id, false));
-            if obs.fixed_gpu() {
-                eprintln!(
-                    "tuning.read fixed_gpu=true eligible={} known_image={} unlatched={}",
-                    obs.gpu_power_ready,
-                    gpu_state.is_some(),
-                    gpu_state == Some(FixedGpuState::Unlatched)
-                );
-            }
-            if self.compatible_fans() {
+            obs.bind_gpu_owner(self.owned_gpu.get().is_some());
+            if self.firmware_fans() {
                 // ProfileOnly denotes available recovery data, never a claim
                 // that this live image matches a manufacturer's table.
                 obs.tables = openme_model::baseline::Tables::ProfileOnly;
-                obs.table_ready =
-                    obs.standard && evidence.is_some_and(|e| fans::ready(e.mode, &e.fans));
+                obs.table_ready = obs.standard
+                    && evidence
+                        .is_some_and(|e| e.fans.as_ref().is_some_and(|f| fans::ready(e.mode, f)));
             } else {
-                if self.platform.family_presets {
-                    if self.platform.factory_modes.is_none() {
-                        obs.tables = openme_model::baseline::Tables::MissingFactory;
-                    }
-                    obs.table_ready &=
-                        obs.standard
-                            && self.platform.factory_modes.as_ref().is_some_and(|t| {
-                                evidence.is_some_and(|e| e.fans == flatten(&t[2]))
-                            });
-                } else {
-                    obs.table_ready &=
-                        self.tuning_allowed() && self.platform.factory_modes.is_some();
-                }
+                obs.table_ready = false;
+            }
+            let local_source = if self.local_fan_bank()
+                && !self.firmware_fans()
+                && obs.standard
+                && self.store.fan_write_allowed()
+            {
+                let p = &self.platform;
+                evidence.map_or(Default::default(), |e| {
+                    factory::project_local(
+                        obs,
+                        e,
+                        |t| {
+                            self.software_curve.get() == Some(*t)
+                                || self.store.software_table(
+                                    &p.device_key,
+                                    p.control,
+                                    &(p.table_digest)(t),
+                                )
+                        },
+                        |limits| {
+                            self.store
+                                .pin_native_table(&p.device_key, p.control, limits, 2)
+                                .map(|(_, table)| table)
+                        },
+                    )
+                })
+            } else {
+                Default::default()
+            };
+            obs.table_ready &= self.platform.independent_fans && self.platform.dual_fans;
+            if !obs.table_ready && obs.isolated == Some(false) && !self.firmware_fans() {
+                // The CPU-only command must not inherit an unusable curve from a saved preset.
+                obs.tables = openme_model::baseline::Tables::MissingFactory;
             }
             let sample = if obs.gpu_power_ready {
                 evidence
@@ -715,13 +851,84 @@ impl Board for Physical {
             baseline.clock_khz = sample.and_then(|(_, image)| clocks::khz(image));
             baseline.clock_managed =
                 sample.is_some_and(|(id, image)| self.manages_clocks(id, image));
+            use openme_model::baseline::{GpuSample, LimitsSample, Supply};
+            use openme_protocol::diagnostics::{Eligibility as E, RecoverySource as R};
+            let mut trace = self.platform.trace.borrow_mut();
+            trace.tuning.recovery_source = if self.firmware_fans() {
+                R::FirmwareZero
+            } else {
+                local_source
+            };
+            let cpu = if !obs.standard {
+                E::Identity
+            } else if obs.reference().is_none() {
+                E::FactoryLimits
+            } else if obs.custom == LimitsSample::Invalid {
+                E::CustomLimits
+            } else if obs.supply != Supply::AcWithAdapterBit
+                && !(self.battery_performance && obs.supply == Supply::Battery)
+            {
+                E::Supply
+            } else if obs.isolated.is_none() {
+                E::Conflict
+            } else if obs.isolated == Some(true) && !obs.table_ready {
+                E::RecoveryUnavailable
+            } else if !obs.classic_turbo && obs.custom == LimitsSample::Uninitialized {
+                E::NeedsTurbo
+            } else if !obs.keep_safe && !obs.temperature_writable() {
+                E::ActiveThermal
+            } else {
+                E::Eligible
+            };
+            trace.capabilities.cpu_power = cpu;
+            trace.capabilities.cpu_thermal = if !obs.temperature_writable() {
+                E::Encoding
+            } else {
+                cpu
+            };
+            trace.capabilities.fan_curve = if !self.platform.dual_fans {
+                E::FanTopology
+            } else if !self.platform.independent_fans {
+                E::LinkedFans
+            } else if obs.forced == Some(true) {
+                E::ForcedCooling
+            } else if cpu != E::Eligible {
+                cpu
+            } else if !self.platform.charge_nvram.is_some_and(|n| n >= 80) {
+                E::FirmwareSize
+            } else if trace.tuning.shape_valid.is_none() {
+                E::Missing
+            } else if !self.firmware_fans() && !obs.fan_shape_valid {
+                E::InvalidCurve
+            } else if !obs.table_ready {
+                E::RecoveryUnavailable
+            } else {
+                E::Eligible
+            };
+            trace.capabilities.gpu_power = if !self.platform.charge_nvram.is_some_and(|n| n >= 80) {
+                E::FirmwareSize
+            } else if !matches!(self.platform.route, Some(Route::Hybrid | Route::Discrete)) {
+                E::Route
+            } else if obs.supply != Supply::AcWithAdapterBit {
+                E::Supply
+            } else if matches!(trace.tuning.passes,[Some(a),Some(b)] if a.gpu_ec!=b.gpu_ec) {
+                E::Unstable
+            } else if trace.tuning.gpu_ec.is_none() {
+                E::Missing
+            } else if obs.gpu_power_ready {
+                cpu
+            } else {
+                match obs.gpu {
+                    GpuSample::Sleeping => E::Sleeping,
+                    GpuSample::Cached(_) => E::Cached,
+                    GpuSample::Unavailable => E::Nvml,
+                    _ if gpu_state.is_none() => E::EcImage,
+                    _ => E::Identity,
+                }
+            };
             self.evidence.set(evidence);
         }
         baseline
-    }
-    fn tuning_allowed(&self) -> bool {
-        let p = &self.platform;
-        p.standard_modes && p.standard_tuning && !gm6(&p.identity, p.control) && self.same()
     }
     fn rgb(&mut self, target: Image, expected: Option<Image>, level_only: bool) -> Checked<Image> {
         let keyboard = Keyboard(self);
@@ -737,139 +944,27 @@ impl Board for Physical {
         (self.platform.brightness)(write)
     }
     fn controlled_route(&mut self) -> Option<Route> {
-        let expected = self.platform.route?;
-        if !self.same() {
-            return None;
-        }
-        if expected == Route::Discrete && !(self.platform.awake)() {
-            return None;
-        }
-        self.running().filter(|v| *v == expected)
+        let p = &self.platform;
+        recovery::confirmed_route(
+            p.route,
+            p.native_modes
+                && p.charge_nvram
+                    .is_some_and(|n| family::accepts_presets(&p.identity, p.control, n))
+                && self.native_switch(),
+            p.awake,
+            &p.tuning_route,
+        )
     }
-    fn control(
-        &mut self,
-        index: usize,
-        tune: Option<Tune<'_>>,
-        link: bool,
-    ) -> Checked<Option<&'static str>> {
-        if !self.platform.standard_modes && tune.is_none() && index < 3 {
-            return self.factory_control(index, link);
-        }
-        if index < 2
-            && tune.is_none()
-            && self.restoring.is_none()
-            && (self.platform.ac_online)() == Some(false)
+    fn control(&mut self, index: usize, link: bool) -> Checked<Option<&'static str>> {
+        if (self.platform.turbo.selection_blocked() && index >= 2)
+            || (self.platform.turbo.restricted() && self.restoring.is_some() && index >= 2)
         {
-            self.restoring = Some(index);
-            let result = self.control(index, None, link);
-            self.restoring = None;
-            return result;
+            return Err("狂暴子模式或原厂表待确认，请重新读取并接管");
         }
-        if !permitted(
-            self.platform.standard_modes,
-            self.platform.standard_tuning,
-            index,
-            tune.is_some(),
-        ) || (tune.is_some() && !self.tuning_allowed())
-        {
-            return Err("未确证的机型，已禁止写入");
+        if index >= 3 {
+            return Err("请通过调校事务应用自定义档");
         }
-        if !self.authorized() {
-            return Err("设备身份或交流供电未确认");
-        }
-        let standard_fan_before = if (0..=2).contains(&index) {
-            fan_observation(self)
-        } else {
-            None
-        };
-        let mut offsets = None;
-        if index <= 2 {
-            if self.compatible_fans() && !(self.platform.native_identity)(&self.platform.identity) {
-                return Err("设备身份已变化");
-            }
-            let factory = self
-                .platform
-                .factory_modes
-                .as_ref()
-                .map(|tables| flatten(&tables[index]));
-            control::tuning::standard(self, index, factory.as_ref())?;
-        } else {
-            let mut plan = Plan::default();
-            if let Some(t) = tune {
-                if index != 3 {
-                    return Err("invalid tuning mode");
-                }
-                plan.cpu(self, t.cpu, self.platform.thermal, false)?;
-                plan.fans(self, t)?;
-                if let Some(g) = t.gpu {
-                    if !matches!(
-                        self.controlled_route(),
-                        Some(Route::Hybrid | Route::Discrete)
-                    ) || !(self.platform.awake)()
-                    {
-                        return Err("独显未就绪，未写入");
-                    }
-                    let caps = (self.platform.graphics)().ok_or("显卡功耗能力未确认")?;
-                    if self.platform.tgp != Some((caps.base, caps.db)) {
-                        return Err("机型与显卡功耗不匹配");
-                    }
-                    plan.graphics(self, caps, g)?;
-                    if g.turbo {
-                        offsets = Some((g.core, g.memory))
-                    }
-                }
-            } else if index == 3 {
-                return Err("missing tuning");
-            }
-            plan.mode(
-                self,
-                index,
-                tune.and_then(|t| t.gpu).is_some_and(|g| g.turbo),
-            )?;
-            if tune.is_some_and(|t| t.gpu.is_some())
-                && (!self
-                    .platform
-                    .route
-                    .is_some_and(|r| self.controlled_route() == Some(r))
-                    || !(self.platform.awake)())
-            {
-                return Err("独显未就绪，未写入");
-            }
-            plan.commit(self)?;
-            control::tuning::indicators(self, true);
-        }
-        if let (
-            Some((before_latch, before_shape, before_table)),
-            Some((after_latch, after_shape, after_table)),
-        ) = (standard_fan_before, fan_observation(self))
-        {
-            eprintln!(
-                "mode-observation mode={index} before_latch={before_latch} after_latch={after_latch} before_shape={before_shape} after_shape={after_shape} before_hash={:016x} after_hash={:016x} changed={}",
-                fan_digest(&before_table),
-                fan_digest(&after_table),
-                before_table != after_table
-            );
-        }
-        let os = link.then(|| {
-            control::overlay(
-                self,
-                self.platform.overlay,
-                if index == 3 { 1 } else { index },
-            )
-        });
-        if let Some(status) = os {
-            eprintln!("{status}")
-        }
-        if os == Some(control::MANUAL) {
-            return Err(control::MANUAL);
-        }
-        if let Some(target) = offsets {
-            if let Err(e) = control::offsets(self, self.platform.awake, target) {
-                eprintln!("{e}");
-                return Err(e);
-            }
-        }
-        Ok(os)
+        self.factory_control(index, link)
     }
 
     fn apply_cpu_fans(
@@ -881,108 +976,197 @@ impl Board for Physical {
         gpu: openme_protocol::GpuPower,
         offsets: Option<[i32; 2]>,
     ) -> Result<openme_protocol::ClockResult, TuningFailure> {
-        let base = self
-            .evidence
-            .take()
-            .ok_or(TuningFailure::Rejected("请重新读取调校状态"))?;
-        if self.platform.family_presets {
-            if gpu != openme_protocol::GpuPower::Keep
-                || offsets.is_some()
-                || self.owns_clocks()
-                || self.owned_gpu.get().is_some()
-                || !base.mode.classic_turbo()
-                || base.mode.0[7] & 128 != 0
-                || self.restoring.is_some()
-                || self.reset.is_some()
+        let result = (|| {
+            if self.platform.turbo.restricted()
+                || (fans.is_some() && !self.platform.independent_fans)
             {
-                return Err(TuningFailure::Rejected(
-                    "此通道仅支持已确认的处理器和风扇设置",
+                return Err(TuningFailure::Rejected("当前风扇通道未确认独立控制"));
+            }
+            let mut base = self
+                .evidence
+                .take()
+                .ok_or(TuningFailure::Rejected("请重新读取调校状态"))?;
+            if !base.mode.custom_slot() || !self.platform.native_modes {
+                return Err(TuningFailure::Rejected("固件未提供自定义槽"));
+            }
+            let bound = self
+                .variant
+                .take()
+                .ok_or(TuningFailure::Rejected("狂暴子模式已变化，请重新读取"))?;
+            if self.tuning_variant() != Some(bound) {
+                return Err(TuningFailure::Rejected("狂暴子模式已变化，请重新读取"));
+            }
+            let isolated = base.mode.0[7] & 128 != 0;
+            let needs_table = fans.is_some() || isolated;
+            let firmware = self.firmware_fans();
+            // Optional for CPU-only entry. A failed pin cannot authorize a
+            // later curve, but does not block independent CPU power changes.
+            let firmware_pin = fans::pin_on_entry(firmware, needs_table, &base)
+                .then(|| self.pin_firmware(&mut base))
+                .flatten();
+            let local = if !needs_table || firmware {
+                None
+            } else if isolated {
+                self.recovery_image(base.mode)
+                    .filter(|i| i.limits == base.factory_limits() && Some(i.table) == base.fans)
+                    .and_then(|i| {
+                        base.mode = i.mode;
+                        self.store.pin_existing_entry(
+                            &self.platform.device_key,
+                            self.platform.control,
+                            i.limits,
+                            true,
+                        )
+                    })
+            } else {
+                self.live_recovery(&mut base)
+            };
+            self.platform.trace.borrow_mut().tuning.recovery_pinned =
+                local.is_some() || firmware_pin.is_some();
+            if needs_table && local.is_none() && firmware_pin.is_none() {
+                return Err(control::tuning::recovery_refusal(
+                    self,
+                    isolated,
+                    "未确认本机风扇恢复依据",
                 ));
             }
-            let table = self.platform.factory_modes.as_ref().map(|t| flatten(&t[2]));
-            if fans.is_some() && (!dual || table.as_ref() != Some(&base.fans)) {
-                return Err(TuningFailure::Rejected("未核实原厂风扇表"));
+            if !self.authorized() || !self.native_switch() {
+                return Err(TuningFailure::Rejected("设备或供电已变化，请重新读取"));
             }
-            let bank = factory::Family::custom(self, fans.is_some());
-            control::tuning::apply(
-                &bank,
-                base,
-                cpu,
-                fans,
-                table.as_ref(),
-                thermal,
-                self.platform.thermal,
-                gpu,
-            )?;
-            return Ok(openme_protocol::ClockResult::Idle);
-        }
-        if !self.authorized()
-            || self.platform.route.is_none()
-            || base
-                .device
-                .is_some_and(|id| (self.platform.device_state)().map(|v| v.0) != Some(id))
-            || (self.platform.tuning_route)() != self.platform.route
-        {
-            return Err(TuningFailure::Rejected("设备或供电已变化，请重新读取"));
-        }
-        let compat = self.compatible_fans();
-        if compat && !(self.platform.native_identity)(&self.platform.identity) {
-            return Err(TuningFailure::Rejected("设备身份已变化"));
-        }
-        if gpu != openme_protocol::GpuPower::Keep
-            && (!dual
-                || !compat
-                || !base.device.is_some_and(|id| self.gpu_device(id, false))
-                || (self.platform.graphics)()
-                    != Some(Graphics {
-                        floor: 115,
-                        base: 115,
-                        db: 25,
-                    }))
-        {
-            return Err(TuningFailure::Rejected("GPU 功耗能力或设备状态已变化"));
-        }
-        let factory = if compat {
-            Some(fans::defaults()[2])
-        } else {
-            self.factory_table()
-        };
-        if fans.is_some() && (!dual || factory.is_none()) {
-            return Err(TuningFailure::Rejected("风扇恢复表未核验"));
-        }
-        if self.owns_clocks() {
-            return Err(TuningFailure::ClockBlocked("频偏恢复未确认"));
-        }
-        let plan = if let Some(pair) = offsets {
-            if gpu == openme_protocol::GpuPower::Keep
-                || (pair != [0, 0] && gpu != openme_protocol::GpuPower::Super)
+            let retained = self.owned_gpu.get();
+            if gpu != openme_protocol::GpuPower::Keep || retained.is_some() {
+                if self.platform.route.is_none() {
+                    return Err(TuningFailure::Rejected("显卡运行模式未确认"));
+                }
+                if base
+                    .device
+                    .is_some_and(|id| (self.platform.device_state)().map(|v| v.0) != Some(id))
+                {
+                    return Err(TuningFailure::Rejected("GPU 功耗能力或设备状态已变化"));
+                }
+                if self.controlled_route() != self.platform.route {
+                    return Err(TuningFailure::Rejected("显卡运行模式未确认"));
+                }
+            }
+            let envelope = gpu.envelope().or_else(|| retained.map(|o| o.range()));
+            if let Some([floor, maximum, allowance]) = envelope {
+                if !self.power()
+                    || !base.device.is_some_and(|id| self.gpu_device(id, false))
+                    || (self.platform.graphics)()
+                        != Some(Graphics {
+                            floor: floor.into(),
+                            base: maximum.into(),
+                            db: allowance.into(),
+                        })
+                    || !self.native_switch()
+                    || !self.power()
+                {
+                    return Err(TuningFailure::Rejected("GPU 功耗能力或设备状态已变化"));
+                }
+            }
+            let factory = local.as_ref().map(|v| v.1);
+            if fans.is_some() && (!dual || !self.local_fan_bank()) {
+                return Err(TuningFailure::Rejected("风扇通道未核验"));
+            }
+            if self.owns_clocks() {
+                return Err(TuningFailure::ClockBlocked("频偏恢复未确认"));
+            }
+            let plan = if let Some(pair) = offsets {
+                if gpu == openme_protocol::GpuPower::Keep || (pair != [0, 0] && !gpu.is_super()) {
+                    return Err(TuningFailure::Rejected("频偏需要超级性能"));
+                }
+                Some(
+                    base.device
+                        .and_then(|id| self.prepare_clocks(id, pair))
+                        .ok_or(TuningFailure::ClockBlocked("频偏能力或双路读数未确认"))?,
+                )
+            } else if gpu == openme_protocol::GpuPower::Keep
+                || matches!(gpu, openme_protocol::GpuPower::Ranged { .. })
             {
-                return Err(TuningFailure::Rejected("频偏需要超级性能"));
+                None
+            } else {
+                return Err(TuningFailure::Rejected("频偏目标缺失"));
+            };
+            if let Some(t) = fans {
+                if !fans::custom(t) {
+                    return Err(TuningFailure::Rejected("自定义风扇表格式未确认"));
+                }
+                if !self.mark_table(*t) {
+                    return Err(TuningFailure::Rejected(
+                        "风扇表来源记录保存失败，未应用曲线",
+                    ));
+                }
+            } else if base.mode.0[7] & 128 != 0 {
+                if let Some(t) = factory {
+                    if !self.mark_table(t) {
+                        return Err(control::tuning::recovery_refusal(
+                            self,
+                            true,
+                            "风扇来源记录失败",
+                        ));
+                    }
+                }
             }
-            Some(
-                base.device
-                    .and_then(|id| self.prepare_clocks(id, pair))
-                    .ok_or(TuningFailure::ClockBlocked("频偏能力或双路读数未确认"))?,
-            )
-        } else if gpu == openme_protocol::GpuPower::Keep {
-            None
-        } else {
-            return Err(TuningFailure::Rejected("频偏目标缺失"));
+            {
+                if self.tuning_variant() != Some(bound) {
+                    return Err(TuningFailure::Rejected("狂暴子模式已变化，请重新读取"));
+                }
+                let bank = factory::NativeBank::custom(
+                    self,
+                    needs_table && !firmware || fans.is_some(),
+                    gpu != openme_protocol::GpuPower::Keep || self.owned_gpu.get().is_some(),
+                );
+                control::tuning::apply(
+                    &bank,
+                    base,
+                    cpu,
+                    fans,
+                    factory.as_ref(),
+                    thermal,
+                    self.platform.thermal,
+                    gpu,
+                )?;
+            }
+            if isolated && fans.is_none() && local.is_some() {
+                drop(local);
+                self.finish_entry(base.factory_limits());
+            }
+            Ok(plan.map_or(openme_protocol::ClockResult::Idle, |p| {
+                self.commit_clocks(p)
+            }))
+        })();
+        use openme_protocol::diagnostics::ApplyResult as A;
+        let mut trace = self.platform.trace.borrow_mut();
+        let (status, stage) = match &result {
+            Err(TuningFailure::ClockBlocked(_)) => (A::ClockBlocked, None),
+            Err(TuningFailure::Rejected(_) | TuningFailure::Protected { .. }) => {
+                (A::Rejected, None)
+            }
+            Err(TuningFailure::Unknown {
+                cooling_confirmed,
+                stage,
+            }) => (
+                if *cooling_confirmed {
+                    A::CoolingConfirmed
+                } else {
+                    A::CoolingUnconfirmed
+                },
+                Some(*stage),
+            ),
+            Ok(c) if c.incomplete() => (A::ClockIncomplete, None),
+            Ok(_) => (A::Confirmed, None),
         };
-        let encoded = fans.filter(|_| compat).map(|t| fans::encode(*t));
-        control::tuning::apply(
-            self,
-            base,
-            cpu,
-            encoded.as_ref().or(fans),
-            factory.as_ref(),
-            thermal,
-            self.platform.thermal,
-            gpu,
-        )?;
-        Ok(plan.map_or(openme_protocol::ClockResult::Idle, |p| {
-            self.commit_clocks(p)
-        }))
+        trace.tuning.last_apply = status;
+        trace.tuning.refusal_cooling = None;
+        trace.tuning.prior_clocks_restored = None;
+        trace.tuning.last_rejection = match &result {
+            Err(TuningFailure::Rejected(reason)) => Some(
+                openme_protocol::diagnostics::TuningRejection::classify(reason),
+            ),
+            _ => None,
+        };
+        trace.tuning.failed_stage = stage;
+        result
     }
     fn selected(&self) -> Option<Route> {
         self.platform.selected
@@ -993,10 +1177,15 @@ impl Board for Physical {
         }
         (self.platform.unlock)(&self.store, current, enable)
     }
-    fn observation(&mut self, cmd: &Command) -> Option<(Route, Route, GpuSwitch)> {
+    fn observation(&mut self, cmd: &Command) -> Option<crate::commands::GpuRead> {
         let read = (self.platform.read_gpu)(&self.store, cmd);
-        self.platform.selected = read.map(|v| v.0);
-        self.platform.route = read.map(|v| v.1);
+        (self.platform.selected, self.platform.route) = match read {
+            Some(crate::commands::GpuRead::Routes(selected, running, caps)) => (
+                (caps.status != openme_protocol::GpuStatus::RunningOnly).then_some(selected),
+                Some(running),
+            ),
+            _ => (None, None),
+        };
         read
     }
     fn supply(&self) -> (Option<u16>, Option<bool>) {
@@ -1025,6 +1214,9 @@ impl Board for Physical {
     }
     fn sync_charge(&mut self) -> (Battery, Option<u8>) {
         let result = self.limit_transaction(None);
+        if result.unconfigured() && self.gate.state.phase == openme_protocol::ChargePhase::Unknown {
+            self.gate.state.phase = openme_protocol::ChargePhase::NoLimit;
+        }
         (result.capability, result.percent)
     }
     fn set_charge(&mut self, mode: BatteryHealthMode) -> ChargeResult {
@@ -1041,14 +1233,8 @@ impl Board for Physical {
         }
         (self.platform.current_route)()
     }
-    fn factory_table(&mut self) -> Option<[u8; 96]> {
-        if !self.tuning_allowed() {
-            return None;
-        }
-        self.platform
-            .factory_modes
-            .as_ref()
-            .map(|tables| flatten(&tables[2]))
+    fn dc_notice(&self) -> Option<&'static str> {
+        self.store.dc_notice
     }
     fn save(&mut self, c: &Command, s: &Snapshot) -> Save {
         if matches!(c, Command::Preference(openme_protocol::Preference::Startup)) {
@@ -1058,18 +1244,49 @@ impl Board for Physical {
             if s.percent != Some(*n) {
                 return Save::Blocked;
             }
-            let [_, _, a, b] = self.platform.control;
-            return self.store.commit_limit(
-                &self.platform.device_key,
-                [a, b],
-                *n,
-                self.gate.owned,
-                self.gate.prior,
-            );
+            let saved = self.commit_charge(*n);
+            if let Some(sample) = self
+                .platform
+                .trace
+                .borrow_mut()
+                .battery
+                .write
+                .as_mut()
+                .filter(|v| v.explicit && v.target == Some(*n))
+            {
+                sample.preference_saved = Some(saved == Save::Saved);
+            }
+            return saved;
+        }
+        if matches!(c, Command::TurboSubmode { .. }) {
+            if s.mode != 2 || s.turbo_submode.active.is_none() || !self.native_switch() {
+                return Save::Blocked;
+            }
+            let saved =
+                self.store
+                    .save_factory(&self.platform.device_key, self.platform.control, 2);
+            return if saved == Save::Saved {
+                self.store.persist(&Command::Mode(2), s)
+            } else {
+                saved
+            };
         }
         if let Command::Mode(n @ 0..=2) = c {
             if *n != s.mode {
                 return Save::Blocked;
+            }
+            if self.native_switch() {
+                if let Some(image) = (self.platform.capture)(&self.platform, None)
+                    .filter(|i| i.mode.table_index() == Some(*n))
+                {
+                    self.record_factory(image);
+                } else {
+                    // Keep a prior observation, but never present it as the latest read.
+                    self.platform.trace.borrow_mut().preset_capture_failed[*n] = true;
+                    if let Some(report) = self.platform.diagnostic.borrow_mut().as_mut() {
+                        report.mark_cached();
+                    }
+                }
             }
             let result =
                 self.store
@@ -1100,18 +1317,6 @@ impl Board for Physical {
     }
 }
 
-#[test]
-fn board_separates_builtin_modes_from_tuning() {
-    for i in 0..3 {
-        assert!(permitted(true, false, i, false));
-        assert!(permitted(true, true, i, false));
-        assert!(!permitted(false, false, i, false));
-        assert!(!permitted(true, true, i, true));
-    }
-    assert!(!permitted(true, false, 3, true));
-    assert!(!permitted(true, true, 3, false));
-    assert!(permitted(true, true, 3, true));
-}
 #[test]
 fn live_decoders_refuse_inferred_values() {
     assert_eq!(runtime(None, Some(85)), None);

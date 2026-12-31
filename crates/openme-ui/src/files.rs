@@ -1,6 +1,9 @@
 //! The continuation is never constructed until the user commits a file choice.
 use openme_protocol::Checked;
-use std::{future::Future, path::PathBuf};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+};
 #[derive(Clone, Copy)]
 pub enum Kind {
     Report,
@@ -11,6 +14,12 @@ pub enum Kind {
 pub trait Picker {
     fn pick(&mut self, kind: Kind) -> Checked<Option<PathBuf>>;
 }
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
 pub async fn selected<T, F: Future<Output = Checked<T>>>(
     picker: &mut impl Picker,
     kind: Kind,
@@ -19,20 +28,43 @@ pub async fn selected<T, F: Future<Output = Checked<T>>>(
     let Some(path) = picker.pick(kind)? else {
         return Ok(None);
     };
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
     if !matches!(
-        (kind, ext.as_str()),
-        (Kind::Report, "jsonl")
+        (kind, extension(&path).as_str()),
+        (Kind::Report, "json" | "txt" | "md" | "jsonl")
             | (Kind::Import | Kind::Export, "json")
             | (Kind::Icc, "icc" | "icm")
     ) {
         return Err("文件扩展名不匹配");
     }
     work(path).await.map(Some)
+}
+// Both report encoders emit one validated, compact JSON record per LF.
+// Frame those records without reinterpreting numbers, strings or field order.
+fn format_report(ext: &str, rows: Vec<u8>) -> Checked<Vec<u8>> {
+    use openme_protocol::diagnostics::REPORT_LIMIT;
+    let (prefix, suffix): (&[u8], &[u8]) = match ext {
+        "txt" | "jsonl" => return Ok(rows),
+        "json" => (b"[\n", b"\n]\n"),
+        "md" => (b"```json\n[\n", b"\n]\n```\n"),
+        _ => return Err("文件扩展名不匹配"),
+    };
+    let records = rows.strip_suffix(b"\n").ok_or("诊断报告不完整")?;
+    let mut out = Vec::with_capacity(rows.len() + prefix.len() + suffix.len());
+    out.extend_from_slice(prefix);
+    for (index, row) in records.split(|&b| b == b'\n').enumerate() {
+        if row.is_empty() {
+            return Err("诊断报告不完整");
+        }
+        if index != 0 {
+            out.extend_from_slice(b",\n");
+        }
+        out.extend_from_slice(row);
+    }
+    out.extend_from_slice(suffix);
+    if out.len() > REPORT_LIMIT {
+        return Err("报告超过大小限制，请缩小导出范围或选择纯文本");
+    }
+    Ok(out)
 }
 pub async fn export_report<W: FnOnce(&[u8]) -> Checked<()>>(
     picker: &mut impl Picker,
@@ -41,19 +73,21 @@ pub async fn export_report<W: FnOnce(&[u8]) -> Checked<()>>(
     prepare: impl FnOnce(PathBuf) -> Checked<W>,
 ) -> Checked<Option<()>> {
     selected(picker, Kind::Report, |path| async move {
+        let ext = extension(&path);
         let save = prepare(path)?;
-        if let Some(full) = live_scope {
-            let bytes = openme_protocol::diagnostics::SupportReport::jsonl(pull(0).await?, full)
-                .map_err(|_| "报告内容或范围不符，未保存")?;
-            return save(&bytes);
-        }
-        let mut report = openme_protocol::Report::default();
-        for part in 0..3 {
-            if !report.push(part, pull(part).await?)? {
-                break;
+        let rows = if let Some(full) = live_scope {
+            openme_protocol::diagnostics::SupportReport::jsonl(pull(0).await?, full)
+                .map_err(|_| "报告内容或范围不符，未保存")?
+        } else {
+            let mut report = openme_protocol::Report::default();
+            for part in 0..3 {
+                if !report.push(part, pull(part).await?)? {
+                    break;
+                }
             }
-        }
-        save(&report.finish()?)
+            report.finish()?
+        };
+        save(&format_report(&ext, rows)?)
     })
     .await
 }
@@ -92,7 +126,7 @@ mod tests {
         }
         assert_eq!(counts, [0; 3]);
         assert!(ready(selected(
-            &mut Dialog(Some("x.json")),
+            &mut Dialog(Some("x.json.exe")),
             Kind::Report,
             |_| async { Ok(()) }
         ))
@@ -109,7 +143,13 @@ mod tests {
     }
     #[test]
     fn q65_live_cancel_and_invalid_response_leave_destination_untouched() {
-        for choice in [None, Some("feedback.jsonl")] {
+        for choice in [
+            None,
+            Some("feedback.json"),
+            Some("feedback.txt"),
+            Some("feedback.md"),
+            Some("feedback.jsonl"),
+        ] {
             let mut reads = 0;
             let mut prepared = 0;
             let mut writes = 0;
@@ -138,6 +178,90 @@ mod tests {
             } else {
                 assert!(result.is_err());
                 assert_eq!((prepared, reads, writes), (1, 1, 0));
+            }
+        }
+    }
+    #[test]
+    fn report_formats_preserve_validated_live_records_in_order() {
+        use openme_protocol::{
+            diagnostics::{Summary, SupportReport},
+            OperationLease, SessionGeneration,
+        };
+        let host = openme_core_domain::SimHost::isolated(
+            0,
+            OperationLease {
+                generation: SessionGeneration(1),
+                serial: 1,
+            },
+        )
+        .unwrap();
+        for full in [false, true] {
+            let mut summary = Summary::capture("0123456789abcdef0123456789abcdef", host.current());
+            summary.full = full;
+            let report = SupportReport {
+                summary,
+                machine: Default::default(),
+                audit: vec![],
+                debug: vec![],
+                dropped: if full { u64::MAX } else { 0 },
+            };
+            let rows = SupportReport::jsonl(report.page().unwrap(), full).unwrap();
+            let expected: Vec<serde_json::Value> = std::str::from_utf8(&rows)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            for name in ["OpenMe-report.json", "x.TXT", "x.Md", "x.JSONL"] {
+                let mut saved = Vec::new();
+                let result = ready(export_report(
+                    &mut Dialog(Some(name)),
+                    Some(full),
+                    async |part| {
+                        assert_eq!(part, 0);
+                        report.page()
+                    },
+                    |path| {
+                        assert_eq!(path, Path::new(name));
+                        Ok(|bytes: &[u8]| {
+                            saved.extend_from_slice(bytes);
+                            Ok(())
+                        })
+                    },
+                ));
+                assert_eq!(result, Ok(Some(())));
+                let json = match name {
+                    "x.TXT" | "x.JSONL" => {
+                        assert_eq!(saved, rows);
+                        continue;
+                    }
+                    "x.Md" => saved
+                        .strip_prefix(b"```json\n")
+                        .unwrap()
+                        .strip_suffix(b"```\n")
+                        .unwrap(),
+                    _ => saved.as_slice(),
+                };
+                assert_eq!(
+                    serde_json::from_slice::<Vec<serde_json::Value>>(json).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+    #[test]
+    fn report_wrappers_respect_size_limit_and_other_pickers_keep_their_types() {
+        use openme_protocol::diagnostics::REPORT_LIMIT;
+        let rows = format!("{{\"s\":\"{}\"}}\n", "x".repeat(REPORT_LIMIT - 9)).into_bytes();
+        assert_eq!(rows.len(), REPORT_LIMIT);
+        for ext in ["json", "md"] {
+            assert!(format_report(ext, rows.clone()).is_err());
+        }
+        for kind in [Kind::Import, Kind::Export, Kind::Icc] {
+            for path in ["x.md", "x.txt", "x.jsonl"] {
+                assert!(ready(selected::<(), _>(&mut Dialog(Some(path)), kind, |_| async {
+                    panic!("unexpected file access");
+                }))
+                .is_err());
             }
         }
     }

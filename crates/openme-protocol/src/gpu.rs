@@ -1,6 +1,37 @@
 //! Validate device readback separately from configuration persistence.
 use super::*;
 impl Snapshot {
+    pub fn withdraw_panel_telemetry(&mut self) -> Checked<bool> {
+        if self.switching.status != GpuStatus::PanelOnly {
+            return Ok(false);
+        }
+        self.switching = GpuSwitch {
+            epoch: self
+                .switching
+                .epoch
+                .checked_add(1)
+                .ok_or("GPU epoch exhausted")?,
+            status: GpuStatus::Unconfirmed,
+            ..Default::default()
+        };
+        Ok(true)
+    }
+    // The resident may restore monitoring only. This is a closed transition:
+    // no route, target, unlock, policy, configuration or write bits change.
+    pub fn renewed_panel(&self) -> Option<Self> {
+        if !cfg!(feature = "candidate")
+            || self.switching.status != GpuStatus::Unconfirmed
+            || self.switching.epoch < 2
+            || self.switching.writable != 0
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        next.switching.status = GpuStatus::PanelOnly;
+        next.switching.epoch = next.switching.epoch.checked_add(1)?;
+        next.revision.0 = next.revision.0.checked_add(1)?;
+        next.valid().then_some(next)
+    }
     pub fn select_gpu(&self, target: usize) -> Command {
         Command::Gpu {
             target,
@@ -37,7 +68,7 @@ impl Snapshot {
     }
     #[cfg(feature = "candidate")]
     pub fn gpu_evidence(&self, routes: Option<(usize, usize)>, caps: GpuSwitch) -> Checked<Self> {
-        if (routes.is_none() || self.fans != FanTopology::Dual) && caps != GpuSwitch::default()
+        if routes.is_none() && caps != GpuSwitch::default()
             || (self.switching.writable != 0
                 && caps.writable != 0
                 && self.switching.grants() != caps
@@ -55,7 +86,7 @@ impl Snapshot {
         if let Some((selected, running)) = routes {
             s.gpu = selected;
             s.prefs.running_gpu = running;
-            s.switching.status = GpuStatus::Ready;
+            s.switching.status = caps.status;
         } else {
             s.switching.status = GpuStatus::Unconfirmed;
         }

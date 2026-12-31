@@ -365,6 +365,8 @@ impl Physical {
             })
     }
     pub(super) fn inspect_clocks(&self, s: &mut Snapshot, startup: bool) {
+        // Catalogue matches with zero offsets require an actual zero reading.
+        let name = s.custom_targets.matched_name.take();
         // Read only, with an already awake device. Never infer ownership from
         // a preset, a mode name, or a matching instantaneous clock.
         if !self.gpu_power_platform() {
@@ -385,10 +387,10 @@ impl Physical {
             self.remember_clocks(id, [0, 0]);
         }
         if live == [0, 0] {
+            s.custom_targets.matched_name = name;
             s.startup_clock_warning = false;
             return;
         }
-        s.custom_targets.matched_name = None;
         s.startup_clock_warning = !known || s.mode != 3;
         if known {
             self.clocks.set(Some(Owner {
@@ -407,10 +409,8 @@ impl Physical {
         }
     }
     fn open_driver(&self, id: u64) -> Result<Box<dyn Device>, Reason> {
-        if !(self.platform.startup_4070)() {
-            return Err(Reason::Device);
-        }
-        (self.platform.open_clocks)(id).ok_or(Reason::Driver)
+        // The host binds the live D0 device to NVML and NVAPI.
+        (self.platform.open_clocks)(id, self.platform.trace.clone()).ok_or(Reason::Driver)
     }
     pub(super) fn prepare_clocks(&self, id: u64, offsets: [i32; 2]) -> Option<Plan> {
         if self.clocks.get().is_some() {
@@ -456,7 +456,6 @@ impl Physical {
             |id| {
                 self.clocks_allowed(id, true, false) == Err(Reason::Asleep)
                     && self.power()
-                    && (self.platform.startup_4070)()
                     && (self.platform.tuning_route)() == self.platform.route
                     && (self.platform.ac_online)() == Some(true)
                     && (self.platform.device_state)() == Some((id, false))

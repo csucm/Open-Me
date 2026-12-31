@@ -22,6 +22,69 @@ use windows::{
         UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
     },
 };
+// The window thread never waits for the actor. A cancellation advances the
+// generation so messages queued on either side of PostMessage cannot replay.
+#[cfg(feature = "candidate")]
+#[derive(Default, Clone)]
+pub(crate) struct SessionFence(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+#[cfg(feature = "candidate")]
+impl SessionFence {
+    const QUERY: usize = 1;
+    const STOP: usize = 2;
+    const END: usize = 3;
+    pub(crate) fn stamp(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(crate) fn frozen(&self) -> bool {
+        self.stamp() & 3 != 0
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.stamp() & Self::STOP != 0
+    }
+    pub(crate) fn ended(&self) -> bool {
+        self.stamp() & 3 == Self::END
+    }
+    pub(crate) fn accepts(&self, stamp: usize) -> bool {
+        stamp & 3 == 0 && self.stamp() == stamp
+    }
+    // During a query only a live supply-loss check can bypass the freeze.
+    // It must carry the same generation, even on cancellation.
+    pub(crate) fn admits_event(&self, stamp: usize, event: Event) -> bool {
+        matches!(event, Event::Open(Activation::Stop))
+            || self.accepts(stamp)
+            || (stamp & 3 == Self::QUERY
+                && self.stamp() == stamp
+                && matches!(event, Event::Power(10, _)))
+    }
+    pub(crate) fn query(&self) {
+        use std::sync::atomic::Ordering::*;
+        let _ = self
+            .0
+            .try_update(AcqRel, Acquire, |v| (v & 3 == 0).then_some(v | Self::QUERY));
+    }
+    pub(crate) fn cancel(&self) {
+        use std::sync::atomic::Ordering::*;
+        let _ = self.0.try_update(AcqRel, Acquire, |v| {
+            (v & 3 == Self::QUERY).then(|| v.wrapping_add(3))
+        });
+    }
+    pub(crate) fn stop(&self, system: bool) {
+        use std::sync::atomic::Ordering::*;
+        let _ = self.0.try_update(AcqRel, Acquire, |v| {
+            Some(if system || v & 3 == Self::END {
+                v | Self::END
+            } else {
+                (v & !3) | Self::STOP
+            })
+        });
+    }
+}
+#[cfg(feature = "candidate")]
+thread_local! {static SESSION:std::cell::OnceCell<(SessionFence,usize)>=const{std::cell::OnceCell::new()};}
+#[cfg(feature = "candidate")]
+type Queued = (usize, Event);
+#[cfg(not(feature = "candidate"))]
+type Queued = Event;
 pub const MODES: [&str; 4] = ["办公", "均衡", "狂暴", "自定义"];
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -48,7 +111,9 @@ pub struct Tray {
     signal: HANDLE,
     worker: Option<JoinHandle<()>>,
     updates: Sender<Option<Update>>,
-    events: Receiver<Event>,
+    events: Receiver<Queued>,
+    #[cfg(feature = "candidate")]
+    pub(crate) fence: SessionFence,
 }
 const UPDATE: u32 = WM_APP + 42;
 const NOTIFY: u32 = WM_APP + 43;
@@ -66,7 +131,13 @@ impl Tray {
         let (ready, init) = mpsc::sync_channel(1);
         let tag = tag.to_string();
         let state = state.clone();
+        #[cfg(feature = "candidate")]
+        let fence = SessionFence::default();
+        #[cfg(feature = "candidate")]
+        let shared = fence.clone();
         let worker = std::thread::spawn(move || unsafe {
+            #[cfg(feature = "candidate")]
+            SESSION.with(|slot| assert!(slot.set((shared, raw)).is_ok()));
             let result = run(&tag, state, tx, HANDLE(raw as _), rx, &ready, caps_hook);
             if let Err(err) = result {
                 let _ = ready.try_send(Err(err.to_string()));
@@ -78,6 +149,8 @@ impl Tray {
                 worker: Some(worker),
                 updates,
                 events,
+                #[cfg(feature = "candidate")]
+                fence,
                 signal,
             }),
             failure => {
@@ -92,7 +165,14 @@ impl Tray {
     }
     pub fn drain(&self) -> Result<Vec<Event>> {
         unsafe { ResetEvent(self.signal)? };
-        Ok(self.events.try_iter().collect())
+        #[cfg(not(feature = "candidate"))]
+        return Ok(self.events.try_iter().collect());
+        #[cfg(feature = "candidate")]
+        Ok(self
+            .events
+            .try_iter()
+            .filter_map(|(stamp, event)| self.fence.admits_event(stamp, event).then_some(event))
+            .collect())
     }
     pub fn update(
         &self,
@@ -130,13 +210,40 @@ impl Drop for Tray {
 }
 unsafe extern "system" fn wnd(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     #[cfg(feature = "candidate")]
-    if m == WM_DISPLAYCHANGE || m == WM_DEVICECHANGE {
-        let _ = PostMessageW(h, WM_APP + 49, WPARAM(0), LPARAM(0));
-    }
-    #[cfg(feature = "candidate")]
-    if m == WM_POWERBROADCAST {
-        let _ = PostMessageW(h, WM_APP + 48, w, LPARAM(0));
-        return LRESULT(1);
+    if matches!(
+        m,
+        WM_QUERYENDSESSION
+            | WM_ENDSESSION
+            | WM_CLOSE
+            | WM_DISPLAYCHANGE
+            | WM_DEVICECHANGE
+            | WM_POWERBROADCAST
+    ) {
+        SESSION.with(|slot| {
+            let Some((fence, raw)) = slot.get() else {
+                return;
+            };
+            match m {
+                WM_QUERYENDSESSION => fence.query(),
+                WM_ENDSESSION if w.0 == 0 => fence.cancel(),
+                WM_ENDSESSION | WM_CLOSE => fence.stop(m == WM_ENDSESSION),
+                _ => {
+                    let stamp = fence.stamp();
+                    if stamp & 3 == 0 || (m == WM_POWERBROADCAST && w.0 == 10 && !fence.stopped()) {
+                        let code = if m == WM_POWERBROADCAST { 48 } else { 49 };
+                        let _ = PostMessageW(h, WM_APP + code, w, LPARAM(stamp as isize));
+                    }
+                    return;
+                }
+            }
+            let _ = SetEvent(HANDLE(*raw as _));
+        });
+        if m == WM_POWERBROADCAST {
+            return LRESULT(1);
+        }
+        if m == WM_ENDSESSION && w.0 == 0 {
+            return LRESULT(0);
+        }
     }
     if m == WM_QUERYENDSESSION {
         return LRESULT(1);
@@ -194,10 +301,40 @@ fn icon_bytes() -> Option<&'static [u8]> {
     let size = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
     bytes.get(offset..offset.checked_add(size)?)
 }
-struct Icon(NOTIFYICONDATAW);
+const ICON_RETRY: usize = 2;
+fn publish_icon(add: bool, mut notify: impl FnMut(NOTIFY_ICON_MESSAGE) -> bool) -> bool {
+    if !add && notify(NIM_MODIFY) {
+        return true;
+    }
+    if !notify(NIM_ADD) {
+        return false;
+    }
+    notify(NIM_SETVERSION);
+    true
+}
+
+// One shell timer only while the icon is missing. A successful modification
+// also confirms that an earlier ADD reached Explorer despite a lost reply.
+#[derive(Default)]
+struct IconRetry(u8);
+impl IconRetry {
+    fn next(&mut self, present: bool) -> Option<u32> {
+        if present {
+            self.0 = 0;
+            return None;
+        }
+        let delay = 250u32 << self.0;
+        self.0 = (self.0 + 1).min(6);
+        Some(delay)
+    }
+}
+struct Icon {
+    data: NOTIFYICONDATAW,
+    retry: IconRetry,
+}
 impl Icon {
     unsafe fn warning(&self, text: &str) {
-        let mut info = self.0;
+        let mut info = self.data;
         info.uFlags = NIF_INFO;
         info.dwInfoFlags = NIIF_WARNING;
         for (out, c) in info.szInfoTitle.iter_mut().zip(
@@ -216,24 +353,48 @@ impl Icon {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &info);
     }
     unsafe fn refresh(&mut self, tip: &str, add: bool) {
-        self.0.szTip.fill(0);
-        for (out, v) in self.0.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+        self.data.szTip.fill(0);
+        for (out, v) in self.data.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
             *out = v;
         }
-        if add || !Shell_NotifyIconW(NIM_MODIFY, &self.0).as_bool() {
-            if Shell_NotifyIconW(NIM_ADD, &self.0).as_bool() {
-                self.0.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-                let _ = Shell_NotifyIconW(NIM_SETVERSION, &self.0);
+        if add || self.retry.0 == 0 {
+            self.publish(add);
+        }
+    }
+    unsafe fn publish(&mut self, add: bool) {
+        let present = publish_icon(add, |action| {
+            if action == NIM_SETVERSION {
+                self.data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             }
+            Shell_NotifyIconW(action, &self.data).as_bool()
+        });
+        let armed = self.retry.0 != 0;
+        if let Some(ms) = self.retry.next(present) {
+            // Reset the same window timer. Tooltip updates cannot postpone it.
+            if SetTimer(self.data.hWnd, ICON_RETRY, ms, None) == 0 {
+                let _ = KillTimer(self.data.hWnd, ICON_RETRY);
+                self.retry = IconRetry::default();
+            }
+        } else if armed {
+            let _ = KillTimer(self.data.hWnd, ICON_RETRY);
+        }
+    }
+    unsafe fn retry(&mut self) {
+        // KillTimer does not remove already queued WM_TIMER messages.
+        if self.retry.0 != 0 {
+            self.publish(false);
         }
     }
 }
 impl Drop for Icon {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.0);
-            let _ = DestroyIcon(self.0.hIcon);
-            let _ = DestroyWindow(self.0.hWnd);
+            if self.retry.0 != 0 {
+                let _ = KillTimer(self.data.hWnd, ICON_RETRY);
+            }
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyIcon(self.data.hIcon);
+            let _ = DestroyWindow(self.data.hWnd);
         }
     }
 }
@@ -287,7 +448,7 @@ fn due(last: &mut Option<Instant>, now: Instant, ms: u64) -> bool {
 unsafe fn run(
     tag: &str,
     mut state: Snapshot,
-    tx: Sender<Event>,
+    tx: Sender<Queued>,
     signal: HANDLE,
     rx: Receiver<Option<Update>>,
     ready: &mpsc::SyncSender<std::result::Result<usize, String>>,
@@ -304,22 +465,25 @@ unsafe fn run(
     if id != 0 {
         let _ = ChangeWindowMessageFilterEx(hwnd, id, MSGFLT_ALLOW, None);
     }
-    let mut icon = Icon(NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
-        hWnd: hwnd,
-        uID: 1,
-        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
-        uCallbackMessage: NOTIFY,
-        hIcon: CreateIconFromResourceEx(
-            icon_bytes().ok_or("icon data")?,
-            true,
-            0x30000,
-            32,
-            32,
-            LR_DEFAULTCOLOR,
-        )?,
-        ..Default::default()
-    });
+    let mut icon = Icon {
+        retry: IconRetry::default(),
+        data: NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as _,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: NOTIFY,
+            hIcon: CreateIconFromResourceEx(
+                icon_bytes().ok_or("icon data")?,
+                true,
+                0x30000,
+                32,
+                32,
+                LR_DEFAULTCOLOR,
+            )?,
+            ..Default::default()
+        },
+    };
     let mut overlay = Overlay::new(tag)?;
     #[cfg(feature = "candidate")]
     let mut indicator = caps::Indicator::default();
@@ -338,13 +502,35 @@ unsafe fn run(
     let mut last_tip = tooltip(&state, tag, None);
     let (mut click, mut hover, mut context) = (None, None, None);
     let (mut busy, mut error) = (false, false);
+    #[cfg(feature = "candidate")]
+    let fence = SESSION.with(|s| s.get().unwrap().0.clone());
     let post = |event| {
+        #[cfg(feature = "candidate")]
+        let event = {
+            if matches!(event, Event::Open(Activation::Stop)) {
+                fence.stop(false);
+            }
+            (fence.stamp(), event)
+        };
         if tx.send(event).is_ok() {
             let _ = SetEvent(signal);
         }
     };
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        #[cfg(feature = "candidate")]
+        if (msg.message == WM_APP + 48 || msg.message == WM_APP + 49)
+            && !fence.admits_event(
+                msg.lParam.0 as usize,
+                if msg.message == WM_APP + 48 {
+                    Event::Power(msg.wParam.0, msg.time)
+                } else {
+                    Event::DisplayChanged
+                },
+            )
+        {
+            continue;
+        }
         #[cfg(feature = "candidate")]
         if msg.message == WM_APP + 49 {
             post(Event::DisplayChanged);
@@ -369,6 +555,10 @@ unsafe fn run(
                 state.options.resident,
                 &osd::Message::feature("caps_lock", msg.wParam.0 == 1),
             );
+            continue;
+        }
+        if msg.message == WM_TIMER && msg.hwnd == hwnd && msg.wParam.0 == ICON_RETRY {
+            icon.retry();
             continue;
         }
         if msg.message == WM_TIMER && msg.hwnd == overlay.handle() && msg.wParam.0 == 1 {
@@ -399,7 +589,14 @@ unsafe fn run(
                         x: msg.wParam.0 as i16 as i32,
                         y: (msg.wParam.0 >> 16) as i16 as i32,
                     };
+                    #[cfg(feature = "candidate")]
+                    let opened = fence.stamp();
                     if let Ok(Some(event)) = menu::show(hwnd, &state, busy, error, tag, point) {
+                        #[cfg(feature = "candidate")]
+                        if !fence.accepts(opened) && !matches!(event, Event::Open(Activation::Stop))
+                        {
+                            continue;
+                        }
                         if matches!(event, Event::Run(_)) {
                             busy = true;
                         }
@@ -474,6 +671,38 @@ unsafe fn run(
 mod tests {
     use super::*;
     #[test]
+    fn r32_icon_retry_backs_off_stops_and_rearms_after_shell_restart() {
+        let mut retry = IconRetry::default();
+        assert_eq!(retry.next(true), None);
+        for ms in [250, 500, 1000, 2000, 4000, 8000, 16000, 16000] {
+            assert_eq!(retry.next(false), Some(ms));
+        }
+        assert_eq!(retry.next(true), None);
+        assert_eq!(retry.next(false), Some(250));
+    }
+    #[test]
+    fn r32_cold_shell_needs_another_attempt_even_with_unchanged_tip() {
+        let mut calls = Vec::new();
+        let present = publish_icon(true, |action| {
+            calls.push(action);
+            false
+        });
+        assert!(!present, "shell rejected first add but no retry requested");
+        assert_eq!(calls, [NIM_ADD]);
+        calls.clear();
+        assert!(publish_icon(false, |action| {
+            calls.push(action);
+            action != NIM_MODIFY
+        }));
+        assert_eq!(calls, [NIM_MODIFY, NIM_ADD, NIM_SETVERSION]);
+        calls.clear();
+        assert!(publish_icon(false, |action| {
+            calls.push(action);
+            true
+        }));
+        assert_eq!(calls, [NIM_MODIFY]);
+    }
+    #[test]
     fn only_hover_on_enabled_active_gpu_and_click_debounce() {
         assert!(icon_bytes().is_some());
         let mut h = SimHost::sleeping_discrete(OperationLease {
@@ -491,9 +720,11 @@ mod tests {
             h.mode_pending = false;
             let mut d = h.clone();
             d.declarative = true;
+            d.native_modes = false;
+            d.custom_slot = false;
             d.switching.status = GpuStatus::BalanceFailed;
             assert_eq!(tooltip(&d, "abc", None), "Open-Me");
-            d.declarative = false;
+            let mut d = h.clone();
             d.switching.status = GpuStatus::Ready;
             d.mode = openme_model::MODE_UNKNOWN;
             assert_eq!(tooltip(&d, "abc", None), "Open-Me");
@@ -520,4 +751,28 @@ mod tests {
         assert!(!due(&mut last, now + Duration::from_millis(99), 100));
         assert!(due(&mut last, now + Duration::from_millis(100), 100));
     }
+}
+
+#[cfg(all(test, feature = "candidate"))]
+#[test]
+fn r34_cancel_invalidates_both_queues_and_cannot_resurrect_stop() {
+    let f = SessionFence::default();
+    let old = f.stamp();
+    f.query();
+    f.query();
+    let during = f.stamp();
+    assert!(f.admits_event(during, Event::Power(10, 0)));
+    assert!(!f.admits_event(during, Event::Power(4, 0)));
+    assert!(f.frozen());
+    f.cancel();
+    assert!(!f.accepts(old) && !f.accepts(during) && f.accepts(f.stamp()));
+    assert!(!f.admits_event(during, Event::Power(10, 0)));
+    f.query();
+    f.stop(false);
+    f.cancel();
+    assert!(f.stopped() && !f.ended());
+    f.stop(true);
+    f.stop(false);
+    f.cancel();
+    assert!(f.ended());
 }

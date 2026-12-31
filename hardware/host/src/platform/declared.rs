@@ -13,29 +13,18 @@ enum Route {
     Ip3,
 }
 
-fn route(id: &str, board: &str, product: &str, steps: &[u8]) -> Option<Route> {
-    let board = board.trim().to_ascii_uppercase();
-    let product = product.trim().to_ascii_uppercase();
-    let name = product
-        .strip_prefix("WUJIE14")
-        .or_else(|| product.strip_prefix("WUJIE 14"))?;
+mod readonly;
+// The pinned manifest has already matched both fields. Check the method
+// layout once here, without a second ad-hoc product-name parser.
+fn route(id: &str, steps: &[u8]) -> Option<Route> {
     match (id, steps) {
-        ("mechrevo_wujie_14_bld", [1, 2, 3])
-            if name.starts_with(" PRO")
-                && (board.starts_with("WUJIE14 SERIES-PHX") || board.starts_with("T140")) =>
-        {
-            Some(Route::Bld)
-        }
-        ("mechrevo_wujie_14_ip3", [1, 2])
-            if !name.contains("PRO")
-                && (board.starts_with("IP3_ARN39") || board.starts_with("ARN39")) =>
-        {
-            Some(Route::Ip3)
-        }
+        ("mechrevo_wujie_14_bld", [1, 2, 3]) => Some(Route::Bld),
+        ("mechrevo_wujie_14_ip3", [1, 2]) => Some(Route::Ip3),
         _ => None,
     }
 }
 struct Keyboard {
+    proof: Option<std::rc::Rc<super::gpu::PanelProof>>,
     identity: SystemInfoSnapshot,
     route: Route,
     lock: bool,
@@ -73,14 +62,30 @@ fn builtin(id: &SystemInfoSnapshot) -> Option<&'static ModelManifest> {
         .map(|text| serde_json::from_str(text).expect("pinned driver schema"))
         .collect()
     });
-    let mut hits = list
-        .iter()
-        .filter(|m| m.matches_dmi(&id.board_model, &id.system_product));
+    let mut hits = list.iter().filter(|m| matches_board(m, id));
     let first = hits.next()?;
     if hits.next().is_some() {
         return None;
     }
     Some(first)
+}
+fn matches_board(m: &ModelManifest, id: &SystemInfoSnapshot) -> bool {
+    let board = id.board_model.trim();
+    let product = id.system_product.trim();
+    let bld = hardware_adapter::board::family::bld_identity(board, &id.bios_version);
+    match m.id.as_str() {
+        "mechrevo_wujie_14_bld" => {
+            bld == Some(Family::T140)
+                && (m.matches_dmi(board, product)
+                    || (board.to_ascii_uppercase().starts_with("T141")
+                        && m.matches_dmi("T140", product)))
+        }
+        "mechrevo_jiaolong_16_bld" => bld == Some(Family::Mrid6) && m.matches_dmi(board, product),
+        _ => m.matches_dmi(board, product),
+    }
+}
+pub(super) fn independent_fans(id: &SystemInfoSnapshot) -> bool {
+    !builtin(id).is_some_and(acpi_manifest)
 }
 fn family(id: &SystemInfoSnapshot) -> Option<Family> {
     Some(match builtin(id)?.id.as_str() {
@@ -92,6 +97,27 @@ fn family(id: &SystemInfoSnapshot) -> Option<Family> {
         "mechrevo_jiaolong_16_bld" => Family::Mrid6,
         _ => return None,
     })
+}
+fn t140_key(id: &SystemInfoSnapshot) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if classify(id, false) != Family::T140 {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"openme:t140:mode:v1");
+    for field in [
+        &id.board_model,
+        &id.system_product,
+        &id.bios_version,
+        &id.cpu_name,
+    ] {
+        if field.trim().is_empty() {
+            return None;
+        }
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    Some(format!("{:x}", hash.finalize()))
 }
 fn acpi_manifest(m: &ModelManifest) -> bool {
     use openrevo_core::hal::declarative::model_manifest::ChannelDef;
@@ -120,15 +146,17 @@ pub(super) fn classify(id: &SystemInfoSnapshot, external: bool) -> Family {
 pub(super) fn keyboard(
     id: &SystemInfoSnapshot,
     machine: &mut openme_protocol::diagnostics::Machine,
+    proof: Option<std::rc::Rc<super::gpu::PanelProof>>,
 ) -> Option<Box<dyn KeyboardChannel>> {
     *machine = super::machine(id, None);
-    from_manifest(builtin(id)?, id.clone(), machine)
+    from_manifest(builtin(id)?, id.clone(), machine, proof)
 }
 
 fn from_manifest(
     m: &ModelManifest,
     identity: SystemInfoSnapshot,
     machine: &mut openme_protocol::diagnostics::Machine,
+    proof: Option<std::rc::Rc<super::gpu::PanelProof>>,
 ) -> Option<Box<dyn KeyboardChannel>> {
     // Retain startup metadata even when this panel has no keyboard controls.
     *machine = super::machine(&identity, Some(&m.id));
@@ -139,17 +167,19 @@ fn from_manifest(
         || caps.hotkey_osd_only
         || identity.bios_version.is_empty()
         || identity.cpu_name.is_empty()
-        || !m.matches_dmi(&identity.board_model, &identity.system_product)
+        || !matches_board(m, &identity)
     {
         return None;
     }
-    let route = route(
-        &m.id,
-        &identity.board_model,
-        &identity.system_product,
-        &caps.steps,
-    )?;
+    let route = route(&m.id, &caps.steps)?;
+    if route == Route::Bld && proof.is_none() {
+        return None;
+    }
+    if route == Route::Ip3 && identity.system_product.to_ascii_uppercase().contains("PRO") {
+        return None;
+    }
     Some(Box::new(Keyboard {
+        proof,
         identity,
         route,
         lock: route == Route::Bld && m.capabilities.fn_lock,
@@ -189,6 +219,7 @@ impl Keyboard {
             && now.system_product == id.system_product
             && now.bios_version == id.bios_version
             && now.cpu_name == id.cpu_name
+            && (self.route != Route::Bld || self.proof.as_ref().is_some_and(|p| p.current()))
             && (field == FnLock || probe::no_ite()))
         .then_some(limit)
     }
@@ -292,12 +323,19 @@ struct Poll {
     busy: bool,
 }
 impl Poll {
-    fn start(mut read: impl FnMut(Demand) -> BoardValues + Send + 'static) -> Option<Self> {
+    fn start(read: impl FnMut(Demand) -> BoardValues + Send + 'static) -> Option<Self> {
+        Self::start_local(move || read)
+    }
+    // COM objects must be created and dropped in the worker apartment.
+    fn start_local<F: FnMut(Demand) -> BoardValues + 'static>(
+        make: impl FnOnce() -> F + Send + 'static,
+    ) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let (done, reply) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("panel-read".into())
             .spawn(move || {
+                let mut read = make();
                 while let Ok(fields) = rx.recv() {
                     let at = Instant::now();
                     if done.send((at, read(fields))).is_err() {
@@ -345,22 +383,29 @@ impl Drop for Poll {
     }
 }
 pub(super) struct Channel {
+    stock_proof: Option<std::rc::Rc<super::gpu::PanelProof>>,
     id: SystemInfoSnapshot,
     family: Family,
     controls: super::switches::DesktopControls,
     poll: Option<Poll>,
+    proof: Option<super::gpu::PanelProof>,
+    reads: openme_protocol::PanelRead,
 }
 impl Channel {
     pub(super) fn new(
         id: SystemInfoSnapshot,
         family: Family,
         controls: super::switches::DesktopControls,
+        stock_proof: Option<std::rc::Rc<super::gpu::PanelProof>>,
     ) -> Self {
         Self {
+            stock_proof,
             id,
             family,
             controls,
             poll: None,
+            proof: None,
+            reads: Default::default(),
         }
     }
 }
@@ -398,6 +443,29 @@ fn decode_mux(bytes: &[u8]) -> Option<bool> {
     }
 }
 impl PanelChannel for Channel {
+    fn inspect_camera(&mut self) -> Result<bool, openme_protocol::CameraProbe> {
+        self.controls.inspect_camera()
+    }
+    fn set_camera(&self, old: bool) -> Result<(), &'static str> {
+        self.controls.set_camera(old)
+    }
+    fn prepare(&mut self) -> openme_protocol::PanelRead {
+        self.poll = None;
+        self.proof = None;
+        self.reads = Default::default();
+        if !self.family.wmi() && self.valid() {
+            (self.reads.display, self.proof) = super::gpu::panel_proof();
+            if self.family == Family::External {
+                readonly::discover(&self.id, &mut self.reads, self.proof.as_ref());
+            }
+            if !self.valid() {
+                self.reads = Default::default();
+                self.proof = None
+            }
+        }
+        self.reads
+    }
+
     fn mux(&self) -> openme_protocol::PanelMux {
         if self.family != Family::Mrid6 || !self.valid() {
             return Default::default();
@@ -421,13 +489,23 @@ impl PanelChannel for Channel {
         let now = probe::identity();
         let id = &self.id;
         now.board_model == id.board_model
+            && (!self.family.bld()
+                || (self.stock_proof.as_ref().is_some_and(|p| p.current())
+                    && family(id) == Some(self.family)))
             && now.system_product == id.system_product
             && now.bios_version == id.bios_version
             && now.cpu_name == id.cpu_name
             && (!self.family.wmi()
                 || (!id.bios_version.trim().is_empty()
                     && !id.cpu_name.trim().is_empty()
-                    && family(&now) == Some(self.family)))
+                    && !id.board_model.is_empty()
+                    && !id.system_product.is_empty()))
+    }
+    fn t140_restore_key(&self) -> Option<String> {
+        if self.family != Family::T140 || !self.valid() {
+            return None;
+        }
+        t140_key(&self.id)
     }
     fn live_mode(&self) -> Option<usize> {
         let r = self.family;
@@ -487,6 +565,27 @@ impl PanelChannel for Channel {
             if let Some(worker) = &mut self.poll {
                 result = worker.next(f);
             }
+        }
+        if self.reads.sensors()
+            && f.has(Demand::CPU_TEMP | Demand::CPU_FAN | Demand::SECOND_FAN)
+            && self.valid()
+        {
+            if self.poll.is_none() {
+                if let Some(proof) = self.proof.clone() {
+                    let id = self.id.clone();
+                    let vendor = self.reads.vendor;
+                    self.poll = Poll::start_local(move || {
+                        let mut sensors = readonly::Sensors::default();
+                        move |fields| sensors.read(&id, &proof, vendor, fields)
+                    });
+                }
+            }
+            if let Some(worker) = &mut self.poll {
+                result = worker.next(f);
+            }
+        }
+        if self.reads.integrated() && f.has(Demand::GPU_FIELDS) && self.valid() {
+            result.integrated_ready = self.proof.as_ref().is_some_and(|p| p.current());
         }
         if f.has(Demand::BATTERY) {
             result.battery = super::battery();
@@ -578,17 +677,31 @@ mod tests {
                 [2, 1, 0],
             ),
             ("T140_PHX", "WUJIE14 PRO", Family::T140, [2, 1, 0]),
+            ("T141_PHX", "WUJIE14 PRO", Family::T140, [2, 1, 0]),
             ("IP3_ARN39", "WUJIE14", Family::Ip3, [2, 0, 1]),
             ("P916F", "XINGYAO Series", Family::P916, [1, 2, 3]),
             ("MRID6", "JIAOLONG 16 PRO", Family::Mrid6, [2, 0, 1]),
+            ("MRID6-23", "JIAOLONG 16 PRO", Family::Mrid6, [2, 0, 1]),
         ] {
             let id = SystemInfoSnapshot {
                 board_model: board.into(),
                 system_product: product.into(),
+                bios_version: match family {
+                    Family::T140 => "T140_PHX_V25",
+                    Family::Mrid6 => "MRID6_01",
+                    _ => "1.2",
+                }
+                .into(),
                 ..sample_identity()
             };
             assert_eq!(classify(&id, false), family);
             assert_eq!(codes(family), Some(c));
+            assert_eq!(t140_key(&id).is_some(), family == Family::T140);
+            if family == Family::T140 {
+                let mut changed = id.clone();
+                changed.bios_version.push('x');
+                assert_ne!(t140_key(&id), t140_key(&changed));
+            }
             for raw in 0..=255 {
                 assert_eq!(decode_mode(family, raw), c.iter().position(|x| *x == raw));
             }
@@ -600,6 +713,38 @@ mod tests {
         };
         assert_eq!(builtin(&x).unwrap().id, "mechrevo_wujie_x_series");
         assert!(acpi_manifest(builtin(&x).unwrap()));
+        assert!(!independent_fans(&x));
+        let x15 = SystemInfoSnapshot {
+            board_model: "WUJIE Series-X5SP4NAG".into(),
+            system_product: "WUJIE15X".into(),
+            ..sample_identity()
+        };
+        assert!(!independent_fans(&x15));
+        for (board, product, bios) in [
+            ("T141_PHX", "WUJIE14", "T141_01"),
+            ("T141_PHX", "OTHER", "T141_01"),
+            ("WUJIE14", "WUJIE14 PRO", "T141_01"),
+            ("T141_PHX", "WUJIE14 PRO", "MRID6_01"),
+            ("MRID6", "JIAOLONG 16 PRO", "MRID60"),
+        ] {
+            let id = SystemInfoSnapshot {
+                board_model: board.into(),
+                system_product: product.into(),
+                bios_version: bios.into(),
+                ..sample_identity()
+            };
+            assert_eq!(classify(&id, true), Family::External);
+            assert!(t140_key(&id).is_none() && independent_fans(&id));
+        }
+        for board in ["MRID6A", "MRID60", "MRID6-", "JIAOLONG 16 PRO"] {
+            let id = SystemInfoSnapshot {
+                board_model: board.into(),
+                system_product: "JIAOLONG 16 PRO".into(),
+                bios_version: "MRID6_01".into(),
+                ..sample_identity()
+            };
+            assert_eq!(classify(&id, true), Family::External);
+        }
         assert_eq!(family(&x), None);
         let bad = SystemInfoSnapshot {
             board_model: "IP3_ARN39".into(),
@@ -640,7 +785,7 @@ mod tests {
         }))
         .unwrap();
         let mut info = Default::default();
-        assert!(from_manifest(&manifest, sample_identity(), &mut info).is_none());
+        assert!(from_manifest(&manifest, sample_identity(), &mut info, None).is_none());
         assert_eq!(info.model.as_deref(), Some("mechrevo_jiaolong_16_bld"));
         assert_eq!(info.product.as_deref(), Some("Jiaolong 16"));
         assert_eq!(info.board.as_deref(), Some("BLD"));
@@ -660,18 +805,20 @@ mod tests {
     }
 
     #[test]
-    fn q64_declared_routes_require_both_names_and_exact_steps() {
+    fn q64_declared_routes_require_manifest_and_exact_steps() {
         let b = "mechrevo_wujie_14_bld";
         let i = "mechrevo_wujie_14_ip3";
-        assert_eq!(
-            route(b, "T140_PHX", "WUJIE 14 Pro", &[1, 2, 3]),
-            Some(Route::Bld)
-        );
-        assert_eq!(route(i, "IP3_ARN39", "WUJIE14", &[1, 2]), Some(Route::Ip3));
-        assert_eq!(route(i, "WUJIE 14", "WUJIE14", &[1, 2]), None);
-        assert_eq!(route(i, "ARN39", "WUJIE14 Pro", &[1, 2]), None);
-        assert_eq!(route(b, "T140", "WUJIE14 Pro", &[1, 2]), None);
-        assert_eq!(route("other", "T140", "WUJIE14 Pro", &[1, 2, 3]), None);
+        assert_eq!(route(b, &[1, 2, 3]), Some(Route::Bld));
+        assert_eq!(route(i, &[1, 2]), Some(Route::Ip3));
+        assert_eq!(route(b, &[1, 2]), None);
+        assert_eq!(route("other", &[1, 2, 3]), None);
+        let id = SystemInfoSnapshot {
+            board_model: "T140 Series-PHX".into(),
+            system_product: "Titan 14 Ultra".into(),
+            ..sample_identity()
+        };
+        assert!(builtin(&id).is_none());
+        assert!(keyboard(&id, &mut Default::default(), None).is_none());
         for raw in 0..=255 {
             assert_eq!(
                 ip3_level(raw),

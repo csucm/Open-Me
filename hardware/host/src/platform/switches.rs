@@ -8,14 +8,12 @@ use openrevo_core::system::{
 };
 use std::{
     cell::RefCell,
-    os::windows::process::CommandExt,
     rc::Rc,
     time::{Duration, Instant},
 };
 use windows::{
-    core::{GUID, PCWSTR},
+    core::GUID,
     Win32::{
-        Devices::DeviceAndDriverInstallation::*,
         Foundation::*,
         System::{Power::*, Registry::HKEY},
         UI::{
@@ -25,7 +23,7 @@ use windows::{
     },
 };
 
-fn active() -> Option<GUID> {
+pub(super) fn active() -> Option<GUID> {
     unsafe {
         let mut ptr = std::ptr::null_mut();
         PowerGetActiveScheme(HKEY::default(), &mut ptr).ok().ok()?;
@@ -106,107 +104,10 @@ pub(super) fn schemes(link: bool) -> Option<PowerSnapshot> {
     }
     None
 }
-fn camera_status() -> Option<(String, bool)> {
-    const CAMERA: GUID = GUID::from_u128(0xca3e7ab9_b4c3_4ae6_8251_579ef933890f);
-    struct Devices(HDEVINFO);
-    impl Drop for Devices {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = SetupDiDestroyDeviceInfoList(self.0);
-            }
-        }
-    }
-    unsafe {
-        let list = Devices(
-            SetupDiGetClassDevsW(
-                Some(&CAMERA),
-                PCWSTR::null(),
-                HWND::default(),
-                DIGCF_PRESENT,
-            )
-            .ok()?,
-        );
-        let mut device = SP_DEVINFO_DATA {
-            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-            ..Default::default()
-        };
-        SetupDiEnumDeviceInfo(list.0, 0, &mut device).ok()?;
-        let mut second = SP_DEVINFO_DATA {
-            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-            ..Default::default()
-        };
-        let end = SetupDiEnumDeviceInfo(list.0, 1, &mut second).err()?;
-        if end.code() != ERROR_NO_MORE_ITEMS.to_hresult() {
-            return None;
-        }
-        let mut buf = [0u16; 512];
-        SetupDiGetDeviceInstanceIdW(list.0, &device, Some(&mut buf), None).ok()?;
-        let id = String::from_utf16(&buf[..buf.iter().position(|c| *c == 0)?]).ok()?;
-        let mut status = CM_DEVNODE_STATUS_FLAGS::default();
-        let mut problem = CM_PROB::default();
-        if CM_Get_DevNode_Status(&mut status, &mut problem, device.DevInst, 0) != CR_SUCCESS {
-            return None;
-        }
-        exact_camera(id, problem.0)
-    }
-}
-fn exact_camera(id: String, problem: u32) -> Option<(String, bool)> {
-    if !id.contains('\\')
-        || id.starts_with(['/', '-'])
-        || id.contains(['*', '?', '"'])
-        || id.chars().any(char::is_control)
-        || !matches!(problem, 0 | 22)
-    {
-        return None;
-    }
-    Some((id, problem == 0))
-}
-fn enable(id: &str) -> bool {
-    if !matches!(camera_status(),Some((ref v,false)) if v==id) {
-        return false;
-    }
-    let Some(root) = std::env::var_os("SystemRoot") else {
-        return false;
-    };
-    let exe = std::path::PathBuf::from(root).join("System32/pnputil.exe");
-    if !exe.is_absolute() {
-        return false;
-    }
-    let end = Instant::now() + Duration::from_millis(2600);
-    let Ok(mut child) = std::process::Command::new(exe)
-        .creation_flags(0x08000000)
-        .args(["/enable-device", id])
-        .spawn()
-    else {
-        return false;
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) if s.success() => break,
-            Ok(Some(_)) => return false,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(25)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-    loop {
-        match camera_status() {
-            Some((v, on)) if v == id => {
-                if on {
-                    return true;
-                }
-            }
-            _ => return false,
-        }
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50))
-    }
-}
+mod camera;
+#[cfg(test)]
+use camera::exact_camera;
+use camera::{camera_status, enable};
 
 fn last_input() -> Option<u32> {
     let mut input = LASTINPUTINFO {

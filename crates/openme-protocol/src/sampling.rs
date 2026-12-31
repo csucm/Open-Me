@@ -91,25 +91,36 @@ pub struct PlanAck {
     pub sample_gpu: bool,
 }
 impl Snapshot {
+    pub fn discrete_telemetry(&self) -> bool {
+        (self.switching.status.confirmed() && self.tuning_access().discrete)
+            || (cfg!(feature = "candidate")
+                && self.switching.status == GpuStatus::PanelOnly
+                && self.hardware == HardwareControl::Active
+                && !self.declarative
+                && self.profile != 2)
+    }
+    pub fn tray_cpu_available(&self) -> bool {
+        self.options.resident.live
+            && !self.released()
+            && (self.panel_route.is_some_and(|r| r.wmi())
+                || (!self.declarative && self.hardware == HardwareControl::Active))
+    }
     pub fn permission(&self, target: Target, fields: Demand, id: u64) -> PlanAck {
         if let Some(route) = self.panel_route {
+            let telemetry = route.integrated() || self.panel_read.integrated();
             let mut possible = match target {
                 Target::Full => {
                     Demand::CPU_TEMP
                         | Demand::CPU_METRICS
                         | Demand::BATTERY
-                        | if route.integrated() {
-                            Demand::GPU_FIELDS
-                        } else {
-                            0
-                        }
+                        | if telemetry { Demand::GPU_FIELDS } else { 0 }
                 }
                 Target::Mini if self.mini.effective.top.contains(&MiniCard::Performance) => {
                     Demand::CPU_TEMP
                 }
                 _ => 0,
             };
-            if route.rpm() && possible != 0 {
+            if (route.rpm() || self.panel_read.sensors()) && possible != 0 {
                 possible |= Demand::CPU_FAN;
                 if target == Target::Full {
                     possible |= Demand::SECOND_FAN;
@@ -118,31 +129,58 @@ impl Snapshot {
             return PlanAck {
                 id,
                 fields: Demand(fields.0 & possible),
-                allow_gpu: route.integrated(),
+                allow_gpu: telemetry,
                 sample_gpu: false,
             };
         }
         if !self.switching.status.confirmed() {
-            // An unverified route must never start a dGPU probe or a factory lookup.
-            let independent = if cfg!(feature = "candidate")
+            // EC tachometers are independent of MUX authority. Panel evidence
+            // grants metrics only, never factory probes or tuning access.
+            let native = cfg!(feature = "candidate")
+                && !self.declarative
+                && self.hardware == HardwareControl::Active
                 && self.profile != 2
-                && self.switching.status == GpuStatus::Unconfirmed
-            {
-                match target {
-                    Target::Full => Demand::CPU_TEMP | Demand::CPU_METRICS | Demand::BATTERY,
-                    Target::Mini if self.mini.effective.top.contains(&MiniCard::Performance) => {
-                        Demand::CPU_TEMP
-                    }
-                    _ => 0,
+                && matches!(
+                    self.switching.status,
+                    GpuStatus::Unconfirmed | GpuStatus::PanelOnly | GpuStatus::BalanceFailed
+                );
+            let panel = native && self.switching.status == GpuStatus::PanelOnly;
+            let possible = match target {
+                _ if !native => 0,
+                Target::Full => {
+                    Demand::CPU_MINI
+                        | Demand::CPU_METRICS
+                        | Demand::BATTERY
+                        | Demand::SECOND_FAN
+                        | if self.mode < 3 && !self.mode_pending {
+                            Demand::CPU_PL1
+                        } else {
+                            0
+                        }
+                        | if panel { Demand::GPU_FIELDS } else { 0 }
                 }
-            } else {
-                0
+                Target::Mini => {
+                    let top = &self.mini.effective.top;
+                    let mut bits = 0;
+                    if top.contains(&MiniCard::Performance) {
+                        bits |= Demand::CPU_MINI;
+                    }
+                    if top.contains(&MiniCard::Gpu) {
+                        bits |= Demand::SECOND_FAN;
+                        if panel {
+                            bits |= Demand::GPU_TEMP;
+                        }
+                    }
+                    bits
+                }
             };
+            let granted = Demand(fields.0 & possible).for_fans(self.fans);
+            let metrics = panel && granted.has(Demand::GPU_FIELDS);
             return PlanAck {
                 id,
-                fields: Demand(fields.0 & independent),
-                allow_gpu: false,
-                sample_gpu: false,
+                fields: granted,
+                allow_gpu: metrics,
+                sample_gpu: metrics,
             };
         }
         let integrated = self.profile == 2;
@@ -155,21 +193,34 @@ impl Snapshot {
                 if top.contains(&MiniCard::Performance) {
                     bits |= Demand::CPU_MINI;
                 }
-                // Mini shows secondary RPM only beside a live discrete temperature.
-                if discrete && self.gpu == self.prefs.running_gpu && top.contains(&MiniCard::Gpu) {
-                    bits |= Demand::mini_gpu(self.fans);
+                if top.contains(&MiniCard::Gpu) {
+                    if discrete
+                        && (self.gpu == self.prefs.running_gpu
+                            || (cfg!(feature = "candidate")
+                                && !self.declarative
+                                && !self.released()))
+                    {
+                        bits |= Demand::mini_gpu(self.fans);
+                    } else if cfg!(feature = "candidate")
+                        && !self.declarative
+                        && !integrated
+                        && !self.released()
+                    {
+                        bits |= Demand::SECOND_FAN;
+                    }
                 }
                 bits
             }
             Target::Full if allow_gpu => Demand::ALL,
             Target::Full => Demand::ALL & !Demand::GPU_FIELDS,
         };
-        let possible = if self.mode < 3 {
+        let possible = if self.mode < 3 && !self.mode_pending {
             possible
         } else {
-            possible & !Demand::FACTORY
+            possible & !(Demand::FACTORY | Demand::CPU_PL1)
         };
-        let granted = Demand(fields.0 & possible).for_fans(self.fans);
+        // CPU_PL1 is exclusively the fallback when no MUX evidence is available.
+        let granted = Demand(fields.0 & possible & !Demand::CPU_PL1).for_fans(self.fans);
         PlanAck {
             id,
             fields: granted,
@@ -184,6 +235,7 @@ impl Snapshot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardValues {
+    pub integrated_ready: bool,
     pub cpu_temp: Option<u16>,
     pub rpm: [Option<u16>; 2],
     pub pl1: Option<u16>,
@@ -201,7 +253,7 @@ impl BoardValues {
         if !f.has(Demand::SECOND_FAN) {
             self.rpm[1] = None
         }
-        if !f.has(Demand::FACTORY) {
+        if !f.has(Demand::FACTORY | Demand::CPU_PL1) {
             self.pl1 = None
         }
         if !f.has(Demand::BATTERY) {
@@ -226,6 +278,11 @@ pub struct BoardFrame {
 }
 impl BoardFrame {
     pub fn project(s: &Snapshot, ack: PlanAck, values: BoardValues) -> Self {
+        let mut values = values;
+        values.integrated_ready &= s.panel_read.integrated()
+            && ack.allow_gpu
+            && !ack.sample_gpu
+            && ack.fields.has(Demand::GPU_FIELDS);
         Self {
             ack,
             epoch: s.switching.epoch,

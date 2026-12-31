@@ -3,10 +3,27 @@ use super::{choice, command, menu};
 use openme_protocol::Snapshot;
 #[cfg(all(test, feature = "candidate"))]
 use openme_protocol::PANEL;
-use openme_ui_core::view::{Action, State};
+use openme_ui_core::view::{Action, ChargeStatus, State};
 
 /// Only this projection writes confirmed business values to the view.
 pub fn project(s: &mut State, v: &Snapshot) {
+    if s.menu
+        .as_ref()
+        .is_some_and(|m| m.owner == Action::TurboMenu)
+        && (s.mode_revision != v.revision.0
+            || s.turbo_submode != v.turbo_submode
+            || s.mode != v.mode
+            || s.details.hardware != v.hardware
+            || s.details.power != v.power)
+    {
+        s.menu = None;
+        s.hover = None;
+        s.turbo_pressed = None;
+        if s.notice == Some("选择后将切入狂暴") {
+            s.notice = None;
+        }
+    }
+    s.mode_revision = v.revision.0;
     if s.panel_id != v.display
         || s.hz != v.refresh
         || s.rates != v.rates
@@ -65,7 +82,9 @@ pub fn project(s: &mut State, v: &Snapshot) {
         };
     }
     if s.candidate
-        && (v.mode_pending != s.mode_pending
+        && (v.native_modes != s.native_modes
+            || v.custom_slot != s.custom_slot
+            || v.mode_pending != s.mode_pending
             || (v.mode != s.mode && v.mode != 3)
             || v.toggles[6] != s.toggles[6]
             || v.switching != s.switching
@@ -97,9 +116,18 @@ pub fn project(s: &mut State, v: &Snapshot) {
         s.tuning_confirmed = true;
     }
     s.selection.clone_from(&v.custom);
+    if v.mode != s.mode || v.mode_pending != s.mode_pending || v.hardware != s.details.hardware {
+        s.readings.factory = Default::default();
+    }
     if v.switching != s.switching || v.prefs.running_gpu != s.details.prefs.running_gpu {
         s.igpu_confirm = None;
-        s.readings.clear_gpu();
+        if v.switching.epoch != s.switching.epoch
+            || v.switching.status != s.switching.status
+            || v.prefs.running_gpu != s.details.prefs.running_gpu
+            || v.hardware != s.details.hardware
+        {
+            s.readings.clear_gpu();
+        }
         s.switching = v.switching;
     }
     s.details.book.clone_from(&v.book);
@@ -113,11 +141,39 @@ pub fn project(s: &mut State, v: &Snapshot) {
         s.hover = None;
     }
     s.details.power.clone_from(&v.power);
+    s.t140 = v.panel_route == Some(openme_protocol::PanelRoute::T140);
     s.mrid = v.panel_route == Some(openme_protocol::PanelRoute::Mrid6);
     s.panel_mux = v.panel_mux;
-    s.family_presets = v.family_presets;
+    s.native_modes = v.native_modes;
+    s.custom_slot = v.custom_slot;
     s.panel_wmi = v.panel_route.is_some_and(|r| r.wmi());
-    s.panel_rpm = v.panel_route.is_some_and(|r| r.rpm());
+    let reads = v.panel_read;
+    s.panel_rpm = v.panel_route.is_some_and(|r| r.rpm()) || reads.sensors();
+    s.shared_gpu = reads.integrated();
+    s.panel_note.clear();
+    if reads.sensors() && !v.released() {
+        let mut items = Vec::new();
+        if let Some(n) = reads
+            .mode
+            .and_then(|n| ["静音", "均衡", "狂暴"].get(n as usize))
+        {
+            items.push(n.to_string());
+        }
+        if let Some(n) = reads.white {
+            items.push(format!("背光 {n}"));
+        }
+        if let Some(on) = reads.fn_lock {
+            items.push(if on { "Fn 锁定" } else { "Fn 未锁定" }.into());
+        }
+        if let Some(on) = reads.mux {
+            items.push(if on { "目标独显" } else { "目标混合" }.into());
+        }
+        s.panel_note = if items.is_empty() {
+            "厂商通道只读 · 暂无已确认状态".into()
+        } else {
+            format!("只读快照 · {}", items.join(" · "))
+        };
+    }
     // Two declared RPM fields do not grant physical fan-curve controls.
     s.details.fans = v.fans;
     s.details.prefs = v.prefs;
@@ -125,9 +181,13 @@ pub fn project(s: &mut State, v: &Snapshot) {
     s.lighting = v.lighting();
     s.sync_zone();
     s.integrated = v.profile == 2;
-    s.custom = !s.integrated && !v.declarative;
+    s.custom = !s.integrated
+        && !v.declarative
+        && (v.mode == 3 || !(v.turbo_submode.variant_changed || v.turbo_submode.pending));
+    s.linked_fans_only = v.linked_fans_only;
     s.gpu = v.gpu;
     s.mode = v.mode;
+    s.turbo_submode = v.turbo_submode;
     s.declarative = v.declarative;
     s.details.hardware = v.hardware;
     if v.released() {
@@ -145,14 +205,23 @@ pub fn project(s: &mut State, v: &Snapshot) {
             picker.sync(rgb);
         }
     }
-    project_charge(s, v.charge);
     s.limit = v
         .percent
         .and_then(|p| [60, 80, 100].iter().position(|v| *v == p));
+    project_charge(s, v.charge);
     s.hz = v.refresh;
     s.rates.clone_from(&v.rates);
     s.low = v.low;
     s.toggle_caps = v.toggle_caps;
+    s.camera_note = match v.windows_camera {
+        openme_protocol::CameraProbe::NoCamera => Some("未检测到相机"),
+        openme_protocol::CameraProbe::VirtualOnly => Some("仅检测到虚拟相机"),
+        openme_protocol::CameraProbe::Ambiguous => Some("检测到多台相机"),
+        openme_protocol::CameraProbe::ExternalOrUnproven => Some("无法确认内置相机"),
+        openme_protocol::CameraProbe::UnsupportedState => Some("设备不支持启停"),
+        openme_protocol::CameraProbe::ProbeFailed => Some("相机状态读取失败"),
+        _ => None,
+    };
     s.toggles = v.toggles;
     s.name.clone_from(&v.name);
     s.named_mode = v.named_mode;
@@ -162,15 +231,29 @@ pub fn project(s: &mut State, v: &Snapshot) {
 fn project_charge(s: &mut State, state: openme_protocol::ChargeState) {
     use openme_protocol::{ChargePhase::*, Signal};
     s.charge_reason = state.reason();
-    s.charge_status = s.charge_reason.unwrap_or_else(|| match state.phase {
-        RolledBack => "门控已回退",
-        Failed => "未确认",
-        Observing => "观测中",
-        _ if state.reached == Signal::On => "已到限",
-        _ if state.gate_active == Signal::On => "门控已启用",
-        _ if !s.candidate => "模拟",
-        _ => "未确认",
-    });
+    let status = match (s.candidate, s.charge_reason, s.limit) {
+        (false, _, _) => ChargeStatus::Message("仅演示"),
+        (_, Some(reason), _) => ChargeStatus::Message(reason),
+        _ if !s.can_charge() => ChargeStatus::Message("仅可查看"),
+        _ if matches!(state.phase, Failed | RolledBack) => {
+            ChargeStatus::Message("原生限充受限，未确认生效")
+        }
+        (_, _, None) if state.phase == NoLimit => ChargeStatus::NoLimit,
+        (_, _, None) => ChargeStatus::Unknown,
+        (_, _, Some(i)) => ChargeStatus::Set {
+            percent: [60, 80, 100][i],
+            confirmed: i != 2
+                && (state.phase == Observed
+                    || (state.phase == Unknown
+                        && (state.reached == Signal::On || state.gate_active == Signal::On))),
+        },
+    };
+    if !matches!((s.charge_status, status),
+        (ChargeStatus::Set { percent: a, .. }, ChargeStatus::Set { percent: b, .. }) if a == b)
+    {
+        s.readings.charge_trend = Default::default();
+    }
+    s.charge_status = status;
     if !s.can_charge()
         && s.menu
             .as_ref()
@@ -195,6 +278,98 @@ fn panel_label(id: &str) -> String {
     }
 }
 
+#[test]
+fn charge_retry_keeps_both_controls_and_reports_only_observed_facts() {
+    use openme_protocol::{ChargePhase::*, ChargeRoute, ChargeState, Command};
+    let mut s = State::default();
+    s.candidate = true;
+    s.limit = None;
+    project_charge(&mut s, ChargeState::for_route(ChargeRoute::Confirmed));
+    assert_eq!(s.charge_status.text(&s.readings), "未能识别充电上限");
+    assert!(s.can_charge() && s.limit.is_none());
+    for (idx, n) in [(0, 60), (1, 80)] {
+        s.limit = Some(idx);
+        for phase in [Unknown, Observing, Failed, RolledBack] {
+            project_charge(
+                &mut s,
+                ChargeState {
+                    phase,
+                    ..ChargeState::for_route(ChargeRoute::Confirmed)
+                },
+            );
+            assert_eq!(
+                s.charge_status.text(&s.readings),
+                if matches!(phase, Failed | RolledBack) {
+                    "充电上限：原生限充受限，未确认生效".to_owned()
+                } else {
+                    format!("充电上限 {n}%：已设置")
+                }
+            );
+            assert!(matches!(command(&s,Action::Limit(idx)), Some(Command::Battery(v)) if v==n));
+            assert!(
+                matches!(choice(Action::ChangeLimit,idx,&s), Some(Command::Battery(v)) if v==n)
+            );
+        }
+    }
+}
+
+#[test]
+fn charge_status_uses_plain_effective_words() {
+    use openme_protocol::{ChargePhase::*, ChargeRoute, ChargeState, Signal::*};
+    let mut s = State {
+        candidate: true,
+        ..Default::default()
+    };
+    let base = ChargeState::for_route(ChargeRoute::Confirmed);
+    for (limit, phase, gate_active, reached, expected) in [
+        (Some(1), Observed, On, Off, "充电上限 80%：已生效"),
+        (Some(0), Observed, Off, On, "充电上限 60%：已生效"),
+        (
+            Some(2),
+            openme_protocol::ChargePhase::Unknown,
+            On,
+            Off,
+            "充电上限 100%：已设置",
+        ),
+        (
+            Some(2),
+            openme_protocol::ChargePhase::Unknown,
+            Off,
+            On,
+            "充电上限 100%：已设置",
+        ),
+        (
+            None,
+            NoLimit,
+            Off,
+            openme_protocol::Signal::Unknown,
+            "不限充",
+        ),
+        (
+            None,
+            openme_protocol::ChargePhase::Unknown,
+            On,
+            openme_protocol::Signal::Unknown,
+            "未能识别充电上限",
+        ),
+    ] {
+        s.limit = limit;
+        project_charge(
+            &mut s,
+            ChargeState {
+                phase,
+                gate_active,
+                reached,
+                ..base
+            },
+        );
+        assert_eq!(s.charge_status.text(&s.readings), expected);
+    }
+    s.candidate = false;
+    s.limit = Some(2);
+    project_charge(&mut s, base);
+    assert_eq!(s.charge_status.text(&s.readings), "充电上限：仅演示");
+}
 #[test]
 fn q69_mini_closes_stale_limit_choices() {
     use openme_protocol::{ChargeRoute::*, ChargeState, PluginSlot};
@@ -284,4 +459,63 @@ fn q74d_stale_rate_menu_closes_on_projection() {
         project(&mut s, &v);
         assert!(s.menu.is_none());
     }
+}
+
+#[test]
+fn r26_renamed_panel_shows_readings_without_switches() {
+    use openme_protocol::{
+        DisplayTopology, OperationLease, PanelRoute, SessionGeneration, VendorProtocol,
+    };
+    let mut v = openme_core_domain::SimHost::isolated(
+        0,
+        OperationLease {
+            generation: SessionGeneration(1),
+            serial: 2,
+        },
+    )
+    .unwrap()
+    .current()
+    .clone();
+    v.declarative = true;
+    v.panel_route = Some(PanelRoute::External);
+    v.panel_read.display = DisplayTopology::Integrated;
+    v.panel_read.vendor = VendorProtocol::T140Read;
+    v.panel_read.mode = Some(1);
+    v.panel_read.white = Some(2);
+    let mut s = State::default();
+    project(&mut s, &v);
+    assert!(s.shared_gpu && s.panel_rpm && !s.panel_wmi && !s.custom && !s.integrated);
+    assert!(s.panel_note.contains("只读") && s.panel_note.contains("均衡"));
+    v.panel_read = Default::default();
+    project(&mut s, &v);
+    assert!(!s.shared_gpu && !s.panel_rpm && s.panel_note.is_empty());
+}
+
+#[test]
+fn camera_projection_explains_ambiguity_and_clears_it_on_reacquisition() {
+    use openme_protocol::{CameraProbe, OperationLease, PanelRoute, SessionGeneration};
+    let mut v = openme_core_domain::SimHost::isolated(
+        2,
+        OperationLease {
+            generation: SessionGeneration(1),
+            serial: 2,
+        },
+    )
+    .unwrap()
+    .current()
+    .clone();
+    v.declarative = true;
+    v.panel_route = Some(PanelRoute::T140);
+    v.windows_camera = CameraProbe::Ambiguous;
+    v.toggle_caps[3] = false;
+    v.toggles[3] = false;
+    let mut s = State::default();
+    project(&mut s, &v);
+    assert!(s.t140 && s.panel_wmi);
+    assert_eq!(s.camera_note, Some("检测到多台相机"));
+    assert!(!s.toggle_caps[3]);
+    v.windows_camera = CameraProbe::Available;
+    v.toggle_caps[3] = true;
+    project(&mut s, &v);
+    assert!(s.camera_note.is_none() && s.toggle_caps[3] && !s.toggles[3]);
 }

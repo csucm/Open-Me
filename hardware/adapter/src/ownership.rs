@@ -26,7 +26,7 @@ pub(super) fn simulated() -> Owner {
 }
 pub(super) struct Gate<T>(Option<T>);
 
-impl<T> Default for Gate<T> {
+impl<T> :efault for Gate<T> {
     fn default() -> Self {
         Self(None)
     }

@@ -26,7 +26,7 @@ fn scope() -> Scope {
 }
 
 #[test]
-fn factory_only_reads_no_other_fields_and_tracks_applied_mode() {
+fn factory_sampling_reads_no_other_fields_and_tracks_applied_mode() {
     let mut s = snapshot();
     let mut adapter = Adapter::default();
     let now = Instant::now();

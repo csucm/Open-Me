@@ -71,19 +71,6 @@ fn q59_custom_wake_requires_positive_confirmation() {
 }
 
 impl CustomRestore {
-    pub(crate) fn permits_preparation(&self, s: &Snapshot, b: TuningBaseline) -> bool {
-        b.valid()
-            && b.id == 1
-            && s.valid()
-            && self.owner.is_none()
-            && s.custom.choice == Choice::Selected(self.id.clone())
-            && b.sample.is_ok_and(|obs| {
-                obs.custom_active == Some(false)
-                    && obs.isolated == Some(false)
-                    && obs.forced != Some(true)
-            })
-            && self.plan(s, b).is_some()
-    }
     fn plan(&self, s: &Snapshot, b: TuningBaseline) -> Option<Command> {
         let sample = b.sample.ok()?;
         let t = &s.book.saved;
@@ -101,7 +88,7 @@ impl CustomRestore {
                 )
                 .is_some()
             || (self.curve && (s.toggles[6] || sample.missing_factory_tables() || !t.custom_fans))
-            || sample.gpu_request(t) != Some(self.gpu)
+            || sample.gpu_request(t) != Some(self.gpu.as_ranged())
             || (self.gpu != GpuPower::Keep && b.clock_khz != Some([0, 0]) && !b.clock_managed)
             || (self.gpu == GpuPower::Keep && t.offsets().is_some())
         {
@@ -305,9 +292,7 @@ impl HardwareAdapter {
             return Ok(CustomResult::BaselineChanged);
         }
         if initial.is_none() {
-            // An unlatched GM6 with empty RAM cannot grant a curve write.
-            // Permit only standard preparation, then require a completely
-            // new baseline and the original full plan including its curve.
+            // A wake may reset firmware-owned RAM. Only a new full observation after turbo can authorize a curve.
             if !wake
                 || matched
                 || !row.curve
@@ -344,7 +329,8 @@ impl HardwareAdapter {
             && matched
             && obs.custom_active == Some(true)
             && obs.gpu_power_ready
-            && row.gpu == GpuPower::Super
+            && row.gpu.is_super()
+            && row.tuning.offsets().is_some()
             && first.clock_khz == Some([0, 0])
         {
             let offsets = row.tuning.offsets().ok_or("missing wake offsets")?;
@@ -355,9 +341,19 @@ impl HardwareAdapter {
             return Ok(CustomResult::ClocksConfirmed);
         }
         let prior = s.mode;
-        let prepare = prior != 2 || !obs.classic_turbo;
+        // Firmware-reset curve recovery still needs the verified turbo seed.
+        // A stable, owned custom session must not first be torn down.
+        let prepare = initial.is_none() || !obs.direct_custom(prior, row.curve);
+        if prepare && initial.is_some() && !obs.needs_turbo(row.curve) {
+            return Ok(CustomResult::BaselineChanged);
+        }
         let apply = if prepare {
-            if send(self, s, Command::Mode(2))?.outcome != Outcome::ReadbackConfirmed {
+            let enter = if s.turbo_submode.supported {
+                Command::PrepareCustomTurbo
+            } else {
+                Command::Mode(2)
+            };
+            if send(self, s, enter)?.outcome != Outcome::ReadbackConfirmed {
                 return Ok(CustomResult::PrepareFailed);
             }
             // Turbo invalidates the first grant. An automatic editor read

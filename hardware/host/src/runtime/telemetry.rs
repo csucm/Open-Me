@@ -21,12 +21,11 @@ impl Hover {
             .map(|p| p.0 + WINDOW)
             .or_else(|| self.detail.as_ref().map(|p| p.0 + TTL))
     }
-    fn cached(&self, now: Instant, key: Scope, fans: bool) -> Option<BoardValues> {
+    fn cached(&self, now: Instant, key: Scope) -> Option<BoardValues> {
         let (at, b) = self.board?;
         (now.checked_duration_since(at)? < Duration::from_secs(1)
             && (b.mode, b.running, b.epoch) == key
-            && b.ack.fields.has(Demand::CPU_TEMP)
-            && (!fans || b.ack.fields.has(Demand::SECOND_FAN)))
+            && b.ack.fields.has(Demand::CPU_TEMP))
         .then_some(b.values)
     }
 }
@@ -72,8 +71,7 @@ fn render(temp: Option<u16>, load: Option<u32>, gpu: Option<GpuSample>, discrete
 impl<B: Backend, S: System> Runtime<B, S> {
     fn hover_scope(&self) -> Option<Scope> {
         let s = self.current().ok()?;
-        (s.options.resident.live
-            && (s.switching.status.confirmed() || s.panel_route.is_some_and(|r| r.wmi()))
+        (s.tray_cpu_available()
             && self.can_refresh()
             && matches!(self.phase, Phase::Idle | Phase::Panel)
             && self.display.as_ref().is_none_or(|d| !d.borrow().busy()))
@@ -115,18 +113,14 @@ impl<B: Backend, S: System> Runtime<B, S> {
             self.telemetry.pending = None;
             let load = a.and_then(|a| usage(a, cpu_times()?));
             let s = self.current().ok()?;
-            let discrete = !s.declarative && s.tuning_access().discrete;
-            let fans = discrete
-                && s.gpu == s.prefs.running_gpu
-                && s.fans == FanTopology::Dual
-                && online() == Some(true);
+            let discrete = !s.declarative && s.discrete_telemetry();
             let board = self
                 .telemetry
-                .cached(now, key, fans)
-                .or_else(|| self.core().ok()?.tray_board(fans).ok())
+                .cached(now, key)
+                .or_else(|| self.core().ok()?.tray_board().ok())
                 .unwrap_or_default();
             let gpu = gpu_sample(
-                fans && matches!(board.rpm[1], Some(1..=65534)) && online() == Some(true),
+                discrete && online() == Some(true),
                 openme_ipc::discrete_state,
                 || GpuReader::with_presence_probe(openme_ipc::discrete_awake).read(GpuFields::TRAY),
             );

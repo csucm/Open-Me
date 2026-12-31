@@ -1,6 +1,5 @@
 use super::*;
 use crate::board::ModeEvidence;
-use openrevo_core::driver::nvapi::NativeClockState;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -8,130 +7,32 @@ use std::{
 
 #[derive(Default)]
 struct Fake {
-    reset: Option<ModeEvidence>,
     owner: Cell<Option<tuning::OwnedGpu>>,
     compatible: bool,
+    family_gpu: bool,
     values: RefCell<BTreeMap<u16, u8>>,
     log: RefCell<Vec<(u16, u8)>>,
     fault: Cell<&'static str>,
 }
-#[test]
-fn q64_factory_only_never_changes_tables_or_accepts_drift() {
-    let expected = ModeEvidence([129, 0, 0, 131, 0, 0, 64, 0, 0, 0, 0]);
-    for target in 0..=2 {
-        for changed in 0..=11 {
-            let b = Fake::default();
-            for (i, k) in ModeEvidence::KEYS.into_iter().enumerate() {
-                b.put(k, expected.0[i] ^ u8::from(changed == i));
-            }
-            let result = tuning::factory_only(&b, target, expected, |n| {
-                ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap())).factory_index()
-                    == Some(n)
-            });
-            if changed < 11 {
-                assert!(result.is_err() && b.log.borrow().is_empty());
-            } else {
-                result.unwrap();
-                assert!(b
-                    .log
-                    .borrow()
-                    .iter()
-                    .all(|(k, _)| ModeEvidence::KEYS[..8].contains(k)));
-                assert_eq!(
-                    ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap())).factory_index(),
-                    Some(target)
-                );
-            }
-        }
-    }
-    for (i, flag) in [(6, 65), (7, 8), (7, 128), (8, 4), (9, 128), (10, 64)] {
-        let mut m = expected;
-        m.0[i] = flag;
-        assert!(m.factory_index().is_none());
-    }
+fn transition(b: &Fake, index: usize, table: Option<&[u8; 96]>) -> Checked<()> {
+    let mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap_or(255)));
+    tuning::preset(b, index, mode, table)
 }
-#[test]
-fn q64_factory_profile_failure_distinguishes_rejection_from_uncertain_write() {
-    let initial = ModeEvidence([129, 0, 0, 131, 0, 0, 64, 0, 0, 0, 0]);
-    for failure in ["before", "after", "lost", "none"] {
-        let b = Fake::default();
-        for (k, v) in ModeEvidence::KEYS.into_iter().zip(initial.0) {
-            b.put(k, v);
-        }
-        let checked = RefCell::new(Vec::new());
-        let result = tuning::factory_only(&b, 2, initial, |n| {
-            checked.borrow_mut().push(n);
-            if n == 1 {
-                assert!(b.log.borrow().is_empty());
-                return failure != "before";
-            }
-            if failure == "lost" {
-                b.fault.set("lost");
-            }
-            failure != "after"
-        });
-        if failure == "before" {
-            assert!(result.is_err() && result != Err(MANUAL));
-            assert!(b.log.borrow().is_empty());
-            assert_eq!(*checked.borrow(), [1]);
-        } else {
-            assert_eq!(*checked.borrow(), [1, 2]);
-            assert_eq!(
-                result,
-                if failure == "none" {
-                    Ok(())
-                } else {
-                    Err(MANUAL)
-                }
-            );
-            let log = b.log.borrow();
-            assert_eq!(
-                log.iter().filter(|(k, _)| *k == ADDR_TRIGGER_BYTE).count(),
-                1
-            );
-            assert!(log.iter().all(|(k, _)| ModeEvidence::KEYS[..8].contains(k)));
-        }
-    }
-}
-#[test]
-fn q61_reset_rechecks_every_byte_before_factory_transaction() {
-    let expected = ModeEvidence([0, 16, 16, 0, 0, 0, 64, 0, 0, 0, 0]);
-    for n in 0..3 {
-        for changed in 0..=11 {
-            let b = Fake {
-                reset: Some(expected),
-                ..Default::default()
-            };
-            for (i, k) in ModeEvidence::KEYS.into_iter().enumerate() {
-                b.put(k, expected.0[i] ^ u8::from(i == changed));
-            }
-            let result = tuning::standard(&b, n, None);
-            if changed == 11 {
-                result.unwrap();
-                assert_eq!(
-                    ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap())).projected(true),
-                    Some(n)
-                );
-            } else {
-                assert!(result.is_err() && b.log.borrow().is_empty());
-            }
-        }
-    }
-}
+
 impl Fake {
     fn put(&self, k: u16, n: u8) {
         self.values.borrow_mut().insert(k, n);
     }
 }
 impl Bank for Fake {
-    fn expected_reset(&self) -> Option<ModeEvidence> {
-        self.reset
+    fn mark_factory_load(&self, _table: &[u8; 96]) -> bool {
+        self.fault.get() != "origin-failed"
     }
     fn gpu_ac(&self) -> bool {
         self.authorized() && self.fault.get() != "dc"
     }
     fn gpu_device(&self, id: u64, _: bool) -> bool {
-        self.compatible && id == 42 && self.fault.get() != "gpu-moved"
+        (self.compatible || self.family_gpu) && id == 42 && self.fault.get() != "gpu-moved"
     }
     fn owned_gpu(&self) -> Option<tuning::OwnedGpu> {
         self.owner.get()
@@ -139,7 +40,7 @@ impl Bank for Fake {
     fn track_gpu(&self, v: Option<tuning::OwnedGpu>) {
         self.owner.set(v)
     }
-    fn ram_fan_compat(&self) -> bool {
+    fn firmware_fans(&self) -> bool {
         self.compatible
     }
     fn authorized(&self) -> bool {
@@ -199,8 +100,25 @@ impl Bank for Fake {
             self.put(k, 0);
             return true;
         }
+        if k == ADDR_CUSTOM_MODE && new == 64 {
+            let count = log.iter().filter(|(key, _)| *key == k).count();
+            match self.fault.get() {
+                "always-lock" => {
+                    self.put(k, 65);
+                    return true;
+                }
+                "twice" if count < 3 => {
+                    self.put(k, 65);
+                    return true;
+                }
+                _ => (),
+            }
+        }
         if k == ADDR_TRIGGER_BYTE {
             match self.fault.get() {
+                "twice" | "always-lock" => self.put(ADDR_CUSTOM_MODE, 65),
+                "lost-slot" => self.put(ADDR_CUSTOM_MODE, 255),
+                "invalid-slot" => self.put(ADDR_CUSTOM_MODE, 0),
                 "ambiguous_latch" => {
                     self.put(k, new & !0x20);
                     self.fault.set("");
@@ -219,112 +137,6 @@ impl Bank for Fake {
         }
         self.put(k, new);
         true
-    }
-}
-fn seed() -> (Fake, Plan) {
-    let b = Fake::default();
-    let mut p = Plan::default();
-    for k in 1..=3 {
-        b.put(k, 0);
-        p.byte(&b, k, 1).unwrap();
-    }
-    (b, p)
-}
-#[test]
-fn denied_or_stale_before_first_write() {
-    let (b, p) = seed();
-    for f in ["battery", "lost", "swapped"] {
-        b.fault.set(f);
-        assert!(p.commit(&b).is_err())
-    }
-    b.fault.set("");
-    b.put(2, 7);
-    assert!(p.commit(&b).is_err());
-    assert!(Plan::default().byte(&b, 4, 1).is_err());
-    assert!(b.log.borrow().is_empty())
-}
-#[test]
-fn write_error_and_missing_ack_restore_only_owned_bytes_in_reverse() {
-    for f in ["write", "ambiguous", "silent"] {
-        let (b, p) = seed();
-        b.fault.set(f);
-        assert_eq!(p.commit(&b), Err(RESTORED));
-        assert!(p.matches(&b, 0));
-        let log = b.log.borrow();
-        assert_eq!(&log[log.len() - 2..], &[(2, 0), (1, 0)]);
-        assert_eq!(log.len(), if f == "ambiguous" { 6 } else { 5 });
-    }
-}
-#[test]
-fn lost_authority_or_external_change_stops_compensation() {
-    for f in ["tampered", "mismatch", "disconnect"] {
-        let (b, p) = seed();
-        b.fault.set(f);
-        assert_eq!(p.commit(&b), Err(MANUAL));
-        assert_eq!(b.log.borrow().len(), if f == "disconnect" { 1 } else { 3 });
-        if f == "tampered" {
-            assert_eq!(b.read(1), Some(77))
-        }
-    }
-}
-#[test]
-fn tongfang_mode_preserves_logo_usb_and_clears_force() {
-    for (index, mode, trig, quiet, clamp) in [
-        (0, 0, 0x38, 1, 0xe0),
-        (1, 0, 0x30, 0, 0x40),
-        (2, 16, 0x30, 0, 0x50),
-    ] {
-        let b = Fake::default();
-        for k in [
-            ADDR_AP_OEM_BYTE,
-            ADDR_CUSTOM_MODE,
-            ADDR_FAN_ISOLATED,
-            ADDR_AC_RECOVERY,
-            ADDR_CAMERA_CUTOFF,
-            ADDR_MODE_INDEX,
-            ADDR_TRIGGER_BYTE,
-            ADDR_FAN_BOOST_CLAMP,
-            ADDR_FAN_RAMP_RATE,
-            ADDR_TURBO_TRIGGER_1115,
-        ] {
-            b.put(k, 0xfe)
-        }
-        b.put(ADDR_MODE_INDEX, 0xe1);
-        let mut p = Plan::default();
-        p.mode(&b, index, false).unwrap();
-        p.commit(&b).unwrap();
-        assert_eq!(b.read(ADDR_MODE_INDEX), Some(0xe1 | mode));
-        assert_eq!(
-            b.read(ADDR_FAN_BOOST_CLAMP).unwrap() & (0xb0 | FAN_BOOST_CLAMP_BIT),
-            clamp
-        );
-        assert_eq!(b.read(ADDR_TRIGGER_BYTE), Some(trig | 0x80));
-        assert_eq!(b.read(ADDR_TURBO_TRIGGER_1115), Some(quiet));
-        assert_eq!(b.read(ADDR_AP_OEM_BYTE), Some(255));
-        assert_eq!(b.read(ADDR_FAN_RAMP_RATE), Some(0x83));
-        assert!(b.log.borrow().iter().all(|(k, _)| ![
-            ADDR_CUSTOM_PL1,
-            ADDR_CUSTOM_PL2,
-            ADDR_CUSTOM_PL4,
-            ADDR_CUSTOM_TCC,
-            ADDR_DB_FLAG1,
-            ADDR_DB_WATTS1,
-            ADDR_DB_CTRL1
-        ]
-        .contains(k)
-            && !(3840..3936).contains(k)));
-        for fault in ["latch", "shared"] {
-            b.put(ADDR_TRIGGER_BYTE, 0x90);
-            b.fault.set(fault);
-            let mut p = Plan::default();
-            p.mode(&b, index, false).unwrap();
-            if fault == "latch" {
-                p.commit(&b).unwrap();
-                assert_eq!(b.read(ADDR_TRIGGER_BYTE), Some((trig | 0x80) & !0x20));
-            } else {
-                assert_eq!(p.commit(&b), Err(MANUAL));
-            }
-        }
     }
 }
 fn rgb_board(raw: [u8; 6]) -> Fake {
@@ -503,122 +315,9 @@ fn thermal_factory_and_enabled_round_trip_without_fallback() {
     assert_eq!(Thermal::Offset(100).decode(128), Ok(Some(100)));
 }
 #[test]
-fn full_and_wide_checked_vectors_reject_bad_flags_limits_and_units() {
-    for (floor, base, cap, off) in [(115, 115, 135, 0), (50, 90, 110, 40)] {
-        let b = Fake::default();
-        for (k, x) in [
-            (ADDR_DB_FLAG1, 255),
-            (ADDR_DB_CTRL1, 0x85),
-            (ADDR_TGP_OFFSET, 0),
-            (ADDR_DB_WATTS1, 0),
-        ] {
-            b.put(k, x)
-        }
-        let mut p = Plan::default();
-        let caps = Graphics {
-            floor,
-            base: 115,
-            db: 25,
-        };
-        let g = Gpu {
-            base,
-            boost: Some(20),
-            turbo: false,
-            core: 0,
-            memory: 0,
-        };
-        assert_eq!(p.graphics(&b, caps, g), Ok(cap));
-        p.commit(&b).unwrap();
-        assert_eq!(b.read(ADDR_DB_CTRL1), Some(0x87));
-        assert_eq!(b.read(ADDR_TGP_OFFSET), Some(off));
-        assert_eq!(b.read(ADDR_DB_WATTS1), Some(20));
-        let mut p = Plan::default();
-        assert_eq!(
-            p.graphics(&b, caps, Gpu { boost: None, ..g }),
-            Ok(base.into())
-        );
-        p.commit(&b).unwrap();
-        assert_eq!(b.read(ADDR_DB_CTRL1), Some(0x85));
-        assert_eq!(b.read(ADDR_DB_WATTS1), Some(0));
-        for bad in [
-            Gpu { base: 0, ..g },
-            Gpu {
-                boost: Some(1),
-                ..g
-            },
-            Gpu {
-                boost: Some(30),
-                ..g
-            },
-        ] {
-            assert!(Plan::default().graphics(&b, caps, bad).is_err())
-        }
-        b.put(ADDR_DB_FLAG1, 0);
-        assert!(Plan::default().graphics(&b, caps, g).is_err());
-    }
-}
-struct Clock {
-    value: Cell<(i32, i32)>,
-    editable: bool,
-    calls: Cell<usize>,
-    sleep: bool,
-}
-impl optional::Clocks for Clock {
-    fn active(&self) -> bool {
-        !self.sleep
-    }
-    fn state(&self) -> Option<NativeClockState> {
-        assert!(!self.sleep);
-        let (core_mhz, memory_mhz) = self.value.get();
-        Some(NativeClockState {
-            core_mhz,
-            memory_mhz,
-            core_min_mhz: 0,
-            core_max_mhz: 100,
-            memory_min_mhz: 0,
-            memory_max_mhz: 500,
-            core_editable: self.editable,
-            memory_editable: self.editable,
-        })
-    }
-    fn set(&self, p: (i32, i32)) -> bool {
-        assert!(!self.sleep);
-        self.calls.set(self.calls.get() + 1);
-        if p.1 == 200 {
-            return false;
-        }
-        self.value.set(p);
-        true
-    }
-}
-#[test]
-fn sleeping_or_locked_offsets_do_not_undo_confirmed_power() {
-    let (b, p) = seed();
-    p.commit(&b).unwrap();
-    let mut c = Clock {
-        sleep: true,
-        editable: true,
-        value: Cell::new((0, 0)),
-        calls: Cell::new(0),
-    };
-    assert!(optional::adjust(&c, (50, 100)).is_err());
-    c.sleep = false;
-    c.editable = false;
-    assert!(optional::adjust(&c, (50, 100)).is_err());
-    c.editable = true;
-    assert!(optional::adjust(&c, (101, 100)).is_err());
-    assert_eq!(c.calls.get(), 0);
-    assert!(optional::adjust(&c, (50, 200)).is_err());
-    assert_eq!(c.value.get(), (0, 0));
-    assert!(optional::adjust(&c, (50, 100)).is_ok());
-    assert_eq!(c.value.get(), (50, 100));
-    assert!(p.matches(&b, 3))
-}
-#[test]
 fn overlay_failure_compensates_original_guid_independently() {
     thread_local! {static GUID:Cell<u128>=const{Cell::new(42)}}
-    let (b, p) = seed();
-    p.commit(&b).unwrap();
+    let b = Fake::default();
     let msg = overlay(
         &b,
         (
@@ -632,102 +331,17 @@ fn overlay_failure_compensates_original_guid_independently() {
     );
     assert!(msg.contains("已恢复"));
     assert_eq!(GUID.get(), 42);
-    assert!(p.matches(&b, 3));
     let msg = overlay(&b, (|| None, |_| panic!()), 2);
     assert!(msg.contains("未联动"));
 }
 
 #[test]
-fn custom_transaction_checks_cpu_fans_tcc_and_db_as_one_snapshot() {
-    let b = Fake::default();
-    for k in [
-        ADDR_AP_OEM_BYTE,
-        ADDR_CUSTOM_MODE,
-        ADDR_FAN_ISOLATED,
-        ADDR_AC_RECOVERY,
-        ADDR_CAMERA_CUTOFF,
-        ADDR_MODE_INDEX,
-        ADDR_TRIGGER_BYTE,
-        ADDR_FAN_BOOST_CLAMP,
-        ADDR_TURBO_TRIGGER_1115,
-        ADDR_FAN_RAMP_RATE,
-    ] {
-        b.put(k, 0)
-    }
-    for (k, v) in [
-        (ADDR_CUSTOM_PL1, 40),
-        (ADDR_CUSTOM_PL2, 55),
-        (ADDR_CUSTOM_PL4, 90),
-        (ADDR_TURBO_TCC, 5),
-        (ADDR_CUSTOM_TCC, 5),
-        (ADDR_DB_FLAG1, 255),
-        (ADDR_DB_CTRL1, 5),
-        (ADDR_TGP_OFFSET, 0),
-        (ADDR_DB_WATTS1, 0),
-    ] {
-        b.put(k, v)
-    }
-    let cpu = Cpu {
-        pl: [50, 65, 105],
-        temperature: Some(95),
-        smooth: true,
-        step_ms: 500,
-    };
-    let gpu = Gpu {
-        base: 115,
-        boost: Some(25),
-        turbo: true,
-        core: 0,
-        memory: 0,
-    };
-    let mut fans = [0; 96];
-    fans[47] = 200;
-    fans[95] = 200;
-    for i in 0..96 {
-        b.put(3840 + i, 0)
-    }
-    let t = Tune {
-        cpu,
-        gpu: Some(gpu),
-        fans: &fans,
-        dual: true,
-    };
-    assert!(Plan::default().cpu(&b, cpu, None, false).is_err());
-    let mut p = Plan::default();
-    p.cpu(&b, cpu, Some(Thermal::Offset(105)), false).unwrap();
-    p.fans(&b, t).unwrap();
-    assert_eq!(
-        p.graphics(
-            &b,
-            Graphics {
-                floor: 115,
-                base: 115,
-                db: 25
-            },
-            gpu
-        ),
-        Ok(140)
-    );
-    p.mode(&b, 3, true).unwrap();
-    p.commit(&b).unwrap();
-    assert_eq!(b.log.borrow()[0], (ADDR_AP_OEM_BYTE, 1));
-    assert_eq!(b.read(ADDR_CUSTOM_TCC), Some(138));
-    assert_eq!(b.read(ADDR_DB_WATTS1), Some(25));
-    assert_eq!(b.read(ADDR_FAN_BOOST_CLAMP), Some(16));
-    assert_eq!(b.read(3935), Some(200));
-}
-
-#[test]
 fn office_pulses_can_clear_once_but_never_assert_other_bits() {
-    let b = Fake::default();
+    let b = preset_bank(ModeEvidence([1, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0]));
     b.fault.set("office_clear");
-    let mut plan = Plan::default();
-    for (k, v) in [(ADDR_TRIGGER_BYTE, 0x28), (ADDR_TURBO_TRIGGER_1115, 1)] {
-        b.put(k, 0);
-        plan.byte(&b, k, v).unwrap();
-    }
-    plan.commit(&b).unwrap();
-    assert_eq!(b.log.borrow().len(), 2);
+    transition(&b, 0, None).unwrap();
+    assert_eq!(b.read(1895), Some(0));
+    assert_eq!(b.read(1115), Some(0));
     assert!(!observed(ADDR_TURBO_TRIGGER_1115, 0, 1));
     assert!(!observed(ADDR_TURBO_TRIGGER_1115, 1, 2));
     assert!(!observed(ADDR_TRIGGER_BYTE, 0x20, 8));
@@ -754,11 +368,13 @@ fn q40_fixture(pl: [u8; 3]) -> (Fake, tuning::Evidence, Cpu) {
         b,
         tuning::Evidence {
             mode,
-            limits,
+            limits: limits[..7].try_into().unwrap(),
+            office_balance: [0; 6],
+            turbo_tcc: Some(limits[7]),
             power: 1,
-            fans: [0; 96],
+            fans: Some([0; 96]),
             device: None,
-            gpu: [0; 4],
+            gpu: Some([0; 4]),
         },
         Cpu {
             pl: [60, 80, 120],
@@ -774,7 +390,7 @@ fn q41_fixture(image: [u8; 4]) -> (Fake, tuning::Evidence, Cpu) {
     let (mut b, mut e, cpu) = q40_fixture([40, 60, 100]);
     b.compatible = true;
     e.device = Some(42);
-    e.gpu = image;
+    e.gpu = Some(image);
     for (i, v) in image.into_iter().enumerate() {
         b.put(1859 + i as u16, v)
     }
@@ -805,7 +421,7 @@ fn mode_white_custom_and_all_factory_exits_preserve_neighbor_bits() {
         let writes = b.log.borrow().len();
         tuning::indicators(&b, true);
         assert_eq!(b.log.borrow().len(), writes);
-        tuning::standard(&b, mode, None).unwrap();
+        transition(&b, mode, None).unwrap();
         assert_eq!([1830, 1831].map(|k| b.read(k).unwrap()), [0x39, 0x8d]);
     }
 }
@@ -877,12 +493,19 @@ fn q47_custom_never_writes_factory_cpu_limits_or_temperature() {
             [ADDR_CUSTOM_PL1, ADDR_CUSTOM_PL2, ADDR_CUSTOM_PL4].map(|k| b.read(k).unwrap()),
             [60, 80, 120]
         );
-        tuning::standard(&b, mode, None).unwrap();
+        transition(&b, mode, None).unwrap();
         assert_eq!(b.read(ADDR_CUSTOM_MODE), Some(64));
         assert_eq!(factory.map(|k| b.read(k).unwrap()), original);
         assert!(!b.log.borrow().iter().any(|(k, _)| factory.contains(k)));
         assert!(b.owner.get().is_none());
-        assert_eq!(image(&b), if mode == 0 { [5, 0, 255, 0] } else { e.gpu });
+        assert_eq!(
+            image(&b),
+            if mode == 0 {
+                [5, 0, 255, 0]
+            } else {
+                e.gpu.unwrap()
+            }
+        );
     }
 }
 #[test]
@@ -901,14 +524,13 @@ fn check_unlatched_gpu(initial: [u8; 4]) {
         let (b, e, mut cpu) = q41_fixture(initial);
         cpu.pl = [108, 140, 175];
         cpu.step_ms = 500;
-        let curve = gm6_curve();
-        let factory = crate::board::fans::defaults();
+        let curve = dual_fixture();
         tuning::apply(
             &b,
             e,
             cpu,
             Some(&curve),
-            Some(&factory[2]),
+            None,
             CpuThermal::Target(95),
             Some(Thermal::Offset(100)),
             power,
@@ -932,7 +554,7 @@ fn check_unlatched_gpu(initial: [u8; 4]) {
             .collect();
         assert_eq!(writes.first(), Some(&(ADDR_DB_CTRL1, 5)));
         assert_eq!(writes.contains(&(ADDR_DB_FLAG1, 255)), initial[2] == 0);
-        tuning::standard(&b, mode, None).unwrap();
+        transition(&b, mode, None).unwrap();
         assert_eq!(image(&b), [5, 0, 255, 0]);
         assert!(!b.log.borrow().iter().any(|&(k, v)| k == 1860
             || (k == 1861 && v != 255)
@@ -950,7 +572,7 @@ fn q51_unrecognized_and_changed_preimages_fail_before_writes() {
         [1, 0, 255, 0],
         [4, 0, 255, 0],
         [128, 0, 255, 0],
-        [2, 0, 255, 24],
+        [2, 0, 255, 4],
         [2, 1, 255, 25],
         [2, 0, 0, 25],
         [3, 0, 255, 25],
@@ -1034,8 +656,8 @@ fn q41_fixed_power_and_exit_preserve_forced_cooling() {
             b.read(1873),
             Some(if gpu == GpuPower::Super { 80 } else { 64 })
         );
-        tuning::standard(&b, 1, None).unwrap();
-        assert_eq!(image(&b), e.gpu);
+        transition(&b, 1, None).unwrap();
+        assert_eq!(Some(image(&b)), e.gpu);
         assert_eq!(b.read(1873), Some(64));
         assert!(b.owner.get().is_none());
         assert!(!b.log.borrow().iter().any(|&(k, _)| k == 1860));
@@ -1113,7 +735,7 @@ fn q41_dc_balances_even_when_external_change_blocks_db_release() {
     .unwrap();
     b.put(1862, 11);
     b.fault.set("dc");
-    assert!(tuning::standard(&b, 1, None).is_err());
+    assert!(transition(&b, 1, None).is_err());
     assert_eq!(image(&b), [7, 0, 255, 11]);
     assert_eq!(b.read(1798), Some(64));
     assert_eq!(b.read(1873), Some(64));
@@ -1143,7 +765,7 @@ fn q41_uncertain_exchange_stops_chain_and_unplug_exits_without_replay() {
         assert_eq!(b.log.borrow().last(), Some(&(1873, 64)));
         assert!(!b.log.borrow().iter().any(|&(k, _)| k == 1895));
         b.fault.set("dc");
-        tuning::standard(&b, 1, None).unwrap();
+        transition(&b, 1, None).unwrap();
         assert_eq!(image(&b), [5, 0, 255, 0]);
         assert_eq!(b.read(1873), Some(64));
         assert!(b.owner.get().is_none());
@@ -1153,7 +775,7 @@ fn q41_uncertain_exchange_stops_chain_and_unplug_exits_without_replay() {
 #[test]
 fn q40_seed_order_keep_cold_ram_and_trigger() {
     for (pl, expected) in [
-        ([0; 3], vec![1923, 1924, 1925, 1923, 1924, 1925]),
+        ([0; 3], vec![1925, 1924, 1923, 1923, 1924, 1925]),
         ([20, 30, 60], vec![1925, 1924, 1923]),
     ] {
         let (b, e, cpu) = q40_fixture(pl);
@@ -1195,11 +817,15 @@ fn q40_preflight_fails_closed() {
                 e.mode.0[1] = 0;
                 b.put(1873, 0);
             }
-            2 => b.put(3890, 9),
+            2 => b.put(1959, 9),
             3 => {
                 b.values.borrow_mut().remove(&1989);
             }
             4 => b.put(1895, 8),
+            5 => {
+                e.limits[3] |= 128;
+                b.put(1926, e.limits[3]);
+            }
             _ => (),
         }
         let enc = (i != 5).then_some(Thermal::Offset(100));
@@ -1220,6 +846,77 @@ fn q40_preflight_fails_closed() {
     }
 }
 #[test]
+fn r31_custom_fan_tail_and_byte_exact_factory_restore() {
+    let points = crate::commands::curve([10, 20, 30, 40, 50, 60, 80, 100]);
+    let custom = crate::session::dual_curve(&points, &points).unwrap();
+    assert_eq!(&custom[93..], &[200; 3]);
+    assert_eq!(&custom[45..48], &[171, 200, 200]);
+    for tail in [[180; 3], [200; 3], [175, 185, 195]] {
+        let (b, mut e, cpu) = q40_fixture([50, 60, 100]);
+        let mut original = dual_fixture();
+        for row in original.chunks_exact_mut(48) {
+            for v in &mut row[32..] {
+                *v = (*v).min(160);
+            }
+        }
+        original[93..].copy_from_slice(&tail);
+        assert!(crate::board::factory_shape(&original));
+        for (i, &v) in original.iter().enumerate() {
+            b.put(3840 + i as u16, v);
+        }
+        e.fans = Some(original);
+        e.mode.0[8] = 4;
+        b.put(1990, 4);
+        tuning::apply(
+            &b,
+            e,
+            cpu,
+            Some(&custom),
+            Some(&original),
+            CpuThermal::Keep,
+            None,
+            GpuPower::Keep,
+        )
+        .unwrap();
+        assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(custom[i])));
+        transition(&b, 1, Some(&original)).unwrap();
+        assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(original[i])));
+        assert!(!b.log.borrow().contains(&(3935, 0)));
+    }
+}
+
+#[test]
+fn r31_fan_zero_control_is_never_a_target_or_reversible_preimage() {
+    let (b, mut e, cpu) = q40_fixture([50, 60, 100]);
+    let points = crate::commands::curve([10, 20, 30, 40, 50, 60, 80, 100]);
+    let curve = crate::session::dual_curve(&points, &points).unwrap();
+    b.put(3935, 180);
+    b.put(1990, 4);
+    e.mode.0[8] = 4;
+    let mut original = [0; 96];
+    original[95] = 180;
+    e.fans = Some(original);
+    let mut invalid = curve;
+    invalid[95] = 0;
+    assert!(tuning::apply(
+        &b,
+        e,
+        cpu,
+        Some(&invalid),
+        Some(&original),
+        CpuThermal::Keep,
+        None,
+        GpuPower::Keep
+    )
+    .is_err());
+    assert!(!b
+        .log
+        .borrow()
+        .iter()
+        .any(|(k, _)| matches!(*k, 1990 | 3840..=3935)));
+}
+
+#[test]
 fn q40_target_factory_curve_and_restore() {
     for index in 0..3 {
         let (b, mut e, mut cpu) = q40_fixture([50, 60, 100]);
@@ -1236,8 +933,8 @@ fn q40_target_factory_curve_and_restore() {
             &b,
             e,
             cpu,
-            Some(&[7; 96]),
-            Some(&[8; 96]),
+            Some(&dual_fixture()),
+            Some(&dual_fixture()),
             thermal,
             Some(Thermal::Offset(100)),
             openme_protocol::GpuPower::Keep,
@@ -1245,11 +942,12 @@ fn q40_target_factory_curve_and_restore() {
         .unwrap();
         assert_eq!(b.read(1926), Some([148, 128, 10][index]));
         assert_eq!(b.read(1927), Some(255));
-        let target = [index as u8 + 10; 96];
-        tuning::standard(&b, index, Some(&target)).unwrap();
-        assert!((3840..3936).all(|k| b.read(k) == Some(target[0])));
+        let mut target = dual_fixture();
+        target[33] = 10 + index as u8;
+        transition(&b, index, Some(&target)).unwrap();
+        assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(target[i])));
         assert_eq!(b.read(1989), Some(8));
-        assert_eq!(b.read(1927), Some(0x83));
+        assert_eq!(b.read(1927), Some(if index == 2 { 0 } else { 0x83 }));
         assert_eq!(b.read(1830), Some(0));
         assert_eq!(b.read(1831), Some(0));
         assert_eq!(
@@ -1262,14 +960,14 @@ fn q40_target_factory_curve_and_restore() {
             [0, 4, 0, 4]
         );
         b.log.borrow_mut().clear();
-        tuning::standard(&b, 1, None).unwrap();
+        transition(&b, 1, None).unwrap();
         assert!(!b
             .log
             .borrow()
             .iter()
             .any(|e| matches!(e.0, 1990 | 3840..=3935)));
         b.values.borrow_mut().remove(&1989);
-        assert!(tuning::standard(&b, 2, None).is_err());
+        assert!(transition(&b, 2, None).is_err());
     }
 }
 
@@ -1354,7 +1052,7 @@ fn q40_guard_restores_override_before_keep_and_preserves_unrelated_bits() {
         e,
         cpu,
         None,
-        Some(&[9; 96]),
+        Some(&dual_fixture()),
         CpuThermal::Keep,
         None,
         openme_protocol::GpuPower::Keep,
@@ -1364,10 +1062,10 @@ fn q40_guard_restores_override_before_keep_and_preserves_unrelated_bits() {
     assert_eq!(b.read(1873), Some(0x50));
     assert_eq!(b.read(1989), Some(8));
     assert_eq!(b.read(1990), Some(4));
-    assert!((3840..3936).all(|k| b.read(k) == Some(9)));
+    assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(dual_fixture()[i])));
 }
 
-fn gm6_curve() -> [u8; 96] {
+fn dual_fixture() -> [u8; 96] {
     let mut t = [0; 96];
     for row in t.chunks_exact_mut(48) {
         for i in 1..16 {
@@ -1381,45 +1079,78 @@ fn gm6_curve() -> [u8; 96] {
 }
 
 #[test]
-fn q50_mixed_wake_image_requires_fresh_turbo_before_custom() {
-    use crate::board::{fans, ModeEvidence};
-    let (mut b, mut e, cpu) = q40_fixture([0; 3]);
-    b.compatible = true;
-    let image = ModeEvidence([0, 160, 16, 0, 0, 0, 65, 0, 0, 128, 64]);
-    assert!(image.mixed_custom() && !image.classic_turbo() && image.startup(true).is_none());
-    for (key, v) in ModeEvidence::KEYS.into_iter().zip(image.0) {
-        b.put(key, v);
+fn r33_jiguang_cold_custom_applies_ranged_power_with_or_without_a_curve() {
+    let curve = dual_fixture();
+    for fans in [None, Some(&curve)] {
+        let (b, mut e, cpu) = q41_fixture([0; 4]);
+        e.mode = ModeEvidence([1, 16, 16, 0, 16, 0, 64, 0, 0, 8, 128]);
+        e.office_balance = [45, 45, 145, 75, 85, 145];
+        e.limits = [0, 0, 0, 0, 145, 155, 145];
+        e.turbo_tcc = Some(5);
+        for (k, v) in ModeEvidence::KEYS.into_iter().zip(e.mode.0) {
+            b.put(k, v);
+        }
+        for (k, v) in [1923, 1924, 1925, 1926, 1959, 1960, 1961]
+            .into_iter()
+            .zip(e.limits)
+        {
+            b.put(k, v);
+        }
+        b.put(2010, 5);
+        let gpu = GpuPower::Ranged {
+            floor: 50,
+            maximum: 100,
+            allowance: 15,
+            base: 100,
+            boost: 15,
+            super_perf: false,
+        };
+        let apply = || {
+            tuning::apply(
+                &b,
+                e,
+                cpu,
+                fans,
+                None,
+                CpuThermal::Factory,
+                Some(Thermal::Offset(100)),
+                gpu,
+            )
+        };
+        for fault in ["gpu-moved", "dc"] {
+            b.fault.set(fault);
+            assert!(matches!(apply(), Err(TuningFailure::Rejected(_))));
+            assert!(b.log.borrow().is_empty());
+        }
+        b.fault.set("");
+        apply().unwrap();
+        assert_eq!(b.read(1798), Some(65));
+        assert_eq!(image(&b), [7, 50, 255, 15]);
+        assert_eq!(
+            [1959, 1960, 1961].map(|k| b.read(k).unwrap()),
+            [145, 155, 145]
+        );
+        assert!(b.log.borrow().contains(&(1925, 175)));
+        assert_eq!(b.read(1990), Some(if fans.is_some() { 4 } else { 0 }));
+        assert_eq!(
+            b.log
+                .borrow()
+                .iter()
+                .any(|(k, _)| matches!(*k, 3840..=3935)),
+            fans.is_some()
+        );
+        assert!(b
+            .log
+            .borrow()
+            .iter()
+            .all(|(k, _)| !matches!(*k, 1959..=1961)));
     }
-    tuning::standard(&b, 2, None).unwrap();
-    e.mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
-    assert!(e.mode.classic_turbo());
-    let curve = gm6_curve();
-    tuning::apply(
-        &b,
-        e,
-        cpu,
-        Some(&curve),
-        Some(&fans::defaults()[2]),
-        CpuThermal::Keep,
-        Some(Thermal::Offset(100)),
-        openme_protocol::GpuPower::Keep,
-    )
-    .unwrap();
-    assert_eq!(
-        ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap())).startup(true),
-        Some(3)
-    );
-    assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(curve[i])));
 }
 
 #[test]
-fn q40_gm6_cold_apply_then_restore_all_modes() {
+fn v71_firmware_bank_cold_apply_then_restore_all_modes() {
     use crate::board::{fans, ModeEvidence};
-    let defaults = fans::defaults();
-    assert_eq!(&defaults[0][93..], &[110, 110, 160]);
-    assert_eq!(&defaults[1][93..], &[160; 3]);
-    assert_eq!(&defaults[2][93..], &[180; 3]);
-    let curve = gm6_curve();
+    let curve = dual_fixture();
     assert_eq!(&curve[93..], &[200; 3]);
     for ap in [0, 128] {
         let (mut b, mut e, cpu) = q40_fixture([0; 3]);
@@ -1428,8 +1159,8 @@ fn q40_gm6_cold_apply_then_restore_all_modes() {
         for (key, v) in ModeEvidence::KEYS.into_iter().zip(e.mode.0) {
             b.put(key, v);
         }
-        assert!(fans::ready(e.mode, &e.fans));
-        tuning::standard(&b, 2, None).unwrap();
+        assert!(fans::ready(e.mode, e.fans.as_ref().unwrap()));
+        transition(&b, 2, None).unwrap();
         assert!(!b
             .log
             .borrow()
@@ -1442,7 +1173,7 @@ fn q40_gm6_cold_apply_then_restore_all_modes() {
             e,
             cpu,
             Some(&curve),
-            Some(&defaults[2]),
+            None,
             CpuThermal::Keep,
             Some(Thermal::Offset(100)),
             openme_protocol::GpuPower::Keep,
@@ -1450,6 +1181,12 @@ fn q40_gm6_cold_apply_then_restore_all_modes() {
         .unwrap();
         let writes = b.log.borrow().clone();
         let commit = writes.iter().position(|v| *v == (1990, 4)).unwrap();
+        let slot = writes.iter().position(|v| *v == (1798, 65)).unwrap();
+        let pulse = writes[..slot]
+            .iter()
+            .rposition(|v| v.0 == ADDR_TRIGGER_BYTE)
+            .unwrap();
+        assert!(writes[..pulse].iter().any(|v| v.0 == ADDR_CUSTOM_PL1) && slot < commit);
         assert!(writes
             .iter()
             .enumerate()
@@ -1461,26 +1198,47 @@ fn q40_gm6_cold_apply_then_restore_all_modes() {
             &curve
         ));
         assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(curve[i])));
+        e.mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+        e.limits[..3].copy_from_slice(&[60, 80, 120]);
+        e.fans = Some(curve);
+        b.log.borrow_mut().clear();
+        tuning::apply(
+            &b,
+            e,
+            cpu,
+            Some(&curve),
+            None,
+            CpuThermal::Keep,
+            None,
+            GpuPower::Keep,
+        )
+        .unwrap();
+        assert!(!b.log.borrow().iter().any(|v| v.0 == ADDR_CUSTOM_MODE));
         for n in [1, 0, 2] {
-            tuning::standard(&b, n, None).unwrap();
+            b.log.borrow_mut().clear();
+            transition(&b, n, None).unwrap();
+            assert!(!b
+                .log
+                .borrow()
+                .iter()
+                .any(|(k, _)| matches!(*k, 1990 | 3840..=3935)));
             assert_eq!(b.read(1989), Some(0));
             assert_eq!(b.read(1990), Some(4));
-            assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(defaults[n][i])));
+            assert!((0..96).all(|i| b.read(3840 + i as u16) == Some(curve[i])));
         }
     }
 }
 
 #[test]
-fn q40_gm6_reject_drift_boost_or_partial_image_and_stop_on_fault() {
-    let defaults = crate::board::fans::defaults();
+fn v71_firmware_bank_reject_drift_boost_or_partial_image_and_stop_on_fault() {
     for scenario in 0..6 {
         let (mut b, mut e, cpu) = q40_fixture([40, 60, 100]);
         b.compatible = scenario != 0;
-        let mut curve = gm6_curve();
+        let mut curve = dual_fixture();
         match scenario {
             0 => (),
             1 => {
-                e.fans[2] = 33;
+                e.fans.as_mut().unwrap()[2] = 33;
                 b.put(3842, 33);
             }
             2 => {
@@ -1498,7 +1256,7 @@ fn q40_gm6_reject_drift_boost_or_partial_image_and_stop_on_fault() {
             e,
             cpu,
             Some(&curve),
-            Some(&defaults[2]),
+            None,
             CpuThermal::Keep,
             None,
             openme_protocol::GpuPower::Keep,
@@ -1520,6 +1278,69 @@ fn q40_gm6_reject_drift_boost_or_partial_image_and_stop_on_fault() {
     }
 }
 
+const S009: ModeEvidence = ModeEvidence([1, 16, 0, 0, 0, 0, 255, 32, 4, 0, 136]);
+const S010: ModeEvidence = ModeEvidence([1, 0, 0, 0, 0, 0, 65, 0, 4, 0, 8]);
+
+fn preset_bank(image: ModeEvidence) -> Fake {
+    let b = Fake::default();
+    for (k, v) in ModeEvidence::KEYS.into_iter().zip(image.0) {
+        b.put(k, v);
+    }
+    b
+}
+
+#[test]
+fn v71_presets_preserve_shared_bits_and_never_write_absent_slot() {
+    for mut m in [
+        S009,
+        S010,
+        ModeEvidence([4, 0, 0, 0, 0, 0, 64, 0, 0, 8, 128]),
+    ] {
+        m.0[1] |= 0x43;
+        m.0[2] |= 0xe1;
+        m.0[4] = 0x97;
+        for n in 0..3 {
+            let bank = preset_bank(m);
+            tuning::preset(&bank, n, m, None).unwrap();
+            let post = ModeEvidence(ModeEvidence::KEYS.map(|k| bank.read(k).unwrap()));
+            assert_eq!(post.startup(true), Some(n));
+            assert_eq!(post.0[1] & 0x4f, 0x43);
+            assert_eq!(post.0[2] & 0xe1, 0xe1);
+            assert_eq!(post.0[4] & !0x28, 0x97);
+            assert_eq!(post.0[3], if n == 2 { 0 } else { 0x83 });
+            assert_eq!(post.0[7], m.0[7]);
+            let log = bank.log.borrow();
+            if !m.custom_slot() {
+                assert!(!log.iter().any(|v| v.0 == 1798));
+                assert_eq!(post.0[6], 255);
+            }
+            if m.0[6] == 65 {
+                assert!(
+                    log.iter().position(|v| v.0 == 1895).unwrap()
+                        < log.iter().position(|v| v.0 == 1798).unwrap()
+                );
+            }
+        }
+    }
+}
+#[test]
+fn v71_unknown_drift_and_supply_loss_fail_before_writes() {
+    for i in [0, 1, 2, 4, 7, 8] {
+        let mut bad = S010;
+        bad.0[i] = 255;
+        let b = preset_bank(bad);
+        assert!(tuning::preset(&b, 0, bad, None).is_err());
+        assert!(b.log.borrow().is_empty());
+    }
+    let b = preset_bank(S010);
+    b.put(1873, 16);
+    assert!(tuning::preset(&b, 1, S010, None).is_err());
+    assert!(b.log.borrow().is_empty());
+    b.fault.set("battery");
+    assert!(transition(&b, 2, None).is_err());
+    assert!(b.log.borrow().is_empty());
+}
+
 #[test]
 fn q74c_preset_without_factory_tables_never_touches_ram_or_gpu() {
     for latch in [0, 4] {
@@ -1529,7 +1350,7 @@ fn q74c_preset_without_factory_tables_never_touches_ram_or_gpu() {
             for (k, v) in ModeEvidence::KEYS.into_iter().zip(m.0) {
                 b.put(k, v);
             }
-            tuning::family_preset(&b, n, m, None).unwrap();
+            tuning::preset(&b, n, m, None).unwrap();
             assert_eq!(
                 ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap())).startup(true),
                 Some(n)
@@ -1547,7 +1368,7 @@ fn q74c_preset_without_factory_tables_never_touches_ram_or_gpu() {
         let b = Fake::default();
         let mut m = ModeEvidence([129, 0x10, 16, 131, 0, 0, 64, 8, 0, 0, 0]);
         if i == 11 {
-            m.0[1] = 0xa0;
+            m.0[1] = 0x30;
         }
         if i == 12 {
             m.0[6] = 65;
@@ -1560,8 +1381,12 @@ fn q74c_preset_without_factory_tables_never_touches_ram_or_gpu() {
         for (j, k) in ModeEvidence::KEYS.into_iter().enumerate() {
             b.put(k, m.0[j] ^ u8::from(j == i));
         }
-        assert!(tuning::family_preset(&b, 1, m, None).is_err());
-        assert!(b.log.borrow().is_empty());
+        assert!(tuning::preset(&b, 1, m, None).is_err());
+        if i == 12 {
+            assert_eq!(b.log.borrow().last(), Some(&(1873, 0x50)));
+        } else {
+            assert!(b.log.borrow().is_empty());
+        }
     }
 }
 #[test]
@@ -1582,7 +1407,7 @@ fn q74c_cpu_keep_factory_returns_to_all_three_presets() {
         let read = || ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
         assert_eq!(read().startup(true), Some(3));
         assert_eq!(&read().0[9..], &[0x80, 0x40]);
-        tuning::family_preset(&b, n, read(), None).unwrap();
+        tuning::preset(&b, n, read(), None).unwrap();
         assert_eq!(read().startup(true), Some(n));
         assert_eq!(&read().0[9..], &[0, 0]);
         assert!(b
@@ -1622,4 +1447,305 @@ fn q74c_white_requires_support_preserves_bits_and_verifies_trigger() {
         b.fault.set(fault);
         assert!(rgb::white(&b, 0, 2).is_err());
     }
+}
+
+#[test]
+fn r29_cpu_seed_uses_safe_custom_peak_without_touching_factory_or_fan_ram() {
+    for (thermal, request, source, final_tcc) in [
+        (None, CpuThermal::Keep, 0, 10),
+        (Some(Thermal::Literal), CpuThermal::Target(90), 95, 218),
+        (Some(Thermal::Literal), CpuThermal::Factory, 95, 95),
+        (Some(Thermal::Offset(100)), CpuThermal::Target(90), 10, 138),
+    ] {
+        let (b, mut e, cpu) = q40_fixture([0; 3]);
+        e.fans = None;
+        b.values.borrow_mut().remove(&3840);
+        e.limits[4..].copy_from_slice(&[145, 155, 145]);
+        e.turbo_tcc = thermal.map(|_| source);
+        if thermal.is_some() {
+            b.put(2010, source);
+        } else {
+            b.values.borrow_mut().remove(&2010);
+        }
+        for (key, v) in [1959, 1960, 1961]
+            .into_iter()
+            .zip(e.limits[4..].iter().copied())
+        {
+            b.put(key, v);
+        }
+        tuning::apply(&b, e, cpu, None, None, request, thermal, GpuPower::Keep).unwrap();
+        assert!(b.log.borrow().contains(&(1925, 175)));
+        assert_eq!(b.read(1961), Some(145));
+        assert_eq!(b.read(1926), Some(final_tcc));
+        assert!(!b
+            .log
+            .borrow()
+            .iter()
+            .any(|(k, _)| matches!(*k,1990|3840..=3935|1959..=1961)));
+    }
+}
+
+#[test]
+fn r29_configurable_gpu_orders_handshake_and_restores_full_offset() {
+    for (before, after) in [
+        ([0; 4], [5, 60, 255, 0]),
+        ([7, 28, 255, 8], [7, 28, 255, 8]),
+    ] {
+        let (mut b, e, cpu) = q41_fixture(before);
+        b.compatible = false;
+        b.family_gpu = true;
+        let plan = GpuPower::Ranged {
+            floor: 55,
+            maximum: 115,
+            allowance: 25,
+            base: 95,
+            boost: 15,
+            super_perf: false,
+        };
+        tuning::apply(&b, e, cpu, None, None, CpuThermal::Keep, None, plan).unwrap();
+        assert_eq!(image(&b), [7, 40, 255, 15]);
+        let sequence: Vec<_> = b
+            .log
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|(k, _)| (1859..=1862).contains(k))
+            .collect();
+        assert_eq!(sequence.first(), Some(&(1859, 5)));
+        assert!(sequence.ends_with(&[(1860, 40), (1862, 15), (1859, 7)]));
+        let mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+        let mut stale = mode;
+        stale.0[9] ^= 8;
+        let count = b.log.borrow().len();
+        assert!(tuning::preset(&b, 1, stale, None).is_err());
+        assert_eq!(b.log.borrow().len(), count);
+        tuning::preset(&b, 1, mode, None).unwrap();
+        assert_eq!(image(&b), after);
+        assert!(b.owner.get().is_none());
+    }
+}
+
+#[test]
+fn r29_missing_origin_record_falls_back_to_cooling_before_ram_write() {
+    let mode = ModeEvidence([129, 16, 16, 131, 0, 0, 65, 128, 4, 128, 64]);
+    let bank = Fake::default();
+    for (k, v) in ModeEvidence::KEYS.into_iter().zip(mode.0) {
+        bank.put(k, v);
+    }
+    for k in 3840..3936 {
+        bank.put(k, 17);
+    }
+    bank.fault.set("origin-failed");
+    assert_eq!(
+        tuning::preset(&bank, 1, mode, Some(&dual_fixture())),
+        Err(MANUAL)
+    );
+    assert_eq!(*bank.log.borrow(), vec![(1873, 0x50)]);
+}
+
+#[test]
+fn v71_recheck_the_slot_after_trigger_without_replaying_the_mode() {
+    for (fault, success, clears) in [
+        ("twice", true, 3),
+        ("always-lock", false, 3),
+        ("lost-slot", false, 0),
+        ("invalid-slot", false, 0),
+    ] {
+        let mut m = S010;
+        m.0[6] = 64;
+        let b = preset_bank(m);
+        b.fault.set(fault);
+        assert_eq!(tuning::preset(&b, 1, m, None).is_ok(), success);
+        let log = b.log.borrow();
+        assert_eq!(log.iter().filter(|v| v.0 == ADDR_TRIGGER_BYTE).count(), 1);
+        assert_eq!(
+            log.iter().filter(|v| v.0 == ADDR_CUSTOM_MODE).count(),
+            clears
+        );
+        if !success {
+            assert_ne!(b.read(ADDR_FAN_BOOST_CLAMP).unwrap() & 64, 0);
+        }
+    }
+}
+
+#[test]
+fn r33_chain_reapply_keeps_first_gpu_image_and_never_claims_foreign_state() {
+    let original = [7, 28, 255, 8];
+    let (b, mut e, cpu) = q41_fixture(original);
+    let plan = |base| GpuPower::Ranged {
+        floor: 55,
+        maximum: 115,
+        allowance: 25,
+        base,
+        boost: 15,
+        super_perf: false,
+    };
+    let apply = |e, gpu| tuning::apply(&b, e, cpu, None, None, CpuThermal::Keep, None, gpu);
+    apply(e, plan(95)).unwrap();
+    e.mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+    e.gpu = Some(image(&b));
+    e.limits[..3].copy_from_slice(&[60, 80, 120]);
+    let count = b.log.borrow().len();
+    b.put(1860, 42);
+    assert!(matches!(
+        apply(e, plan(90)),
+        Err(crate::driver::TuningFailure::Rejected("显卡功耗归属未确认"))
+    ));
+    b.put(1860, 40);
+    assert_eq!(b.log.borrow().len(), count);
+    let owner = b.owner.get().unwrap();
+    let mut pending = serde_json::to_value(owner).unwrap();
+    pending["pending"][1] = 41.into();
+    b.owner.set(Some(serde_json::from_value(pending).unwrap()));
+    assert!(apply(e, plan(90)).is_err());
+    assert!(apply(e, GpuPower::Keep).is_err());
+    b.owner.set(Some(owner));
+    assert_eq!(b.log.borrow().len(), count);
+    apply(e, GpuPower::Keep).unwrap();
+    assert_eq!(image(&b), [7, 40, 255, 15]);
+    e.mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+    apply(e, plan(90)).unwrap();
+    assert_eq!(image(&b), [7, 35, 255, 15]);
+    assert!(!b.log.borrow()[count..]
+        .iter()
+        .any(|&(k, _)| k == 1873 || k == 1798));
+    transition(&b, 1, None).unwrap();
+    assert_eq!(image(&b), original);
+}
+
+#[test]
+fn r33_chain_isolated_refusal_reports_cooling_without_claiming_apply() {
+    for lost in [false, true] {
+        let (b, mut e, cpu) = q41_fixture([0; 4]);
+        e.mode.0[6] = 65;
+        e.mode.0[7] |= 128;
+        b.put(1798, 65);
+        b.put(1989, e.mode.0[7]);
+        if lost {
+            b.fault.set("lost");
+        }
+        let failure = tuning::apply(
+            &b,
+            e,
+            cpu,
+            None,
+            None,
+            CpuThermal::Keep,
+            None,
+            GpuPower::Keep,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failure,TuningFailure::Protected { cooling_confirmed, .. } if cooling_confirmed != lost)
+        );
+        assert_eq!(b.log.borrow().len(), usize::from(!lost));
+        if !lost {
+            assert_eq!(b.log.borrow()[0], (1873, 0x50));
+        }
+    }
+}
+
+#[test]
+fn r33_chain_office_entry_and_wide_updates_preserve_boost_and_original() {
+    for super_perf in [false, true] {
+        let (b, mut e, cpu) = q41_fixture([0; 4]);
+        e.mode.0[1] = 0xe2;
+        b.put(1873, 0xe2);
+        let plan = |base| GpuPower::Ranged {
+            floor: 50,
+            maximum: 100,
+            allowance: 15,
+            base,
+            boost: 15,
+            super_perf,
+        };
+        for base in [100, 95] {
+            let count = b.log.borrow().len();
+            tuning::apply(&b, e, cpu, None, None, CpuThermal::Keep, None, plan(base)).unwrap();
+            assert_eq!(b.read(1873), Some(if super_perf { 0x52 } else { 0x42 }));
+            if base == 95 {
+                assert!(!b.log.borrow()[count..].iter().any(|v| v.0 == 1873));
+            }
+            e.mode = ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+            e.gpu = Some(image(&b));
+            e.limits[..3].copy_from_slice(&[60, 80, 120]);
+            assert_eq!(
+                b.owner
+                    .get()
+                    .unwrap()
+                    .observed_plan(42, image(&b), e.mode.0[1] & 16 != 0),
+                Some(plan(base))
+            );
+        }
+        transition(&b, 1, None).unwrap();
+        assert_eq!(image(&b), [5, 50, 255, 0]);
+    }
+}
+#[test]
+fn r33_chain_recovery_refusal_distinguishes_cooling_from_no_write() {
+    let b = Fake::default();
+    b.put(1873, 0x10);
+    assert!(matches!(
+        tuning::recovery_refusal(&b, false, "test"),
+        TuningFailure::Rejected(_)
+    ));
+    assert!(b.log.borrow().is_empty());
+    assert!(matches!(
+        tuning::recovery_refusal(&b, true, "test"),
+        TuningFailure::Protected {
+            cooling_confirmed: true,
+            ..
+        }
+    ));
+    assert_eq!(*b.log.borrow(), [(1873, 0x50)]);
+    b.fault.set("lost");
+    assert!(matches!(
+        tuning::recovery_refusal(&b, true, "test"),
+        TuningFailure::Protected {
+            cooling_confirmed: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn r33_chain_unowned_power_binds_only_after_factory_then_restores_first_image() {
+    let original = [7, 28, 255, 8];
+    let (b, mut e, cpu) = q41_fixture(original);
+    let plan = GpuPower::Ranged {
+        floor: 55,
+        maximum: 115,
+        allowance: 25,
+        base: 95,
+        boost: 15,
+        super_perf: false,
+    };
+    let apply = |e, gpu| tuning::apply(&b, e, cpu, None, None, CpuThermal::Keep, None, gpu);
+    let mode = || ModeEvidence(ModeEvidence::KEYS.map(|k| b.read(k).unwrap()));
+    e.gpu = None;
+    e.device = None;
+    apply(e, GpuPower::Keep).unwrap();
+    e.mode = mode();
+    e.limits[..3].copy_from_slice(&[60, 80, 120]);
+    assert_eq!(e.mode.startup(true), Some(3));
+    apply(e, GpuPower::Keep).unwrap();
+    assert!(b.owner.get().is_none());
+    e.mode = mode();
+    e.gpu = Some(image(&b));
+    e.device = Some(42);
+    let before = b.log.borrow().len();
+    assert!(matches!(
+        apply(e, plan),
+        Err(crate::driver::TuningFailure::Rejected("显卡功耗归属未确认"))
+    ));
+    assert_eq!(b.log.borrow().len(), before);
+    transition(&b, 2, None).unwrap();
+    e.mode = mode();
+    e.gpu = Some(image(&b));
+    assert!(e.mode.classic_turbo());
+    assert_eq!(e.gpu, Some(original));
+    apply(e, plan).unwrap();
+    assert_eq!(image(&b), [7, 40, 255, 15]);
+    transition(&b, 1, None).unwrap();
+    assert_eq!(image(&b), original);
 }
